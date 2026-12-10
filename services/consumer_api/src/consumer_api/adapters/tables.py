@@ -1,9 +1,34 @@
 """Consumer API's tables (``consumer_api/migrations``), with audit columns: ``view_stories`` (story_id pk, version,
 headline, lead, first/last seen) · ``feed_reads`` (consumer pk, last fetched; S4) · the shared tables."""
 
-from sqlalchemy import MetaData
-from sqlalchemy.orm import DeclarativeBase
+from datetime import datetime
+from typing import Any, ClassVar, Final
+from uuid import UUID
+
+from sqlalchemy import DateTime, MetaData
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from persistence.sqlalchemy.audit import AuditMixin
+from persistence.sqlalchemy.tables import SharedTables, add_shared_tables
+from persistence.sqlalchemy.upsert import VersionedMixin
 
 
 class ConsumerApiBase(DeclarativeBase):
     metadata = MetaData()
+    type_annotation_map: ClassVar = {datetime: DateTime(timezone=True)}
+
+
+SHARED: Final[SharedTables] = add_shared_tables(ConsumerApiBase.metadata)
+
+
+class ViewStoryRow(ConsumerApiBase, AuditMixin, VersionedMixin):
+    """A copy of Story desk's state."""
+
+    __tablename__ = "view_stories"
+
+    story_id: Mapped[UUID] = mapped_column(primary_key=True)
+    headline: Mapped[str]
+    lead: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    first_seen: Mapped[datetime]
+    last_seen: Mapped[datetime] = mapped_column(index=True)

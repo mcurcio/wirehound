@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, final
+from typing import Literal, assert_never, final
 
 from pydantic import BaseModel, ConfigDict
 
@@ -91,12 +91,31 @@ type PlacementError = ModelFailed | NotOffered | LineRefused | IndexKeptMoving
 """Each parks as waiting work, trigger: the next item event of any item."""
 
 
+def reason_of(error: PlacementError) -> str:
+    """Why an item waits, in a closed vocabulary for the waiting-work record: never outside text."""
+    match error:
+        case ModelFailed(error=kind):
+            return f"model-{kind}"
+        case NotOffered():
+            return "not-offered"
+        case LineRefused(reason=refusal):
+            return f"line-refused-{refusal}"
+        case IndexKeptMoving():
+            return "index-kept-moving"
+        case _:
+            assert_never(error)
+
+
 def first_step(
     held_story: StoryId | None, nearest: Sequence[tuple[StoryId, float]], *, max_distance: float, offer: int
 ) -> PlacementStep:
     """A held link wins; else the ``offer`` nearest within ``max_distance`` go to the judge; else a new story.
     S1 calls it with no neighbours."""
-    raise NotImplementedError
+    if held_story is not None:
+        return Sighting(held_story)
+    if nearest:
+        raise NotImplementedError  # S2: what is near goes to the judge
+    return NewStory()
 
 
 def accept(answer: SameStoryAnswer, offered: Sequence[StoryId]) -> Result[Same | Development | New, NotOffered]:

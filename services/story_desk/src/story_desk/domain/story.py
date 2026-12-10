@@ -1,6 +1,6 @@
 """The story aggregate."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import final
 
@@ -31,12 +31,26 @@ def found(
     story_id: StoryId, item: Member, lead: Lead, headline: CheckedLine, seen: datetime, follows: StoryId | None
 ) -> Story:
     """A new story at version 1 with one member, its lead."""
-    raise NotImplementedError
+    return Story(
+        story_id=story_id,
+        version=1,
+        follows=follows,
+        headline=headline,
+        lead=lead,
+        lead_item_id=item.item_id,
+        members=(item,),
+        first_seen=seen,
+        last_seen=seen,
+    )
 
 
 def sighted(story: Story, seen: datetime) -> Story:
-    """A held member seen again: ``last_seen`` moves (a new version)."""
-    raise NotImplementedError
+    """A held member seen again: ``last_seen`` moves (a new version). Sightings come in any order, so one from before
+    ``first_seen`` moves that instead, and one in between changes nothing: the same story, the same version."""
+    first, last = min(story.first_seen, seen), max(story.last_seen, seen)
+    if (first, last) == (story.first_seen, story.last_seen):
+        return story
+    return replace(story, version=story.version + 1, first_seen=first, last_seen=last)
 
 
 def joined(story: Story, item: Member, seen: datetime) -> Story:
@@ -45,4 +59,14 @@ def joined(story: Story, item: Member, seen: datetime) -> Story:
 
 
 def as_event(story: Story) -> StoryChanged:
-    raise NotImplementedError
+    return StoryChanged(
+        story_id=story.story_id,
+        version=story.version,
+        follows=story.follows,
+        headline=story.headline,
+        lead=story.lead,
+        lead_item_id=story.lead_item_id,
+        members=story.members,
+        first_seen=story.first_seen,
+        last_seen=story.last_seen,
+    )

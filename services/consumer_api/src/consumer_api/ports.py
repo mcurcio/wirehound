@@ -1,5 +1,6 @@
 """Consumer API's ports (interfaces §8)."""
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NewType, Protocol, final
@@ -12,7 +13,8 @@ from contracts.internal.events import StoryChanged
 from persistence.ports import TransactionScope, UpsertResult
 
 ETag = NewType("ETag", str)
-"""A strong validator of the feed document: changes exactly when an entry in it changes."""
+"""A strong validator of the feed document: changes exactly when an entry in it changes.
+In the header's own form, quotes included."""
 
 
 @final
@@ -20,6 +22,12 @@ ETag = NewType("ETag", str)
 class FeedPage:
     stories: tuple[ViewStory, ...]
     etag: ETag
+
+    @classmethod
+    def of(cls, stories: Sequence[ViewStory]) -> "FeedPage":
+        """The page of ``stories``, its validator taken from their ids and versions, in order."""
+        listed = "\n".join(f"{story.story_id} {story.version}" for story in stories)
+        return cls(stories=tuple(stories), etag=ETag(f'"{hashlib.sha256(listed.encode()).hexdigest()}"'))
 
 
 class ViewRepository(Protocol):

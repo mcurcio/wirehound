@@ -1,0 +1,328 @@
+"""The view and the feed query over in-memory repositories and over Postgres as the service's own revisions make it;
+then the route, and the composed app over HTTP."""
+
+import re
+from base64 import b64encode
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+from secrets import token_urlsafe
+from typing import Any, Final, cast
+from uuid import UUID
+
+import httpx
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from fastapi import FastAPI
+from pydantic import SecretStr
+from sqlalchemy import create_engine, select, update
+
+import consumer_api
+from checked_line.line import check_line
+from checked_line.link import check_link
+from checked_line.untrusted import UntrustedText
+from consumer_api.adapters import routes
+from consumer_api.adapters.consumers import ConfiguredConsumers, ConsumerCredential
+from consumer_api.adapters.repositories import SqlConsumerApiScope
+from consumer_api.adapters.tables import ConsumerApiBase, ViewStoryRow
+from consumer_api.app.feed import FeedDocument, FeedQuery, NotModified
+from consumer_api.app.handlers import StoryChangedHandler
+from consumer_api.domain.consumers import Consumer
+from consumer_api.domain.view import ViewStory, in_feed, viewed
+from consumer_api.main import ConsumerApiSettings, create_app
+from consumer_api.ports import ConsumerApiScope, FeedPage
+from contracts.ids import ConsumerName, EventId, Host, ItemId, SourceId, StoryId
+from contracts.internal.events import Member, StoryChanged
+from contracts.protocol import Envelope
+from contracts.published import Lead
+from events.handler import Applied
+from persistence.ports import Actor, EventCause, StoredReplies, UnitOfWork, UpsertResult
+from persistence.sqlalchemy.database import connect
+from persistence.sqlalchemy.migrations import upgrade_to_head
+from persistence.sqlalchemy.uow import SqlUnitOfWork
+from persistence.testing.memory import (
+    InMemoryStoredReplies,
+    InMemoryUnitOfWork,
+    ManualClock,
+    MemoryDatabase,
+    MemoryTransaction,
+    Table,
+    upsert_if_newer,
+)
+from persistence.testing.postgres import fresh_database
+from primitives.result import Ok
+
+pytestmark = pytest.mark.anyio
+
+NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+MIGRATIONS = Path(consumer_api.__file__).parent / "migrations"
+EVENT = EventId(UUID("01890000-0000-7000-8000-00000000ffff"))
+ACTOR = Actor("consumer-api", EventCause(EVENT))
+READER = Consumer(ConsumerName("a-reader"), "feed")
+
+VIEW: Final = Table[StoryId, ViewStory]("view_stories")
+
+
+class MemoryView:
+    def __init__(self, transaction: MemoryTransaction) -> None:
+        self._stories = transaction.rows(VIEW)
+
+    async def apply_story(self, story: StoryChanged) -> UpsertResult:
+        return upsert_if_newer(self._stories, story.story_id, viewed(story))
+
+    async def feed(self, limit: int) -> FeedPage:
+        held = [each.row for _, each in self._stories.items() if in_feed(each.row)]
+        return FeedPage.of(sorted(held, key=lambda each: (each.last_seen, each.story_id), reverse=True)[:limit])
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryScope:
+    replies: StoredReplies
+    view: MemoryView
+
+
+def memory_scope(transaction: MemoryTransaction) -> ConsumerApiScope:
+    return MemoryScope(InMemoryStoredReplies(transaction), MemoryView(transaction))
+
+
+@asynccontextmanager
+async def in_memory() -> AsyncIterator[UnitOfWork[ConsumerApiScope]]:
+    yield InMemoryUnitOfWork(MemoryDatabase(ManualClock(NOW)), memory_scope)
+
+
+@asynccontextmanager
+async def on_postgres() -> AsyncIterator[UnitOfWork[ConsumerApiScope]]:
+    with fresh_database() as url:
+        upgrade_to_head(url, MIGRATIONS)
+        database = connect(url)
+        yield SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope)
+        await database.dispose()
+
+
+@pytest.fixture(params=[in_memory, on_postgres], ids=["memory", "postgres"])
+async def units(request: pytest.FixtureRequest) -> AsyncIterator[UnitOfWork[ConsumerApiScope]]:
+    param: Any = request.param
+    async with param() as made:
+        yield made
+
+
+class Titles:
+    """A renderer that only lists what it was given."""
+
+    def render(self, stories: Sequence[ViewStory]) -> bytes:
+        return "\n".join(story.headline for story in stories).encode()
+
+
+def changed(number: int, headline: str = "A headline", *, version: int = 1, hours: int = 0) -> StoryChanged:
+    link, checked = check_link(f"https://example.com/{number}"), check_line(UntrustedText(headline))
+    assert isinstance(link, Ok)
+    assert isinstance(checked, Ok)
+    item, publisher = ItemId(f"{number:064x}"), Host("example.com")
+    return StoryChanged(
+        story_id=StoryId(UUID(f"01890000-0000-7000-8000-{number:012}")),
+        version=version,
+        headline=checked.value,
+        lead=Lead(url=link.value, publisher=publisher, readable=False),
+        lead_item_id=item,
+        members=(Member(item_id=item, source_id=SourceId("a-source"), publisher=publisher),),
+        first_seen=NOW,
+        last_seen=NOW + timedelta(hours=hours),
+    )
+
+
+async def handle(units: UnitOfWork[ConsumerApiScope], *stories: StoryChanged) -> None:
+    handler = StoryChangedHandler()
+    for story in stories:
+        event = Envelope[StoryChanged](
+            id=EVENT, source="story-desk", type=story.event_type, subject=story.subject(), time=NOW, data=story
+        )
+
+        async def apply(scope: ConsumerApiScope, event: Envelope[StoryChanged] = event) -> object:
+            return await handler.apply(event, None, scope)
+
+        await handler.prepare(event, 0)
+        assert await units.run(ACTOR, apply) == Applied(emit=())
+
+
+async def page(units: UnitOfWork[ConsumerApiScope], limit: int = 200) -> FeedPage:
+    return await units.run(ACTOR, lambda scope: scope.view.feed(limit))
+
+
+async def test_the_view_keeps_the_newest_version_of_each_story(units: UnitOfWork[ConsumerApiScope]) -> None:
+    newest = changed(1, "Second", version=2, hours=1)
+    await handle(units, changed(1, "First"), newest, changed(1, "First"), changed(2, "Other"))
+    assert (await page(units)).stories == (viewed(newest), viewed(changed(2, "Other")))
+
+
+async def test_the_feed_is_newest_first_up_to_its_limit(units: UnitOfWork[ConsumerApiScope]) -> None:
+    await handle(units, changed(1, hours=1), changed(2, hours=3), changed(3, hours=2), changed(4, hours=2))
+    everything = await page(units)
+    assert [story.story_id.int & 0xF for story in everything.stories] == [2, 4, 3, 1]
+    first = await page(units, limit=2)
+    assert first.stories == everything.stories[:2]
+    assert first == FeedPage.of(everything.stories[:2])
+
+
+async def test_the_query_answers_a_document_then_not_modified(units: UnitOfWork[ConsumerApiScope]) -> None:
+    query = FeedQuery(units, Titles())
+    await handle(units, changed(1, "First"))
+    document = await query.feed(READER, None)
+    assert isinstance(document, FeedDocument)
+    assert document.body == b"First"
+
+    etag = document.etag
+    for same in (etag, f"W/{etag}", f'"other", {etag}', f'W/"x",W/{etag}', "*", " * "):
+        assert await query.feed(READER, same) == NotModified(etag), same
+    for other in ('"other"', "", etag.strip('"'), f'"x{etag[1:]}'):
+        assert await query.feed(READER, other) == document, other
+
+    await handle(units, changed(1, "First", version=2, hours=1))
+    moved = await query.feed(READER, etag)
+    assert isinstance(moved, FeedDocument)
+    assert moved.etag != etag
+
+
+@pytest.mark.parametrize("scope", ["deliver", "answer"])
+async def test_the_feed_needs_its_scope(scope: Any) -> None:
+    async with in_memory() as units:
+        with pytest.raises(PermissionError):
+            await FeedQuery(units, Titles()).feed(Consumer(ConsumerName("an-agent"), scope), None)
+
+
+async def test_a_stored_headline_that_fails_its_check_is_left_out(caplog: pytest.LogCaptureFixture) -> None:
+    with fresh_database() as url:
+        upgrade_to_head(url, MIGRATIONS)
+        database = connect(url)
+        units = SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope)
+        await handle(units, changed(1, "Kept"), changed(2))
+        async with database.engine.begin() as connection:
+            bad = update(ViewStoryRow).where(ViewStoryRow.story_id == changed(2).story_id)
+            await connection.execute(bad.values(headline="<b>not checked</b>"))
+        assert [story.headline for story in (await page(units)).stories] == ["Kept"]
+        async with database.sessions() as session:
+            authors = (await session.scalars(select(ViewStoryRow.created_by).distinct())).all()
+        await database.dispose()
+    assert authors == [ACTOR.label()]
+    assert str(changed(2).story_id) in caplog.text
+    assert "not checked" not in caplog.text
+
+
+def test_the_revisions_make_the_mapped_tables() -> None:
+    with fresh_database() as url:
+        upgrade_to_head(url, MIGRATIONS)
+        engine = create_engine(url.get_secret_value())
+        with engine.connect() as connection:
+            assert compare_metadata(MigrationContext.configure(connection), ConsumerApiBase.metadata) == []
+        engine.dispose()
+
+
+# --- HTTP
+
+PASSWORD = token_urlsafe(24)
+CREDENTIALS = (
+    ConsumerCredential(READER.name, "feed", sha256(PASSWORD.encode()).hexdigest()),
+    ConsumerCredential(ConsumerName("an-agent"), "deliver", sha256(PASSWORD.encode()).hexdigest()),
+)
+
+
+def _client(app: FastAPI) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://app")
+
+
+def _basic(name: str, password: str) -> str:
+    return f"Basic {b64encode(f'{name}:{password}'.encode()).decode()}"
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [
+        None,
+        "Basic",
+        "Basic !!",
+        f"Bearer {PASSWORD}",
+        _basic("a-reader", "wrong"),
+        _basic("a-reader", ""),
+        _basic("nobody", PASSWORD),
+        _basic("an-agent", PASSWORD),
+        _basic("a-reader", "é"),
+    ],
+    ids=["none", "bare", "garbled", "bearer", "wrong", "empty", "no-such-name", "other-scope", "not-ascii"],
+)
+async def test_a_wrong_login_gets_401(authorization: str | None) -> None:
+    app = FastAPI()
+    async with in_memory() as units:
+        routes.install(
+            app,
+            query=FeedQuery(units, Titles()),
+            directory=ConfiguredConsumers(CREDENTIALS),
+            clock=ManualClock(NOW),
+        )
+        headers = {} if authorization is None else {"authorization": authorization}
+        async with _client(app) as client:
+            answer = await client.get("/feed.atom", headers=headers)
+    assert answer.status_code == 401
+    assert answer.headers["www-authenticate"] == 'Basic realm="news"'
+    assert "etag" not in answer.headers
+
+
+async def test_a_database_down_is_503() -> None:
+    database = MemoryDatabase(ManualClock(NOW))
+    database.available = False
+    app = FastAPI()
+    query = FeedQuery(InMemoryUnitOfWork(database, memory_scope), Titles())
+    routes.install(app, query=query, directory=ConfiguredConsumers(CREDENTIALS), clock=ManualClock(NOW))
+    async with _client(app) as client:
+        answer = await client.get("/feed.atom", auth=("a-reader", PASSWORD))
+    assert answer.status_code == 503
+
+
+async def test_the_app_takes_a_story_and_serves_it(tmp_path: Path) -> None:
+    token = token_urlsafe(24)
+    consumers = tmp_path / "consumers.yaml"
+    consumers.write_text(
+        "".join(
+            f"- {{name: {each.name}, scope: {each.scope}, password_sha256: {each.password_sha256}}}\n"
+            for each in CREDENTIALS
+        )
+    )
+    story = changed(1, "A story worth reading")
+    event = {
+        "authorization": f"Bearer {token}",
+        "x-hop-protocol": "v1",
+        "ce_id": str(EVENT),
+        "ce_source": "story-desk",
+        "ce_type": story.event_type,
+        "ce_subject": story.subject(),
+        "ce_time": NOW.isoformat(),
+    }
+    auth = ("a-reader", PASSWORD)
+    with fresh_database() as url:
+        upgrade_to_head(url, MIGRATIONS)
+        settings = ConsumerApiSettings(
+            database_url=url,
+            hop_token=SecretStr(token),
+            consumers_file=consumers,
+            feed_id="tag:news.example.com,2026:feed",
+            public_url=cast("Any", "https://news.example.com/"),
+        )
+        app = create_app(settings)
+        async with app.router.lifespan_context(app), _client(app) as client:
+            taken = await client.post("/v1/events", headers=event, content=story.model_dump_json())
+            first = await client.get("/feed.atom", auth=auth)
+            again = await client.get("/feed.atom", auth=auth, headers={"if-none-match": first.headers["etag"]})
+            metrics = (await client.get("/metrics")).text
+            alive = await client.get("/healthz")
+
+    assert (taken.status_code, taken.json()) == (200, {"status": 200, "emit": []})
+    assert (first.status_code, first.headers["content-type"]) == (200, "application/atom+xml")
+    assert b"<title>A story worth reading</title>" in first.content
+    assert b'href="https://news.example.com/feed.atom"' in first.content
+    assert (again.status_code, again.content) == (304, b"")
+    assert again.headers["etag"] == first.headers["etag"]
+    assert alive.status_code == 200
+    (fetched,) = re.findall(r"^feed_last_fetched_timestamp_seconds (\S+)$", metrics, re.MULTILINE)
+    assert float(fetched) > NOW.timestamp()

@@ -1,43 +1,176 @@
 """SQLAlchemy repositories and the transaction scope for Story desk."""
 
-from typing import Literal
+from typing import Final, Literal
 
+from pydantic import TypeAdapter
+from sqlalchemy import exists, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from contracts.ids import ItemId, StoryId
-from contracts.internal.events import ItemEvidence, ItemSeen
+from checked_line.line import CheckedLine
+from contracts.ids import Host, ItemId, SourceId, StoryId
+from contracts.internal.events import ItemEvidence, ItemSeen, Member
+from contracts.published import Lead
 from models.port import Vector
 from persistence.ports import StoredReplies, WaitingWork
+from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
+from persistence.sqlalchemy.upsert import upsert_if_newer
+from story_desk.adapters.tables import SHARED, HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow
 from story_desk.domain.story import Story
 from story_desk.ports import IndexMark, Nearest, ReadyItem
+
+_LINE: Final = TypeAdapter(CheckedLine)
+"""A stored headline is checked again on every read."""
 
 
 class SqlHeldItems:
     def __init__(self, session: AsyncSession) -> None:
-        raise NotImplementedError
+        self._session = session
 
     async def hold_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
-        raise NotImplementedError
+        row = HeldSightingRow
+        added = await self._session.execute(
+            insert(row)
+            .values(
+                item_id=sighting.item_id,
+                read_id=sighting.read_id,
+                link=sighting.link,
+                source_id=sighting.source_id,
+                publisher=sighting.publisher,
+                sighted_at=sighting.sighted_at,
+                published_at=sighting.published_at,
+            )
+            .on_conflict_do_nothing()
+            .returning(row.read_id)
+        )
+        if added.scalar_one_or_none() is None:
+            return "held"
+        others = exists().where(row.item_id == sighting.item_id, row.read_id != sighting.read_id)
+        return "again" if (await self._session.execute(select(others))).scalar_one() else "first"
 
     async def hold_evidence(self, evidence: ItemEvidence) -> Literal["newer", "stale"]:
-        raise NotImplementedError
+        written = await upsert_if_newer(
+            self._session,
+            HeldEvidenceRow(
+                item_id=evidence.item_id,
+                version=evidence.revision,
+                title=_storable(evidence.title.untrusted_str()),
+                text=_storable(evidence.text.untrusted_str()),
+                readable=evidence.readable,
+                fetched_at=evidence.fetched_at,
+            ),
+        )
+        return "newer" if written == "applied" else "stale"
 
-    async def ready(self, item_id: ItemId) -> ReadyItem | None:
-        raise NotImplementedError
+    async def ready(self, item_id: ItemId, *, arriving: ItemSeen | ItemEvidence | None = None) -> ReadyItem | None:
+        placed = select(exists().where(MemberRow.item_id == item_id))
+        if (await self._session.execute(placed)).scalar_one():
+            return None
+        sightings = [
+            _sighting(row)
+            for row in await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
+        ]
+        evidence = [
+            _evidence(row)
+            for row in await self._session.scalars(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
+        ]
+        match arriving:
+            case ItemSeen():
+                sightings.append(arriving)
+            case ItemEvidence():
+                evidence.append(arriving)
+            case None:
+                pass
+        return ReadyItem.of(sightings, evidence)
+
+
+def _storable(text: str) -> str:
+    """Postgres text holds every character but NUL, which a page can contain; refusing it would stall the topic."""
+    return text.replace("\x00", "")
+
+
+def _sighting(row: HeldSightingRow) -> ItemSeen:
+    """Decoded like the event it came as, so the link is checked again."""
+    return ItemSeen.model_validate(
+        {
+            "item_id": row.item_id,
+            "read_id": row.read_id,
+            "link": row.link,
+            "source_id": row.source_id,
+            "publisher": row.publisher,
+            "sighted_at": row.sighted_at,
+            "published_at": row.published_at,
+        }
+    )
+
+
+def _evidence(row: HeldEvidenceRow) -> ItemEvidence:
+    return ItemEvidence.model_validate(
+        {
+            "item_id": row.item_id,
+            "revision": row.version,
+            "title": row.title,
+            "text": row.text,
+            "readable": row.readable,
+            "fetched_at": row.fetched_at,
+        }
+    )
 
 
 class SqlStories:
     def __init__(self, session: AsyncSession) -> None:
-        raise NotImplementedError
+        self._session = session
 
     async def story_of_item(self, item_id: ItemId) -> StoryId | None:
-        raise NotImplementedError
+        held = select(MemberRow.story_id).where(MemberRow.item_id == item_id)
+        story_id = (await self._session.execute(held)).scalar_one_or_none()
+        return None if story_id is None else StoryId(story_id)
 
     async def get(self, story_id: StoryId) -> Story | None:
-        raise NotImplementedError
+        row = await self._session.get(StoryRow, story_id)
+        if row is None:
+            return None
+        return Story(
+            story_id=StoryId(row.story_id),
+            version=row.version,
+            follows=None if row.follows is None else StoryId(row.follows),
+            headline=_LINE.validate_python(row.headline),
+            lead=Lead.model_validate(row.lead),
+            lead_item_id=ItemId(row.lead_item_id),
+            members=tuple(
+                Member(
+                    item_id=ItemId(member.item_id),
+                    source_id=SourceId(member.source_id),
+                    publisher=Host(member.publisher),
+                )
+                for member in row.members
+            ),
+            first_seen=row.first_seen,
+            last_seen=row.last_seen,
+        )
 
     async def save(self, story: Story) -> None:
-        raise NotImplementedError
+        await self._session.merge(
+            StoryRow(
+                story_id=story.story_id,
+                version=story.version,
+                follows=story.follows,
+                headline=story.headline,
+                lead=story.lead.model_dump(mode="json"),
+                lead_item_id=story.lead_item_id,
+                first_seen=story.first_seen,
+                last_seen=story.last_seen,
+                members=[
+                    MemberRow(
+                        item_id=member.item_id,
+                        story_id=story.story_id,
+                        source_id=member.source_id,
+                        publisher=member.publisher,
+                    )
+                    for member in story.members
+                ],
+            )
+        )
 
 
 class PgVectorIndex:
@@ -57,20 +190,23 @@ class SqlStoryDeskScope:
     """Satisfies ``story_desk.ports.StoryDeskScope`` on one session."""
 
     def __init__(self, session: AsyncSession, *, waiting_max_attempts: int) -> None:
-        raise NotImplementedError
+        self._replies = SqlStoredReplies(session, SHARED)
+        self._held = SqlHeldItems(session)
+        self._stories = SqlStories(session)
+        self._waiting = SqlWaitingWork(session, SHARED, max_attempts=waiting_max_attempts)
 
     @property
     def replies(self) -> StoredReplies:
-        raise NotImplementedError
+        return self._replies
 
     @property
     def held(self) -> SqlHeldItems:
-        raise NotImplementedError
+        return self._held
 
     @property
     def stories(self) -> SqlStories:
-        raise NotImplementedError
+        return self._stories
 
     @property
     def waiting(self) -> WaitingWork:
-        raise NotImplementedError
+        return self._waiting

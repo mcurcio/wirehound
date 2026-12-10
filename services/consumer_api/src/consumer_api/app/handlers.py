@@ -8,7 +8,8 @@ from events.handler import Applied, Stale
 
 class StoryChangedHandler:
     async def prepare(self, event: Envelope[StoryChanged], attempt: int) -> None:
-        raise NotImplementedError
+        return None
 
     async def apply(self, event: Envelope[StoryChanged], prepared: None, scope: ConsumerApiScope) -> Applied | Stale:
-        raise NotImplementedError
+        await scope.view.apply_story(event.data)  # an older version changes nothing, and is handled all the same
+        return Applied(emit=())

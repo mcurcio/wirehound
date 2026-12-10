@@ -1,6 +1,8 @@
 """Story desk's ports (interfaces §8, plus ``HeldItemRepository``: erratum E4)."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal, NewType, Protocol, final
 
 from checked_line.line import CheckedLine
@@ -22,9 +24,26 @@ class ReadyItem:
     """An item whose first sighting and evidence are both held and which belongs to no story yet."""
 
     sighting: ItemSeen
+    """The first one, by the time of the sighting."""
     title: UntrustedText
     text: UntrustedText
     readable: bool
+    last_sighted_at: datetime
+    """An item can be seen again before its evidence comes (a fetch that failed first)."""
+
+    @classmethod
+    def of(cls, sightings: Sequence[ItemSeen], evidence: Sequence[ItemEvidence]) -> "ReadyItem | None":
+        """One item's sightings and evidence, in any order; ``None`` while either is missing."""
+        if not sightings or not evidence:
+            return None
+        newest = max(evidence, key=lambda each: each.revision)
+        return cls(
+            sighting=min(sightings, key=lambda seen: (seen.sighted_at, seen.read_id)),
+            title=newest.title,
+            text=newest.text,
+            readable=newest.readable,
+            last_sighted_at=max(seen.sighted_at for seen in sightings),
+        )
 
 
 class HeldItemRepository(Protocol):
@@ -36,7 +55,10 @@ class HeldItemRepository(Protocol):
 
     async def hold_evidence(self, evidence: ItemEvidence) -> Literal["newer", "stale"]: ...
 
-    async def ready(self, item_id: ItemId) -> ReadyItem | None: ...
+    async def ready(self, item_id: ItemId, *, arriving: ItemSeen | ItemEvidence | None = None) -> ReadyItem | None:
+        """``None`` while a half is missing or once the item has a story. ``arriving`` is the event in hand, counted
+        as if held: ``prepare`` never writes, so it could not find the half it was just given."""
+        ...
 
 
 class StoryRepository(Protocol):
