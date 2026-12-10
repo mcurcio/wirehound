@@ -7,6 +7,8 @@ protocol version. The response is a :data:`Reply`; only a 200 reply is ever stor
 
 from typing import ClassVar, Final, Literal, NewType, final
 
+from pydantic import SerializeAsAny
+
 from contracts._wire import WireModel
 from contracts.ids import EventId, Instant
 
@@ -52,7 +54,8 @@ class Envelope[D](WireModel):
     time: Instant
     traceparent: str | None = None
     replay: bool = False
-    data: D
+    data: SerializeAsAny[D]
+    """Always written in full as its own model, also when ``D`` is the ``EventPayload`` base."""
 
 
 @final
@@ -128,5 +131,5 @@ class HopHeader:
 
 
 def render_reply(reply: Handled) -> RenderedReply:
-    """Serialise a 200 reply to its response body, payloads in full (``serialize_as_any``)."""
-    raise NotImplementedError
+    """Serialise a 200 reply to its response body, payloads in full (:class:`Envelope` ``data``)."""
+    return RenderedReply(reply.model_dump_json().encode())

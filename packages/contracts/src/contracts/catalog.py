@@ -16,7 +16,9 @@ EVENT_PAYLOADS: Final[tuple[type[EventPayload], ...]] = (
 )
 """Exactly one model per ``EventType`` member (a totality test holds it)."""
 
+_MODEL_OF: Final[dict[EventType, type[EventPayload]]] = {model.event_type: model for model in EVENT_PAYLOADS}
+
 
 def payload_model(event_type: EventType) -> type[EventPayload]:
     """The model for ``event_type``, from :data:`EVENT_PAYLOADS`."""
-    raise NotImplementedError
+    return _MODEL_OF[event_type]

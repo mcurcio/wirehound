@@ -21,6 +21,9 @@ class Tick(EventPayload):
     slot: Instant
     """The cron minute (seconds zero): two clock pods firing in one minute send the same slot."""
 
+    def subject(self) -> str:
+        return "tick"
+
 
 @final
 class ReadDue(EventPayload):
@@ -30,6 +33,9 @@ class ReadDue(EventPayload):
     event_topic: ClassVar[LogicalTopic] = "reads"
     read_id: ReadId
     source_id: SourceId
+
+    def subject(self) -> str:
+        return self.source_id
 
 
 @final
@@ -54,6 +60,9 @@ class FetchDue(EventPayload):
     item_id: ItemId
     what: ArticleTarget | ReadmeTarget
 
+    def subject(self) -> str:
+        return self.item_id
+
 
 @final
 class ItemSeen(EventPayload):
@@ -69,6 +78,9 @@ class ItemSeen(EventPayload):
     sighted_at: Instant
     published_at: Instant | None = None
     """As the source states it: a fact, never an age judgement."""
+
+    def subject(self) -> str:
+        return self.item_id
 
 
 @final
@@ -86,6 +98,9 @@ class ItemEvidence(EventPayload):
     """Capped (placeholder 256 KiB) below the broker's message limit; empty when unreadable."""
     readable: bool
     fetched_at: Instant
+
+    def subject(self) -> str:
+        return self.item_id
 
 
 @final
@@ -113,6 +128,9 @@ class StoryChanged(EventPayload):
     first_seen: Instant
     last_seen: Instant
 
+    def subject(self) -> str:
+        return str(self.story_id)
+
 
 @final
 class ReplayRequested(EventPayload):
@@ -126,3 +144,6 @@ class ReplayRequested(EventPayload):
     reason: Literal["empty-copy", "operator", "new-contract"]
     after: str | None = None
     """The owner's paging mark: each page ends with the next request."""
+
+    def subject(self) -> str:
+        return self.topic

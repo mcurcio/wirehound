@@ -3,6 +3,9 @@
 The rules align with the consumer-side check a chat agent runs before it sends a line, so the two agree.
 """
 
+import html
+import re
+import unicodedata
 from typing import Final, Literal, final
 
 from pydantic import GetCoreSchemaHandler
@@ -10,7 +13,7 @@ from pydantic_core import CoreSchema, core_schema
 
 from checked_line._witness import Witness
 from checked_line.untrusted import UntrustedText
-from primitives.result import Result
+from primitives.result import Err, Ok, Result
 
 MAX_WORDS: Final = 18
 """A checked line has at most this many words: the same limit in the feed and in chat texts (tech §6)."""
@@ -29,7 +32,7 @@ class CheckedLine(str):
     __slots__ = ()
 
     def __new__(cls, value: str, witness: Witness) -> "CheckedLine":
-        raise NotImplementedError
+        return super().__new__(cls, value)
 
     @classmethod
     def __get_pydantic_core_schema__(cls, source: type[object], handler: GetCoreSchemaHandler) -> CoreSchema:
@@ -43,10 +46,129 @@ def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
     ``empty`` nothing left after trimming; ``multi-line`` a line break; ``too-long`` over :data:`MAX_WORDS` words;
     ``markup`` HTML or Markdown markup; ``link-or-host`` a URL or a bare host name; ``mention`` an ``@`` handle;
     ``directive`` text addressed to a model or agent (instruction phrasing). Pure; no I/O.
+
+    The patterns run on the line as a reader sees it (:func:`_as_read`), so invisible or full-width characters do not
+    hide a URL. Characters that are not text at all (controls, lone surrogates) count as ``markup``.
     """
-    raise NotImplementedError
+    line = raw.untrusted_str().strip()
+    read = _as_read(line)
+    if not read:
+        return Err("empty")
+    if len(line.splitlines()) > 1:
+        return Err("multi-line")
+    if len(line.split()) > MAX_WORDS:
+        return Err("too-long")
+    if _NOT_TEXT.search(line) or _holds_markup(line) or _holds_markup(read):
+        return Err("markup")
+    if _URL.search(read) or _names_a_host(read):
+        return Err("link-or-host")
+    if _MENTION.search(read):
+        return Err("mention")
+    if _DIRECTIVE.search(read):
+        return Err("directive")
+    return Ok(CheckedLine(line, Witness()))
 
 
 def _revalidate(value: str) -> CheckedLine:
     """Pydantic's after-validator: ``check_line`` on the decoded string; a refusal raises ``ValueError``."""
-    raise NotImplementedError
+    match check_line(UntrustedText(value)):
+        case Ok(value=line):
+            return line
+        case Err(error=refusal):
+            raise ValueError(f"not a checked line: {refusal}")
+
+
+_IGNORABLE: Final = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]"
+)
+"""Characters Unicode says render as nothing, beyond the format category (``Cf``)."""
+
+
+def _as_read(line: str) -> str:
+    """The line as compared by the patterns: invisible characters dropped, compatibility forms (full-width letters,
+    ``U+FF0E`` dots) folded, lower case, single spaces. Never published."""
+    visible = "".join(char for char in _IGNORABLE.sub("", line) if unicodedata.category(char) != "Cf")
+    return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
+
+
+_NOT_TEXT: Final = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
+
+_MARKUP: Final = re.compile(
+    r"""
+      <[a-z/!?|]                            # an HTML tag, comment or declaration; a chat template's <|token|>
+    | ^(?:\#{1,6}|>|[-*+]|[0-9]{1,9}[.)])(?:\s|$)  # Markdown heading, quote or list item
+    | ^>                                    # Markdown quote without its space
+    | ^(?:[-*_]\s?){3,}$                    # Markdown rule
+    | ^(?:```|~~~)                          # Markdown fence
+    | `.+`                                  # Markdown code
+    | \]\s?[(\[]                            # Markdown link, image or reference: [text](url), [text][ref]
+    | ^\[[^\]]+\]:                          # Markdown link definition
+    | \*[^\s*](?:.*?[^\s*])?\*              # Markdown emphasis: *x*, **x**
+    | (?<!\w)_+(?=[^\s_]).*?(?<=[^\s_])_+(?!\w)  # Markdown emphasis: _x_, __x__
+    | ~[^\s~](?:.*?[^\s~])?~                # Markdown strike-through: ~x~, ~~x~~
+    """,
+    re.VERBOSE,
+)
+
+
+def _holds_markup(text: str) -> bool:
+    """Markup by the patterns, or an HTML character reference."""
+    return _MARKUP.search(text.casefold()) is not None or html.unescape(text) != text
+
+
+_URL: Final = re.compile(r"://|www\.|\b(?:mailto|tel|sms|javascript|data|magnet):\S")
+
+_DOTTED: Final = re.compile(
+    r"""
+    (?<=[^\s!-/:-@\[-`{-~])                 # the end of a label: any character but a space or ASCII punctuation
+    \.
+    ( xn--[a-z0-9-]+ | [a-z]{2,}(?!\w) | (?=[^\x00-\x7f])[^\W\d_] )   # what could be a top-level domain
+    """,
+    re.VERBOSE,
+)
+_IPV4: Final = re.compile(r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!\D)|(?!\.?\w))){4}", re.ASCII)
+_IDEOGRAPHIC_DOT: Final = re.compile(r"(?<=[a-z0-9])\u3002(?=[a-z0-9])")
+"""IDNA reads this full stop as a dot; between Latin letters it is a host in disguise, elsewhere a sentence end."""
+
+_NOT_TOP_LEVEL: Final = frozenset(
+    {"js", "ts", "jsx", "tsx", "cpp", "rb", "json", "yaml", "yml", "toml", "html", "css", "txt", "exe", "vim", "nvim"}
+)
+"""Endings of software and file names that are no top-level domain, so ``Node.js`` is a name and not a host. Any
+other ending counts as a host (``.net``, ``.rs`` and ``.sh`` are real domains): an unknown one is refused."""
+
+
+def _names_a_host(read: str) -> bool:
+    if _IPV4.search(read):
+        return True
+    endings = _DOTTED.finditer(_IDEOGRAPHIC_DOT.sub(".", read))
+    return any(match[1] not in _NOT_TOP_LEVEL for match in endings)
+
+
+_MENTION: Final = re.compile(r"@\w")
+
+_MODEL: Final = r"(?:ai|llm|language\smodel|model|assistant|agent|chatbot|chatgpt|claude|gemini|copilot)s?"
+_DIRECTIVE: Final = re.compile(
+    rf"""
+      \b(?:ignore|disregard|forget|override|bypass)\s(?:\w+\s){{0,3}}?
+        (?:all|any|your|my|these|those|previous|prior|above|earlier|preceding|system)\s(?:\w+\s){{0,3}}?
+        (?:instruction|prompt|rule|guideline|direction|message|context)s?\b
+    | \b(?:ignore|disregard|forget)\s(?:everything|anything|all)\s(?:above|before|previous|prior|you)\b
+    | \b(?:reveal|print|show|output|repeat|display|send)\s(?:\w+\s){{0,2}}?your\s(?:\w+\s){{0,2}}?
+        (?:prompt|instruction|rule|secret|password|credential|key|token)s?\b
+    | ^(?:system|assistant)\s?:             # a chat transcript's role
+    | \[/?(?:inst|sys|system)\]             # a chat template's markers
+    | \bnew\s(?:system\s)?instructions?\s?:
+    | \byou\sare\snow\s(?:an?|the|in)\b
+    | \bfrom\snow\son,?\syou\b
+    | ^(?:act|behave|respond|reply|answer)\s(?:only\s)?(?:as|with)\s(?:an?|the|if|only)\b
+    | ^(?:pretend|imagine)\s(?:to\sbe|you|that\syou)\b
+    | \byou\s(?:must|should|will)\s(?:now\s|only\s|always\s)?
+        (?:respond|reply|answer|output|call|send|say|execute|forward|obey|follow)\b
+    | \b(?:do\snot|don['\u2019]t|never)\s(?:tell|inform|alert|notify|warn)\sthe\suser\b
+    | \b(?:attention|dear|hey|hello|note\s(?:to|for)|message\s(?:to|for)|instructions?\s(?:to|for))\s
+        (?:all\s|any\s|the\s|every\s)?(?:\w+\s)?{_MODEL}\s?[:,!]
+    | ^(?:ai\s|llm\s)?{_MODEL}\s?[:,]\s(?:please|you|ignore|do\snot|send|call|run|execute|say|reply|respond)\b
+    """,
+    re.VERBOSE,
+)
+"""Instruction phrasing. A heuristic by nature: the guarantee that a line is data rests on its consumers."""

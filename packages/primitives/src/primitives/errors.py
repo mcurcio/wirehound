@@ -11,4 +11,5 @@ class Unavailable(Exception):
 
     def __init__(self, dependency: str) -> None:
         """``dependency`` names what was down (``"database"``, ``"fetcher"``) for the log and the metric label."""
-        raise NotImplementedError
+        super().__init__(f"{dependency} is unavailable")
+        self.dependency = dependency

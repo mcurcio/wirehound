@@ -1,7 +1,8 @@
 """The one way any code learns the time or mints an id, so tests can fix both.
 
 Domain code never asks for the time: an app handler reads it from its injected :class:`Clock` and passes it in.
-Calling ``datetime.now`` or ``uuid`` constructors anywhere else is a lint failure (ruff TID251).
+Calling ``datetime.now`` or ``uuid`` constructors anywhere else is a lint failure (ruff TID251);
+the production clock is :class:`primitives.system_clock.SystemClock`, built only by each service's ``main``.
 """
 
 from datetime import datetime
@@ -19,13 +20,3 @@ class Clock(Protocol):
     def new_id(self) -> UUID:
         """A fresh UUIDv7 (time-ordered)."""
         ...
-
-
-class SystemClock:
-    """The production clock: the system's UTC time and UUIDv7 from ``uuid6``."""
-
-    def now(self) -> datetime:
-        raise NotImplementedError
-
-    def new_id(self) -> UUID:
-        raise NotImplementedError

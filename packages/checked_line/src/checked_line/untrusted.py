@@ -21,22 +21,25 @@ class UntrustedText:
 
     def untrusted_str(self) -> str:
         """The raw text, for exactly two uses: ``check_line`` and a prompt's data block. Grep for this name."""
-        raise NotImplementedError
+        return self._text
 
     def __repr__(self) -> str:
         """``UntrustedText(<n> chars)``; never the text."""
-        raise NotImplementedError
+        return f"UntrustedText({len(self._text)} chars)"
 
     @classmethod
     def __get_pydantic_core_schema__(cls, source: type[object], handler: GetCoreSchemaHandler) -> CoreSchema:
-        """Validate from a JSON string; serialise back to that string."""
-        return core_schema.no_info_after_validator_function(
-            cls,
-            core_schema.str_schema(),
-            serialization=core_schema.plain_serializer_function_ser_schema(_serialize),
+        """Validate from a JSON string (or, in Python, an instance); serialise back to that string."""
+        from_string = core_schema.no_info_after_validator_function(cls, core_schema.str_schema())
+        return core_schema.json_or_python_schema(
+            json_schema=from_string,
+            python_schema=core_schema.union_schema([core_schema.is_instance_schema(cls), from_string]),
+            serialization=core_schema.plain_serializer_function_ser_schema(
+                _serialize, return_schema=core_schema.str_schema()
+            ),
         )
 
 
 def _serialize(value: UntrustedText) -> str:
     """Wire form: the raw string (the evidence topic carries it to the judging services)."""
-    raise NotImplementedError
+    return value.untrusted_str()
