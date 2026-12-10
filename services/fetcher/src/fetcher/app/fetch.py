@@ -16,7 +16,7 @@ from contracts.internal.fetch import (
     PageResult,
     ReadmeRequest,
 )
-from fetcher.ports import EntriesParser, PageClient, TextExtractor
+from fetcher.ports import EntriesParser, Isolation, PageClient, TextExtractor
 from primitives.result import Err, Ok, Result
 
 _FEED: Final = "application/atom+xml, application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1"
@@ -32,6 +32,7 @@ class FetchUseCase:
         listings: Mapping[ExtractorName, EntriesParser],
         articles: TextExtractor,
         readmes: TextExtractor,
+        isolation: Isolation,
     ) -> None:
         """``listings`` must cover every ``ExtractorName`` (refused at construction otherwise)."""
         missing = set(get_args(ExtractorName.__value__)) - set(listings)
@@ -42,6 +43,7 @@ class FetchUseCase:
         self._listings = listings
         self._articles = articles
         self._readmes = readmes
+        self._isolation = isolation
 
     async def fetch(self, request: FetchRequest) -> Result[FetchResult, FetchError]:
         """``readme`` reads ``https://github.com/<owner>/<name>``."""
@@ -65,7 +67,7 @@ class FetchUseCase:
             case Err() as refused:
                 return refused
             case Ok(value=page):
-                match parser.parse(page):
+                match await self._isolation.run(parser.parse, page):
                     case Err(error=error):
                         return Err(error)
                     case Ok(value=entries):
@@ -78,7 +80,7 @@ class FetchUseCase:
             case Err() as refused:
                 return refused
             case Ok(value=page):
-                match extractor.extract(page):
+                match await self._isolation.run(extractor.extract, page):
                     case Err(error=error):
                         return Err(error)
                     case Ok(value=found):

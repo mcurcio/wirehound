@@ -20,6 +20,14 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def _absolute(page_url: str, href: str) -> str | None:
+    """``None`` for a link that is no address at all (``//[x``): it costs its own entry, not the page."""
+    try:
+        return urljoin(page_url, href)
+    except ValueError:
+        return None
+
+
 class FeedparserFeeds:
     """RSS and Atom via feedparser."""
 
@@ -41,7 +49,7 @@ class GitHubTrendingListing:
                 continue
             # The heading reads "owner / name" over several lines.
             name = "".join(heading.text().split())
-            entries.append(Entry(link=urljoin(page.final_url, href), title=UntrustedText(name)))
+            entries.append(Entry(link=_absolute(page.final_url, href), title=UntrustedText(name)))
         if all(entry.link is None for entry in entries):
             return Err(Unparseable())
         return Ok(tuple(entries))

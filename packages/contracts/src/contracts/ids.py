@@ -30,7 +30,7 @@ ConsumerName = NewType("ConsumerName", str)
 """The name a consumer credential carries; never a request parameter."""
 
 Url = NewType("Url", str)
-"""An absolute URL as configured or received; unchecked (the Fetcher guards it on every hop)."""
+"""An absolute URL as configured or received; unchecked (from S3 the Fetcher guards it on every hop)."""
 
 type ExtractorName = Literal["github-trending"]
 """The Fetcher's list-page readers. Grows with code: a new extractor is a new member and its implementation."""

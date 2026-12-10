@@ -1,4 +1,5 @@
-"""The address rule every connection and every redirect hop passes (tech §2, row 2)."""
+"""The limits of one fetch, and the address rule every connection and every redirect hop passes from S3 on (tech §2,
+row 2): :func:`is_public_address` is not written yet, and nothing calls it."""
 
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address
@@ -19,3 +20,5 @@ class FetchLimits:
     max_bytes: int = 5 * 1024 * 1024
     timeout_seconds: float = 30.0
     max_redirects: int = 5
+    parse_seconds: float = 5.0
+    """For reading the page once it is here, on top of ``timeout_seconds``."""

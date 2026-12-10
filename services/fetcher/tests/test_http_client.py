@@ -2,6 +2,7 @@
 
 import asyncio
 import gzip
+import tracemalloc
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -122,6 +123,33 @@ async def test_the_cap_counts_what_a_compressed_page_unpacks_to() -> None:
         assert await get(f"{site.url}/bomb") == Err(TooLarge(limit_bytes=1000))
 
 
+async def test_a_compressed_page_is_read_whole() -> None:
+    page = bytes(range(256)) * 3
+    async with serving(
+        packed=answer(body=gzip.compress(page), content_encoding="gzip"),
+        plain=answer(body=page, content_encoding="identity"),
+    ) as site:
+        for path in ("packed", "plain"):
+            read = await get(f"{site.url}/{path}")
+            assert isinstance(read, Ok)
+            assert read.value.body == page
+    assert all("accept-encoding: gzip\r\n" in request.lower() for request in site.requests)
+
+
+@pytest.mark.parametrize("layers", [1, 2])
+async def test_a_page_made_to_fill_the_memory_is_not_unpacked(layers: int) -> None:
+    packed, encoding = bytes(200 * 1024 * 1024), ", ".join(["gzip"] * layers)
+    for _ in range(layers):
+        packed = gzip.compress(packed)
+    async with serving(bomb=answer(body=packed, content_encoding=encoding)) as site:
+        tracemalloc.start()
+        try:
+            assert isinstance(await get(f"{site.url}/bomb"), Err)
+            assert tracemalloc.get_traced_memory()[1] < 5 * 1024 * 1024
+        finally:
+            tracemalloc.stop()
+
+
 async def test_an_endless_page_is_cut_off_at_the_cap() -> None:
     async def endless(writer: asyncio.StreamWriter) -> None:
         writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
@@ -157,7 +185,13 @@ async def test_the_time_limit_holds_for_the_whole_fetch() -> None:
         (answer("429 Too Many Requests", retry_after="60"), RateLimited(retry_after_seconds=60)),
         (answer("429 Too Many Requests", retry_after="Fri, 02 Jan 2026 03:04:05 GMT"), RateLimited()),
         (answer("429 Too Many Requests"), RateLimited()),
+        (answer("429 Too Many Requests", retry_after="9" * 5000), RateLimited()),
+        (answer("302 Found", location="http://xn--a.com/"), Unparseable()),
+        (answer("302 Found", location="http://127.0.0.1:99999/"), Unparseable()),
+        (answer("302 Found", location="http://[x/"), FetchTimeout()),
         (answer(body=b"not gzip", content_encoding="gzip"), Unparseable()),
+        (answer(body=gzip.compress(gzip.compress(b"x")), content_encoding="gzip, gzip"), Unparseable()),
+        (answer(body=b"x", content_encoding="br"), Unparseable()),
     ],
 )
 async def test_a_refusal_keeps_its_kind(given: Answer, refusal: FetchError) -> None:
