@@ -14,6 +14,7 @@ from contracts.ids import Host, ItemId, ReadId, SourceId
 from contracts.internal.events import ItemSeen
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
+from persistence.sqlalchemy.stored import rechecked
 from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
 from sourcing.ports import EvidenceChanged, EvidenceSame, ReadFailed, ReadSucceeded, StoredItem
 
@@ -65,12 +66,15 @@ class SqlItemRepository:
         if held is None:
             return None
         link, source_id, publisher, revision = held
-        return StoredItem(
-            item_id=item_id,
-            link=_LINK.validate_python(link),
-            source_id=SourceId(source_id),
-            publisher=Host(publisher),
-            evidence_revision=revision,
+        return rechecked(
+            f"item {item_id}",
+            lambda: StoredItem(
+                item_id=item_id,
+                link=_LINK.validate_python(link),
+                source_id=SourceId(source_id),
+                publisher=Host(publisher),
+                evidence_revision=revision,
+            ),
         )
 
     async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
@@ -82,7 +86,9 @@ class SqlItemRepository:
                 source_id=sighting.source_id,
                 publisher=sighting.publisher,
             )
-            .on_conflict_do_nothing(index_elements=[ItemRow.item_id])
+            # No target: the id is a hash of the link, and whichever of the two unique keys another read's insert
+            # reaches first, the item is the same one.
+            .on_conflict_do_nothing()
             .returning(ItemRow.item_id)
         )
         added = await self._session.scalar(

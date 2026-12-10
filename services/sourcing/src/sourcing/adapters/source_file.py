@@ -63,14 +63,26 @@ def _entries(text: str) -> Iterator[tuple[int, SourceConfig]]:
             line = _line(node)
             try:
                 # Strict: a quoted number or a ``yes`` is a typo here, not a number.
-                yield line, SourceConfig.model_validate(loader.construct_object(node, deep=True), strict=True)
+                source = SourceConfig.model_validate(loader.construct_object(node, deep=True), strict=True)
             except ValidationError as error:
                 raise _BadEntry(line, _summary(error)) from error
+            if (unread := _not_read_yet(source)) is not None:
+                raise _BadEntry(line, unread)
+            yield line, source
     except yaml.reader.ReaderError as error:
         raise _BadEntry(text.count("\n", 0, error.position) + 1, f"not YAML: {error.reason}") from error
     except yaml.MarkedYAMLError as error:
         mark = error.problem_mark or error.context_mark
         raise _BadEntry(1 if mark is None else mark.line + 1, f"not YAML: {error.problem}") from error
+
+
+def _not_read_yet(source: SourceConfig) -> str | None:
+    """What of a well-formed entry this version's Fetcher has no reader for. S3 brings both and deletes this."""
+    if source.kind == "feed":
+        return "kind: `feed` is not supported in this version, only `listing`"
+    if source.link != "repo":
+        return f"link: `{source.link}` is not supported in this version, only `repo`"
+    return None
 
 
 def _entry_nodes(root: yaml.Node | None) -> Sequence[yaml.Node]:

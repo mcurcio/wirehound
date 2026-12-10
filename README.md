@@ -21,7 +21,8 @@ between Kafka and each service's `POST /v1/events` route. The services never spe
 | `compose.yaml`, `examples/` | the whole thing on one machine, for trying it out |
 | `docs/slices/` | the frozen interface page for each slice of the current milestone |
 
-Design and operator documentation arrive with the milestone's docs slice.
+Design and operator documentation arrive with the milestone's docs slice. Until then, "interfaces §n" and "tech §n" in
+the code point to two design pages that are still to come.
 
 ## Try it
 
@@ -44,10 +45,23 @@ These may be set in the shell, or on the command line before `docker compose`:
 
 | Variable | Is | Example |
 |---|---|---|
-| `SOURCE_LIST` | your own source list | `./my-sources.yaml` |
+| `SOURCE_LIST` | your own source list (see below) | `./my-sources.yaml` |
 | `FETCHER_USER_AGENT` | what the sites you read are told; a contact address is customary | `my-news/1 (https://news.example/about)` |
 | `FEED_PORT`, `PUBLIC_URL` | the feed's port on this machine, and the address readers use | `8090`, `http://localhost:8090` |
 | `FEED_ID` | the feed's permanent id; choose it once | `urn:example:my-news` |
+
+List only sources you trust: this version does not yet refuse private addresses, so a page it reads can send it, by a
+redirect, to anything its container can reach. It reads GitHub Trending pages only; feeds come in a later version.
+
+To let readers in from elsewhere, put a proxy in front that passes on `/feed.atom` and nothing else: the same port also
+answers `/v1/events`, `/metrics` and `/openapi.json`.
+
+Every handled event leaves a stored reply behind. Now and then forget the old ones, for `sourcing`, `story-desk` and
+`consumer-api` each, with a number of days above what Kafka keeps (seven, unless you changed it):
+
+```bash
+docker compose --env-file local/.env run --rm sourcing-migrate prune-replies sourcing --older-than-days 14
+```
 
 After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.

@@ -14,7 +14,7 @@ from uuid import UUID
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 import sourcing
 from checked_line.untrusted import UntrustedText
@@ -56,7 +56,7 @@ from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
 from sourcing.adapters.repositories import SqlSourcingScope
 from sourcing.adapters.source_file import FileSourceList
-from sourcing.adapters.tables import ReadRow, SightingRow
+from sourcing.adapters.tables import ItemRow, ReadRow, SightingRow
 from sourcing.app.handlers import FetchDueHandler, ReadDueHandler, TickHandler
 from sourcing.domain.items import MAX_TEXT_BYTES
 from sourcing.domain.sources import SourceConfig, next_read_of
@@ -469,3 +469,33 @@ async def test_the_records_behind_a_read(database: Database) -> None:
     assert (sighting.read_id, sighting.sighted_at, sighting.published_at) == (good.read_id, NOW, None)
     assert good.created_by.startswith("sourcing/event:")
     assert sighting.created_by == good.created_by != failed.created_by
+
+
+async def test_an_item_whose_stored_link_is_refused_stops_nothing(database: Database) -> None:
+    """A release made ``check_link`` stricter: the item's own work is given up, and its source reads on."""
+    app = on_postgres(database, ManualClock(NOW))
+    app.fetcher.listing = entries(A)
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    app.fetcher.page = Err(FetchTimeout())
+    await app.deliver(fetch)
+    async with database.engine.begin() as connection:
+        await connection.execute(update(ItemRow).values(link="http://example.com/no-longer-allowed"))
+
+    app.fetcher.listing = entries(B)
+    assert kinds(await app.deliver(read_at(4))) == [ItemSeen, FetchDue]
+    assert await app.deliver(fetch) == []
+    for hour in range(5, 5 + MAX_ATTEMPTS):
+        assert kinds(await app.deliver(read_at(hour))) == [ItemSeen]
+    assert await app.units.run(ACTOR, lambda scope: scope.waiting.park(fetch.item_id, "x", next_read_of(REPOS.id))) == (
+        "lost"
+    ), "given up and counted, not forgotten"
+
+
+async def test_reads_that_first_see_the_same_items_at_once_all_go_through(database: Database) -> None:
+    """Two unique keys name an item, and an insert can meet another read's at either: only Postgres shows it."""
+    app = on_postgres(database, ManualClock(NOW))
+    for hour in range(8):
+        app.fetcher.listing = entries(*(f"https://github.com/owner/{hour}-{n}" for n in range(10)))
+        replies = await asyncio.gather(*(app.deliver(read_at(hour, source)) for source in (REPOS, OTHERS)))
+        told = kinds([each for reply in replies for each in reply])
+        assert (told.count(ItemSeen), told.count(FetchDue)) == (20, 10)

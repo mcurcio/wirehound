@@ -33,9 +33,10 @@ class FeedQuery:
             raise PermissionError(f"consumer {consumer.name} has no scope feed")
         actor = Actor("consumer-api", ConsumerCause(consumer.name))
         page = await self._units.run(actor, lambda scope: scope.view.feed(FEED_LIMIT))
-        if if_none_match is not None and _matches(if_none_match, page.etag):
-            return NotModified(page.etag)
-        return FeedDocument(body=self._renderer.render(page.stories), etag=page.etag)
+        etag = page.document_etag(self._renderer)
+        if if_none_match is not None and _matches(if_none_match, etag):
+            return NotModified(etag)
+        return FeedDocument(body=self._renderer.render(page.stories), etag=etag)
 
 
 def _matches(if_none_match: str, etag: ETag) -> bool:

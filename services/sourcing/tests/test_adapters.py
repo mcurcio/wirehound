@@ -46,10 +46,11 @@ sources:
     link: repo
     every_minutes: 60
 
-  - id: a-feed
-    url: https://example.com/feed?key=hush-hush
-    kind: feed
-    link: entry
+  - id: weekly
+    url: https://example.com/trending?key=hush-hush
+    kind: listing
+    extractor: github-trending
+    link: repo
     every_minutes: 15
 """
 
@@ -62,31 +63,44 @@ def write(folder: Path, text: str) -> Path:
 
 def test_a_source_list_is_loaded(tmp_path: Path) -> None:
     sources = load_source_list(write(tmp_path, SOURCES))
-    feed = sources.get(SourceId("a-feed"))
-    assert feed is not None
-    assert (feed.kind, feed.every_minutes) == ("feed", 15)
+    weekly = sources.get(SourceId("weekly"))
+    assert weekly is not None
+    assert (weekly.kind, weekly.every_minutes) == ("listing", 15)
     assert sources.get(SourceId("gone")) is None
 
 
 @pytest.mark.parametrize(
     ("before", "after", "line", "problem"),
     [
-        ("kind: feed", "kind: fead", 10, "kind: Input should be 'feed' or 'listing'"),
-        ("    extractor: github-trending\n", "", 3, "a listing needs an extractor"),
+        (
+            "    kind: listing\n    extractor",
+            "    kind: list\n    extractor",
+            10,
+            "kind: Input should be 'feed' or 'listing'",
+        ),
+        ("    extractor: github-trending\n", "", 10, "a listing needs an extractor"),
+        (
+            "    kind: listing\n    extractor: github-trending\n",
+            "    kind: feed\n",
+            10,
+            "kind: `feed` is not supported",
+        ),
+        ("link: repo", "link: entry", 10, "link: `entry` is not supported"),
+        ("link: repo", "link: linked-article", 10, "link: `linked-article` is not supported"),
         ("every_minutes: 15", "every_minutes: '15'", 10, "every_minutes: "),
         ("every_minutes: 15", "every_minute: 15", 10, "every_minute: "),
-        ("id: a-feed", "id: trending", 10, "already has the id 'trending'"),
-        ("id: a-feed", "id: A Feed", 10, "id: "),
-        ("  - id: a-feed\n", "  - just text\n  - id: a-feed\n", 10, "entry: "),
-        ("kind: feed", "kind: [feed", 13, "not YAML"),
-        ("kind: feed", "kind: \x07", 12, "not YAML"),
+        ("id: weekly", "id: trending", 10, "already has the id 'trending'"),
+        ("id: weekly", "id: A Feed", 10, "id: "),
+        ("  - id: weekly\n", "  - just text\n  - id: weekly\n", 10, "entry: "),
+        ("kind: listing", "kind: [listing", 13, "not YAML"),
+        ("kind: listing", "kind: \x07", 12, "not YAML"),
         ("sources:", "source:", 2, "unknown key 'source'"),
         ("# What this install reads.", "name: mine", 1, "unknown key 'name'"),
     ],
 )
 def test_a_bad_entry_is_named_by_its_line(tmp_path: Path, before: str, after: str, line: int, problem: str) -> None:
-    assert SOURCES.count(before) == 1
-    path = write(tmp_path, SOURCES.replace(before, after))
+    start, _, end = SOURCES.rpartition(before)  # the last one: the second entry's, where both have it
+    path = write(tmp_path, f"{start}{after}{end}")
     with pytest.raises(SourceListError) as raised:
         load_source_list(path)
     assert str(raised.value).startswith(f"{path}:{line}: ")
@@ -106,7 +120,7 @@ def test_a_missing_file_is_refused(tmp_path: Path) -> None:
 
 
 def test_two_sources_with_one_id_are_refused(tmp_path: Path) -> None:
-    source = load_source_list(write(tmp_path, SOURCES)).get(SourceId("a-feed"))
+    source = load_source_list(write(tmp_path, SOURCES)).get(SourceId("weekly"))
     assert source is not None
     with pytest.raises(SourceListError):
         FileSourceList([source, source])
@@ -198,10 +212,11 @@ async def test_the_app_answers_a_tick_and_reports_its_work(tmp_path: Path) -> No
             due = [event["envelope"]["data"] for event in answer.json()["emit"]]
             assert due == [
                 {"readId": "trending@2026-01-02T03:00Z", "sourceId": "trending"},
-                {"readId": "a-feed@2026-01-02T03:00Z", "sourceId": "a-feed"},
+                {"readId": "weekly@2026-01-02T03:00Z", "sourceId": "weekly"},
             ]
             # The Fetcher does not answer: not now, and the event comes again.
             read = headers | {"ce_id": "01890000-0000-7000-8000-000000000002", "ce_type": "news.read.due.v1"}
+            read["ce_subject"] = "trending"
             assert (await client.post("/v1/events", headers=read, json=due[0])).status_code == 503
             assert (await client.get("/healthz")).status_code == 200
             figures = (await client.get("/metrics")).text
@@ -211,6 +226,6 @@ async def test_the_app_answers_a_tick_and_reports_its_work(tmp_path: Path) -> No
 
 
 def test_a_bad_source_list_stops_the_start(tmp_path: Path) -> None:
-    bad = write(tmp_path, SOURCES.replace("kind: feed", "kind: fead"))
+    bad = write(tmp_path, SOURCES.replace("every_minutes: 15", "every_minutes: 0"))
     with pytest.raises(SourceListError, match=":10: "):
         create_app(settings(SecretStr("postgresql+psycopg://nobody@127.0.0.1:1/none"), bad, "a-token"))

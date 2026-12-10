@@ -151,7 +151,8 @@ class ReadDueHandler:
         return seen + fetches
 
     async def _resume(self, source: SourceConfig, scope: SourcingScope) -> list[EventPayload]:
-        """A fetch for each of the source's items whose last one failed."""
+        """A fetch for each of the source's items whose last one failed. One whose record cannot be used any more stays
+        parked: each read counts an attempt, so it ends lost and counted, not forgotten."""
         fetches: list[EventPayload] = []
         for parked in await scope.waiting.due(next_read_of(source.id)):
             item = await scope.items.find(ItemId(parked.subject))
@@ -180,8 +181,10 @@ class FetchDueHandler:
         self, event: Envelope[FetchDue], prepared: Result[FetchResult, FetchError], scope: SourcingScope
     ) -> Applied | Stale:
         item = await scope.items.find(event.data.item_id)
-        if item is None:  # only after the database was restored to a time before the item: the next read brings it back
-            _LOG.warning("fetched an item this database does not hold: %s", event.data.item_id)
+        if item is None:
+            # The database was restored to a time before the item (the next read brings it back), or its link no longer
+            # passes its check.
+            _LOG.warning("fetched an item this database cannot use: %s", event.data.item_id)
             return Applied(emit=())
         match prepared:
             case Ok(value=PageResult() as page):

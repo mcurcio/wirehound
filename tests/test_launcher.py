@@ -74,6 +74,30 @@ def test_migrate_makes_the_tables_and_may_run_again(service: str, monkeypatch: p
             assert connection.execute("SELECT to_regclass('stored_replies') IS NOT NULL").fetchone() == (True,)
 
 
+@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api"])
+def test_prune_replies_forgets_the_old_ones(
+    service: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with fresh_database() as url:
+        monkeypatch.setenv(f"{service.replace('-', '_').upper()}_DATABASE_URL", url.get_secret_value())
+        assert launcher.main(["migrate", service]) == 0
+        with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
+            connection.execute(
+                "INSERT INTO stored_replies (event_id, body, created_at, created_by)"
+                " SELECT gen_random_uuid(), '', now() - make_interval(days => age), 'a test'"
+                " FROM generate_series(0, 20) age"
+            )
+        assert launcher.main(["prune-replies", service, "--older-than-days", "14"]) == 0
+    assert capsys.readouterr().out == f"{service}: 7 stored replies forgotten\n"
+
+
+@pytest.mark.parametrize("days", [[], ["--older-than-days", "0"], ["--older-than-days", "-1"]])
+def test_prune_replies_needs_an_age(days: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main(["prune-replies", "sourcing", *days])
+    assert stopped.value.code == 2
+
+
 def test_migrate_needs_its_database(capsys: pytest.CaptureFixture[str]) -> None:
     assert launcher.main(["migrate", "story-desk"]) == 1
     assert "STORY_DESK_DATABASE_URL: " in capsys.readouterr().err

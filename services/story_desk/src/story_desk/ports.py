@@ -1,4 +1,5 @@
-"""Story desk's ports (interfaces §8, plus ``HeldItemRepository``: erratum E4)."""
+"""Story desk's ports (interfaces §8), and ``HeldItemRepository``: an item's sighting and its evidence are two events,
+so the first to come has to be kept until the other does."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -57,7 +58,8 @@ class HeldItemRepository(Protocol):
 
     async def ready(self, item_id: ItemId, *, arriving: ItemSeen | ItemEvidence | None = None) -> ReadyItem | None:
         """``None`` while a half is missing or once the item has a story. ``arriving`` is the event in hand, counted
-        as if held: ``prepare`` never writes, so it could not find the half it was just given."""
+        as if held: ``prepare`` never writes, so it could not find the half it was just given. A held sighting whose
+        link no longer passes its check does not count (logged, counted)."""
         ...
 
 
@@ -66,7 +68,10 @@ class StoryRepository(Protocol):
         """The story holding this item: a held link (item ids are hashes of links)."""
         ...
 
-    async def get(self, story_id: StoryId) -> Story | None: ...
+    async def get(self, story_id: StoryId) -> Story | None:
+        """``None`` for a story not held, or held with a headline or link that no longer passes its check (logged,
+        counted)."""
+        ...
 
     async def save(self, story: Story) -> None:
         """Insert or update at ``story.version`` (S1). S2 replaces this with ``save(story, judged_at: IndexMark |

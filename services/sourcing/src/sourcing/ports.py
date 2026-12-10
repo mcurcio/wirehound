@@ -80,7 +80,9 @@ class EvidenceSame:
 
 
 class ItemRepository(Protocol):
-    async def find(self, item_id: ItemId) -> StoredItem | None: ...
+    async def find(self, item_id: ItemId) -> StoredItem | None:
+        """``None`` for an item not held, or held with a link that no longer passes its check (logged, counted)."""
+        ...
 
     async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
         """``first`` creates the item; ``again`` a new read of a known item; ``held`` the ``(itemId, readId)``

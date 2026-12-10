@@ -118,7 +118,9 @@ class _Desk:
                 continue
             item = await scope.held.ready(item_id)
             if item is None:
-                await scope.waiting.done(parked.subject)
+                # Placed already; or its record cannot be used any more, and then the attempts end it lost and counted.
+                if await scope.stories.story_of_item(item_id) is not None:
+                    await scope.waiting.done(parked.subject)
                 continue
             changed += await self._place(item, await self._placer.place(item, None, 0), scope)
         return changed
@@ -158,8 +160,8 @@ class _Desk:
         if seen is None:
             return []
         story = await scope.stories.get(story_id)
-        if story is None:
-            raise LookupError(f"story {story_id} has a member but no record")
+        if story is None:  # it has a member, so it is held: with a headline or link no reader may see any more
+            return []
         moved = sighted(story, seen)
         if moved == story:
             return []

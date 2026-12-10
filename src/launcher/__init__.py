@@ -2,6 +2,7 @@
 
 ``<cli> serve <service> [--host H] [--port P]``  run one service's app under uvicorn (settings from the environment)
 ``<cli> migrate <service>``                      apply the service's Alembic revisions, then exit
+``<cli> prune-replies <service> --older-than-days D``  forget the replies stored longer ago than that, then exit
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
 ``<cli> request-replay <service> <topic>``       record an operator replay ask for a copy (S4)
 
@@ -12,6 +13,7 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from datetime import timedelta
 from importlib import import_module
 from pathlib import Path
 from typing import Final, Literal, get_args
@@ -46,6 +48,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _serve(arguments.service, host=arguments.host, port=arguments.port)
         case "migrate":
             return _migrate(arguments.service)
+        case "prune-replies":
+            return _prune_replies(arguments.service, older_than=timedelta(days=arguments.older_than_days))
         case _:
             return _check_sources(arguments.file)
 
@@ -62,9 +66,25 @@ def _parser() -> argparse.ArgumentParser:
     migrate = commands.add_parser("migrate", help="bring one service's database to this version, then exit")
     migrate.add_argument("service", choices=get_args(_MigratedService.__value__))
 
+    prune = commands.add_parser("prune-replies", help="forget one service's old stored replies, then exit")
+    prune.add_argument("service", choices=get_args(_MigratedService.__value__))
+    prune.add_argument(
+        "--older-than-days",
+        type=_days,
+        required=True,
+        help="has to exceed the time Kafka keeps the service's input topics: a younger event can still come again",
+    )
+
     check = commands.add_parser("check-sources", help="check a source list, then exit")
     check.add_argument("file", type=Path)
     return parser
+
+
+def _days(text: str) -> int:
+    days = int(text)
+    if days < 1:
+        raise ValueError("at least one day")
+    return days
 
 
 def _fail(problem: str) -> int:
@@ -89,11 +109,25 @@ def _app(service: ServiceArg) -> FastAPI:
 
 
 class _DatabaseSettings(BaseSettings):
-    """The one setting ``migrate`` needs, under the service's own prefix: the same variable ``serve`` reads."""
+    """The one setting ``migrate`` and ``prune-replies`` need, under the service's own prefix: the same variable
+    ``serve`` reads."""
 
     model_config = SettingsConfigDict(frozen=True)
 
     database_url: SecretStr
+
+
+def _prune_replies(service: _MigratedService, *, older_than: timedelta) -> int:
+    from persistence.sqlalchemy.pruning import prune_stored_replies
+
+    try:
+        settings = _DatabaseSettings(_env_prefix=_env_prefix(service))
+    except ValidationError as error:
+        return _fail(_unusable(service, error))
+    tables = import_module(f"{_package(service)}.adapters.tables").SHARED
+    pruned = prune_stored_replies(settings.database_url, tables, older_than=older_than)
+    print(f"{service}: {pruned} stored replies forgotten")
+    return 0
 
 
 def _migrate(service: _MigratedService) -> int:

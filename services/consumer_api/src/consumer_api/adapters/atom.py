@@ -1,19 +1,21 @@
 """``FeedRenderer`` over feedgen."""
 
-import re
+import hashlib
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from importlib.metadata import version
 from typing import Final
 
 from feedgen.feed import FeedGenerator
 
+from checked_line.untrusted import storable
 from consumer_api.domain.view import ViewStory
 
 _NEVER: Final = datetime.fromtimestamp(0, UTC)
 """``updated`` of a feed with no entries: RFC 4287 requires one, and the same page has to render the same bytes."""
 
-_NOT_XML: Final = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
-"""Outside XML 1.0's characters: one in one headline would fail the whole document."""
+_FORMAT: Final = 1
+"""Add one when :meth:`FeedgenAtom.render` writes the same stories differently: readers' validators rest on it."""
 
 
 class FeedgenAtom:
@@ -22,6 +24,12 @@ class FeedgenAtom:
         self._feed_id = feed_id
         self._title = title
         self._self_url = self_url
+        written_by = (_FORMAT, version("feedgen"), feed_id, title, self_url)
+        self._fingerprint = hashlib.sha256(repr(written_by).encode()).hexdigest()
+
+    @property
+    def fingerprint(self) -> str:
+        return self._fingerprint
 
     def render(self, stories: Sequence[ViewStory]) -> bytes:
         feed = FeedGenerator()
@@ -32,7 +40,7 @@ class FeedgenAtom:
         for story in stories:
             entry = feed.add_entry(order="append")
             entry.id(f"urn:uuid:{story.story_id}")
-            entry.title(_NOT_XML.sub("", story.headline))
+            entry.title(storable(story.headline))
             entry.link(href=story.lead.url, rel="alternate")
             entry.author(name=story.lead.publisher)  # RFC 4287 asks every entry, or the feed, to name one
             entry.published(story.first_seen.astimezone(UTC))

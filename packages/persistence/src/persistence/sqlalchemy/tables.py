@@ -11,8 +11,8 @@ from sqlalchemy import Boolean, Column, DateTime, Integer, LargeBinary, MetaData
 @dataclass(frozen=True, slots=True)
 class SharedTables:
     stored_replies: Table
-    """``event_id`` (uuid, primary key), ``body`` (bytea), ``created_at``, ``created_by``. Append-only; pruned after
-    the input topic's retention."""
+    """``event_id`` (uuid, primary key), ``body`` (bytea), ``created_at`` (indexed), ``created_by``.
+    Append-only; an operator prunes it (``persistence.sqlalchemy.pruning``)."""
     waiting_work: Table
     """``subject`` (primary key), ``reason``, ``trigger`` (indexed), ``attempts``, ``lost``, audit columns."""
 
@@ -25,7 +25,7 @@ def add_shared_tables(metadata: MetaData) -> SharedTables:
             metadata,
             Column("event_id", Uuid, primary_key=True),
             Column("body", LargeBinary, nullable=False),
-            *_stamps("created"),
+            *_stamps("created", index=True),
         ),
         waiting_work=Table(
             "waiting_work",
@@ -41,9 +41,9 @@ def add_shared_tables(metadata: MetaData) -> SharedTables:
     )
 
 
-def _stamps(prefix: str) -> tuple[Column[object], Column[object]]:
+def _stamps(prefix: str, *, index: bool | None = None) -> tuple[Column[object], Column[object]]:
     """``<prefix>_at`` and ``<prefix>_by`` as ``audit.AuditMixin`` types them, for a table with no mapped class."""
     return (
-        Column(f"{prefix}_at", DateTime(timezone=True), nullable=False),
+        Column(f"{prefix}_at", DateTime(timezone=True), nullable=False, index=index),
         Column(f"{prefix}_by", String(200), nullable=False),
     )

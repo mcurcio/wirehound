@@ -1,5 +1,6 @@
 """SQLAlchemy repositories and the transaction scope for Story desk."""
 
+from functools import partial
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
@@ -8,12 +9,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checked_line.line import CheckedLine
+from checked_line.untrusted import storable
 from contracts.ids import Host, ItemId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, Member
 from contracts.published import Lead
 from models.port import Vector
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
+from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 from story_desk.adapters.tables import SHARED, HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow
 from story_desk.domain.story import Story
@@ -54,8 +57,8 @@ class SqlHeldItems:
             HeldEvidenceRow(
                 item_id=evidence.item_id,
                 version=evidence.revision,
-                title=_storable(evidence.title.untrusted_str()),
-                text=_storable(evidence.text.untrusted_str()),
+                title=storable(evidence.title.untrusted_str()),
+                text=storable(evidence.text.untrusted_str()),
                 readable=evidence.readable,
                 fetched_at=evidence.fetched_at,
             ),
@@ -66,10 +69,9 @@ class SqlHeldItems:
         placed = select(exists().where(MemberRow.item_id == item_id))
         if (await self._session.execute(placed)).scalar_one():
             return None
-        sightings = [
-            _sighting(row)
-            for row in await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
-        ]
+        rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
+        read = [rechecked(f"sighting {row.read_id} of item {item_id}", partial(_sighting, row)) for row in rows]
+        sightings = [sighting for sighting in read if sighting is not None]
         evidence = [
             _evidence(row)
             for row in await self._session.scalars(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
@@ -82,11 +84,6 @@ class SqlHeldItems:
             case None:
                 pass
         return ReadyItem.of(sightings, evidence)
-
-
-def _storable(text: str) -> str:
-    """Postgres text holds every character but NUL, which a page can contain; refusing it would stall the topic."""
-    return text.replace("\x00", "")
 
 
 def _sighting(row: HeldSightingRow) -> ItemSeen:
@@ -117,6 +114,27 @@ def _evidence(row: HeldEvidenceRow) -> ItemEvidence:
     )
 
 
+def _story(row: StoryRow) -> Story:
+    return Story(
+        story_id=StoryId(row.story_id),
+        version=row.version,
+        follows=None if row.follows is None else StoryId(row.follows),
+        headline=_LINE.validate_python(row.headline),
+        lead=Lead.model_validate(row.lead),
+        lead_item_id=ItemId(row.lead_item_id),
+        members=tuple(
+            Member(
+                item_id=ItemId(member.item_id),
+                source_id=SourceId(member.source_id),
+                publisher=Host(member.publisher),
+            )
+            for member in row.members
+        ),
+        first_seen=row.first_seen,
+        last_seen=row.last_seen,
+    )
+
+
 class SqlStories:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -128,26 +146,7 @@ class SqlStories:
 
     async def get(self, story_id: StoryId) -> Story | None:
         row = await self._session.get(StoryRow, story_id)
-        if row is None:
-            return None
-        return Story(
-            story_id=StoryId(row.story_id),
-            version=row.version,
-            follows=None if row.follows is None else StoryId(row.follows),
-            headline=_LINE.validate_python(row.headline),
-            lead=Lead.model_validate(row.lead),
-            lead_item_id=ItemId(row.lead_item_id),
-            members=tuple(
-                Member(
-                    item_id=ItemId(member.item_id),
-                    source_id=SourceId(member.source_id),
-                    publisher=Host(member.publisher),
-                )
-                for member in row.members
-            ),
-            first_seen=row.first_seen,
-            last_seen=row.last_seen,
-        )
+        return None if row is None else rechecked(f"story {story_id}", lambda: _story(row))
 
     async def save(self, story: Story) -> None:
         await self._session.merge(

@@ -1,9 +1,8 @@
 """SQLAlchemy view repository and the transaction scope for the Consumer API."""
 
-import logging
 from typing import Final
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,9 +15,9 @@ from contracts.internal.events import StoryChanged
 from contracts.published import Lead
 from persistence.ports import StoredReplies, UpsertResult
 from persistence.sqlalchemy.repositories import SqlStoredReplies
+from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 
-_LOG: Final = logging.getLogger(__name__)
 _LINE: Final = TypeAdapter(CheckedLine)
 
 
@@ -58,20 +57,19 @@ class SqlView:
 
 
 def _story(row: ViewStoryRow) -> ViewStory | None:
-    """``None`` when the stored headline or link no longer passes its check (a release made it stricter): it is not
-    published, and the rest of the feed still is."""
-    try:
-        return ViewStory(
+    """``None`` when the stored headline or link no longer passes its check: it is not published, and the rest of the
+    feed still is."""
+    return rechecked(
+        f"story {row.story_id}",
+        lambda: ViewStory(
             story_id=StoryId(row.story_id),
             version=row.version,
             headline=_LINE.validate_python(row.headline),
             lead=Lead.model_validate(row.lead),
             first_seen=row.first_seen,
             last_seen=row.last_seen,
-        )
-    except ValidationError:
-        _LOG.warning("story %s left out of the feed: its headline or link no longer passes its check", row.story_id)
-        return None
+        ),
+    )
 
 
 class SqlConsumerApiScope:

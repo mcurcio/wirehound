@@ -113,6 +113,9 @@ async def units(request: pytest.FixtureRequest) -> AsyncIterator[UnitOfWork[Cons
 class Titles:
     """A renderer that only lists what it was given."""
 
+    def __init__(self, fingerprint: str = "titles") -> None:
+        self.fingerprint = fingerprint
+
     def render(self, stories: Sequence[ViewStory]) -> bytes:
         return "\n".join(story.headline for story in stories).encode()
 
@@ -179,6 +182,9 @@ async def test_the_query_answers_a_document_then_not_modified(units: UnitOfWork[
         assert await query.feed(READER, same) == NotModified(etag), same
     for other in ('"other"', "", etag.strip('"'), f'"x{etag[1:]}'):
         assert await query.feed(READER, other) == document, other
+
+    rewritten = await FeedQuery(units, Titles("written otherwise")).feed(READER, etag)
+    assert isinstance(rewritten, FeedDocument), "the same stories in another document"
 
     await handle(units, changed(1, "First", version=2, hours=1))
     moved = await query.feed(READER, etag)

@@ -14,7 +14,7 @@ from typing import Any, Final, Literal
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 import story_desk
 from checked_line.link import check_link
@@ -40,7 +40,7 @@ from persistence.testing.memory import (
 from persistence.testing.postgres import fresh_database
 from primitives.result import Ok
 from story_desk.adapters.repositories import SqlStoryDeskScope
-from story_desk.adapters.tables import HeldEvidenceRow, MemberRow, StoryRow
+from story_desk.adapters.tables import HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow
 from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler
 from story_desk.app.placers import LinkPlacer
 from story_desk.domain.headline import ANY_ITEM_EVENT
@@ -352,6 +352,40 @@ async def test_both_halves_at_once_place_the_item_once(units: UnitOfWork[StoryDe
     assert meeting.rounds == 3, "one of the two was prepared again"
 
 
+async def test_a_sighting_prepared_before_its_item_was_placed_still_moves_the_story(
+    units: UnitOfWork[StoryDeskScope],
+) -> None:
+    """It found neither half; before it was applied, another sighting and the evidence placed the item."""
+    late = seen(read=5)
+    elsewhere = Desk(units)
+    elsewhere.clock.advance(timedelta(minutes=1))  # events of its own ids
+    rounds: list[int] = []
+
+    class Overtaken:
+        async def run[T](
+            self, actor: Actor, work: Callable[[StoryDeskScope], Awaitable[T]], *, subject: str | None = None
+        ) -> T:
+            answer = await units.run(actor, work, subject=subject)
+            rounds.append(1)
+            if len(rounds) == 1:
+                await elsewhere.take(seen())
+                await elsewhere.take(evidence())
+            return answer
+
+    (story,) = await Desk(units, prepare_units=Overtaken()).take(late)
+    assert (story.version, story.first_seen, story.last_seen) == (2, NOW, late.sighted_at)
+    assert len(rounds) == 2
+
+
+async def test_waiting_work_of_an_item_that_has_its_story_is_dropped(desk: Desk) -> None:
+    await desk.take(seen())
+    await desk.take(evidence())
+    await desk.look(lambda scope: scope.waiting.park(seen().item_id, "line-refused-mention", ANY_ITEM_EVENT))
+    assert await desk.take(seen("b")) == []
+    assert await desk.waiting() == []
+    assert await desk.look(lambda scope: scope.waiting.park(seen().item_id, "x", ANY_ITEM_EVENT)) == "parked"
+
+
 async def test_a_refused_headline_waits_and_the_topic_moves_on(desk: Desk) -> None:
     await desk.take(seen())
     assert await desk.take(evidence(title="Ask @someone")) == []
@@ -450,3 +484,30 @@ async def test_every_record_names_the_event_that_wrote_it() -> None:
     assert (story.created_by, story.updated_by) == (by, then)
     assert (member.created_by, member.updated_by) == (by, by)
     assert (held.created_by, held.updated_by) == (by, by)
+
+
+async def test_stored_values_that_are_refused_stop_nothing() -> None:
+    """A release made the checks stricter: the story and the waiting item they are in stand still, every event is
+    handled, and the waiting item ends lost and counted."""
+    with fresh_database() as url:
+        upgrade_to_head(url, Path(story_desk.__file__).parent / "migrations")
+        database = connect(url)
+        desk = Desk(
+            SqlUnitOfWork[StoryDeskScope](
+                database, lambda session: SqlStoryDeskScope(session, waiting_max_attempts=MAX_ATTEMPTS)
+            )
+        )
+        await desk.take(seen("told"))
+        await desk.take(evidence("told"))
+        await desk.take(seen("waits"))
+        await desk.take(evidence("waits", title="Ask @someone"))
+        async with database.engine.begin() as connection:
+            await connection.execute(update(StoryRow).values(headline="<b>no longer allowed</b>"))
+            await connection.execute(update(HeldSightingRow).values(link="http://example.com/no-longer-allowed"))
+
+        assert await desk.take(seen("told", read=1)) == []
+        for read in range(2, 2 + MAX_ATTEMPTS):
+            assert await desk.take(seen("told", read=read)) == []
+        waits = seen("waits").item_id
+        assert await desk.look(lambda scope: scope.waiting.park(waits, "x", ANY_ITEM_EVENT)) == "lost"
+        await database.dispose()

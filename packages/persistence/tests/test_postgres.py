@@ -2,7 +2,11 @@
 
 import asyncio
 import math
+import sys
+from asyncio.subprocess import PIPE
 from collections.abc import AsyncIterator
+from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -16,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from contracts.ids import EventId
+from contracts.protocol import RenderedReply
 from observability.http import refresh_on_scrape
 from observability.http import router as observability_router
 from persistence.ports import Actor, EventCause, Trigger
@@ -23,6 +28,7 @@ from persistence.sqlalchemy.audit import ACTOR_KEY, AuditMixin, MissingActor
 from persistence.sqlalchemy.database import Database, connect
 from persistence.sqlalchemy.metrics import WaitingWorkMetrics
 from persistence.sqlalchemy.migrations import upgrade_to_head
+from persistence.sqlalchemy.pruning import prune_stored_replies
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.tables import add_shared_tables
 from persistence.sqlalchemy.uow import SqlUnitOfWork
@@ -187,6 +193,47 @@ async def test_migrations_run_to_head_and_again(tmp_path: Path) -> None:
             assert set(inspect(connection).get_table_names()) == {"alembic_version", "migrated"}
             assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0001"
         engine.dispose()
+
+
+async def test_two_migrations_at_once_take_turns(tmp_path: Path) -> None:
+    (tmp_path / "versions").mkdir()
+    (tmp_path / "env.py").write_text(ENV)
+    # Long enough that the second run is sure to find the first one's work unfinished.
+    slow = REVISION + '    op.execute("SELECT pg_sleep(0.3)")\n'
+    (tmp_path / "versions" / "0001_first.py").write_text(slow)
+    with fresh_database() as url:
+        # Processes, as two jobs are: Alembic's context is one per process.
+        command = "import sys; from pathlib import Path; from pydantic import SecretStr;"
+        command += "from persistence.sqlalchemy.migrations import upgrade_to_head;"
+        command += "upgrade_to_head(SecretStr(sys.stdin.read()), Path(sys.argv[1]))"
+
+        async def migrate() -> tuple[int | None, bytes]:
+            run = await asyncio.create_subprocess_exec(sys.executable, "-c", command, tmp_path, stdin=PIPE, stderr=PIPE)
+            _, said = await run.communicate(url.get_secret_value().encode())
+            return run.returncode, said
+
+        for code, said in await asyncio.gather(*(migrate() for _ in range(3))):
+            assert code == 0, said.decode()
+
+
+async def test_old_replies_are_pruned_and_young_ones_kept(database: Database) -> None:
+    old, young = (EventId(UUID(int=number)) for number in (1, 2))
+    units = SqlUnitOfWork(database, Scope)
+    for event_id in (old, young):
+        await units.run(ACTOR, partial(_store, event_id))
+    async with database.engine.begin() as connection:
+        aged = update(SHARED.stored_replies).where(SHARED.stored_replies.c.event_id == old)
+        await connection.execute(aged.values(created_at=func.now() - timedelta(days=8)))
+
+    url = SecretStr(database.engine.url.render_as_string(hide_password=False))
+    assert await asyncio.to_thread(prune_stored_replies, url, SHARED, older_than=timedelta(days=9)) == 0
+    assert await asyncio.to_thread(prune_stored_replies, url, SHARED, older_than=timedelta(days=7)) == 1
+    assert await units.run(ACTOR, lambda scope: scope.replies.get(old)) is None
+    assert await units.run(ACTOR, lambda scope: scope.replies.get(young)) == b"{}"
+
+
+async def _store(event_id: EventId, scope: Scope) -> None:
+    await scope.replies.put(event_id, RenderedReply(b"{}"))
 
 
 async def _scrape(app: FastAPI) -> dict[str, float]:

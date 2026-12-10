@@ -10,15 +10,19 @@ from typing import Final, Literal, final
 from urllib.parse import urlsplit
 
 from checked_line.link import CheckedLink, check_link
-from checked_line.untrusted import UntrustedText
+from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, Url
 from contracts.internal.events import ArticleTarget, ReadmeTarget
 from contracts.internal.fetch import Entry, GitHubRepo
 from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
-type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo"]
+type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit"]
 """Counted per source (source health), never an event."""
+
+MAX_ITEMS_PER_READ: Final = 500
+"""Items one read may bring (placeholder; a list page has about 25, a feed seldom over 100): each costs writes in the
+read's one transaction and a fetch of its own, and the page's author chooses how many there are."""
 
 
 @final
@@ -40,7 +44,8 @@ class SightingPlan:
 
 
 def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPlan:
-    """Apply ``check_link`` and the source's link rule to every entry."""
+    """Apply ``check_link`` and the source's link rule to every entry; new items past :data:`MAX_ITEMS_PER_READ` are
+    refused ``over-limit``."""
     accepted: dict[ItemId, AcceptedEntry] = {}
     refused: Counter[EntryRefusal] = Counter()
     for entry in entries:
@@ -49,11 +54,13 @@ def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPl
                 refused[refusal] += 1
             case Ok(value=link):
                 item_id = item_id_of(link)
-                accepted.setdefault(
-                    item_id,
-                    AcceptedEntry(
-                        item_id=item_id, link=link, publisher=publisher_of(link), published_at=entry.published_at
-                    ),
+                if item_id in accepted:
+                    continue
+                if len(accepted) == MAX_ITEMS_PER_READ:
+                    refused["over-limit"] += 1
+                    continue
+                accepted[item_id] = AcceptedEntry(
+                    item_id=item_id, link=link, publisher=publisher_of(link), published_at=entry.published_at
                 )
     return SightingPlan(accepted=tuple(accepted.values()), refused=dict(refused))
 
@@ -107,11 +114,7 @@ MAX_TEXT_BYTES: Final = 256 * 1024
 MAX_TITLE_BYTES: Final = 4 * 1024
 """The title's: it travels in the same message."""
 
-_UNSTORABLE: Final = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
-"""Control characters (Postgres takes no NUL; JSON writes each as six bytes) and lone surrogates (no UTF-8)."""
-
 
 def kept_text(text: UntrustedText, *, max_bytes: int) -> UntrustedText:
     """Outside text as evidence holds it: without characters no text has, cut to ``max_bytes`` at a character."""
-    clean = _UNSTORABLE.sub("", text.untrusted_str())
-    return UntrustedText(clean.encode()[:max_bytes].decode(errors="ignore"))
+    return UntrustedText(storable(text.untrusted_str()).encode()[:max_bytes].decode(errors="ignore"))

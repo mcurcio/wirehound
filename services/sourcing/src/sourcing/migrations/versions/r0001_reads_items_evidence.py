@@ -15,6 +15,7 @@ def upgrade() -> None:
         sa.Column("body", sa.LargeBinary(), nullable=False),
         *_stamps("created"),
     )
+    op.create_index("ix_stored_replies_created_at", "stored_replies", ["created_at"])
     op.create_table(
         "waiting_work",
         sa.Column("subject", sa.String(), primary_key=True),

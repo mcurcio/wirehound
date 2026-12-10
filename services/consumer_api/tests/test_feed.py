@@ -132,6 +132,14 @@ def test_the_etag_changes_exactly_when_an_entry_does() -> None:
     assert len({etag, *(FeedPage.of(each).etag for each in others)}) == len(others) + 1
 
 
+def test_the_fingerprint_changes_with_every_setting() -> None:
+    settings = {"feed_id": "urn:example:feed", "title": "News", "self_url": SELF}
+    same, again = (FeedgenAtom(**settings).fingerprint for _ in range(2))
+    assert same == again
+    others = {FeedgenAtom(**settings | {name: "other"}).fingerprint for name in settings}
+    assert len(others | {same}) == len(settings) + 1
+
+
 # --- Consumers
 
 

@@ -46,6 +46,7 @@ def upgrade() -> None:
         sa.Column("created_by", sa.String(length=200), nullable=False),
         sa.PrimaryKeyConstraint("event_id"),
     )
+    op.create_index("ix_stored_replies_created_at", "stored_replies", ["created_at"])
     op.create_table(
         "stories",
         sa.Column("story_id", sa.Uuid(), nullable=False),
