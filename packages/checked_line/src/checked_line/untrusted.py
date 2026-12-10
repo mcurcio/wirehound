@@ -1,7 +1,8 @@
 """Outside text or model output: data, never instructions, and never a plain ``str``."""
 
+import re
 from dataclasses import dataclass
-from typing import final
+from typing import Final, final
 
 from pydantic import GetCoreSchemaHandler
 from pydantic_core import CoreSchema, core_schema
@@ -38,6 +39,16 @@ class UntrustedText:
                 _serialize, return_schema=core_schema.str_schema()
             ),
         )
+
+
+_UNSTORABLE: Final = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def storable(text: str) -> str:
+    """``text`` without the characters no record or document of ours can hold: controls but tab and line breaks
+    (Postgres takes no NUL, XML none of them), lone surrogates (no UTF-8) and XML's two noncharacters. The one rule for
+    every place outside text is written to; refusing such a text would stall its topic."""
+    return _UNSTORABLE.sub("", text)
 
 
 def _serialize(value: UntrustedText) -> str:

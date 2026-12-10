@@ -1,6 +1,7 @@
 """The checked line: the only outside-derived text the service ever publishes (headlines; M2 apply notes).
 
-The rules align with the consumer-side check a chat agent runs before it sends a line, so the two agree.
+A reader may be a person or a language model that passes the line on, so it may hold nothing that either could take for
+an address, markup or an instruction, and nothing a person would not see.
 """
 
 import html
@@ -48,7 +49,8 @@ def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
     ``directive`` text addressed to a model or agent (instruction phrasing). Pure; no I/O.
 
     The patterns run on the line as a reader sees it (:func:`_as_read`), so invisible or full-width characters do not
-    hide a URL. Characters that are not text at all (controls, lone surrogates) count as ``markup``.
+    hide a URL. Characters that are not text at all (controls, lone surrogates) count as ``markup``; so, after every
+    other rule, do invisible ones no headline needs (:func:`_hides_text`), which the patterns never saw.
     """
     line = raw.untrusted_str().strip()
     read = _as_read(line)
@@ -66,6 +68,8 @@ def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
         return Err("mention")
     if _DIRECTIVE.search(read):
         return Err("directive")
+    if _hides_text(line):
+        return Err("markup")
     return Ok(CheckedLine(line, Witness()))
 
 
@@ -79,16 +83,39 @@ def _revalidate(value: str) -> CheckedLine:
 
 
 _IGNORABLE: Final = re.compile(
-    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]"
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164"
+    "\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
 )
-"""Characters Unicode says render as nothing, beyond the format category (``Cf``)."""
+"""Unicode's ``Default_Ignorable_Code_Point``: characters that render as nothing, the unassigned ones included."""
+
+
+def _is_invisible(char: str) -> bool:
+    return unicodedata.category(char) == "Cf" or _IGNORABLE.match(char) is not None
 
 
 def _as_read(line: str) -> str:
     """The line as compared by the patterns: invisible characters dropped, compatibility forms (full-width letters,
     ``U+FF0E`` dots) folded, lower case, single spaces. Never published."""
-    visible = "".join(char for char in _IGNORABLE.sub("", line) if unicodedata.category(char) != "Cf")
+    visible = "".join(char for char in line if not _is_invisible(char))
     return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
+
+
+_INVISIBLE_IN_HEADLINES: Final = frozenset(
+    "\u00ad\u200b\u2060\ufeff"  # where a word may or may not break
+    "\u200c\u200d\ufe0e\ufe0f"  # how letters and emoji join, and which form an emoji takes
+    "\u061c\u200e\u200f"  # which way the next character runs, in right-to-left text
+)
+"""The only invisible characters a published line may hold. Not here: tag characters and the other variation selectors,
+which can spell a whole text, and the controls that show a stretch of text in another order than it is stored."""
+
+_INVISIBLE_RUN: Final = re.compile(f"[{''.join(sorted(_INVISIBLE_IN_HEADLINES))}]{{3,}}")
+"""More in a row than any headline needs (an emoji sequence has two); a run can spell a text too."""
+
+
+def _hides_text(line: str) -> bool:
+    return _INVISIBLE_RUN.search(line) is not None or any(
+        _is_invisible(char) and char not in _INVISIBLE_IN_HEADLINES for char in line
+    )
 
 
 _NOT_TEXT: Final = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
@@ -122,7 +149,9 @@ _DOTTED: Final = re.compile(
     r"""
     (?<=[^\s!-/:-@\[-`{-~])                 # the end of a label: any character but a space or ASCII punctuation
     \.
-    ( xn--[a-z0-9-]+ | [a-z]{2,}(?!\w) | (?=[^\x00-\x7f])[^\W\d_] )   # what could be a top-level domain
+    # What could be a top-level domain. A letter of another script ends a Latin one ("Node.js" before Japanese text);
+    # Greek, Cyrillic or Armenian right after the first letter is a disguise ("c", then a Cyrillic "o").
+    ( xn--[a-z0-9-]+ | [a-z]{2,}(?![a-z0-9_]) | [a-z][\u0370-\u058f] | (?=[^\x00-\x7f])[^\W\d_] )
     """,
     re.VERBOSE,
 )
