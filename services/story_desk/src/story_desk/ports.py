@@ -1,0 +1,97 @@
+"""Story desk's ports (interfaces §8, plus ``HeldItemRepository``: erratum E4)."""
+
+from dataclasses import dataclass
+from typing import Literal, NewType, Protocol, final
+
+from checked_line.line import CheckedLine
+from checked_line.untrusted import UntrustedText
+from contracts.ids import ItemId, StoryId
+from contracts.internal.events import ItemEvidence, ItemSeen
+from models.port import Vector
+from persistence.ports import TransactionScope, WaitingWork
+from story_desk.domain.placement import PlacementError, PlacementStep
+from story_desk.domain.story import Story
+
+IndexMark = NewType("IndexMark", int)
+"""The meaning index's change counter; a placement judged against an older mark is judged again."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class ReadyItem:
+    """An item whose first sighting and evidence are both held and which belongs to no story yet."""
+
+    sighting: ItemSeen
+    title: UntrustedText
+    text: UntrustedText
+    readable: bool
+
+
+class HeldItemRepository(Protocol):
+    """Story desk's copy of ``items``: sightings and evidence held until an item can be placed."""
+
+    async def hold_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
+        """``held``: the ``(itemId, readId)`` natural key is already stored (rule 6)."""
+        ...
+
+    async def hold_evidence(self, evidence: ItemEvidence) -> Literal["newer", "stale"]: ...
+
+    async def ready(self, item_id: ItemId) -> ReadyItem | None: ...
+
+
+class StoryRepository(Protocol):
+    async def story_of_item(self, item_id: ItemId) -> StoryId | None:
+        """The story holding this item: a held link (item ids are hashes of links)."""
+        ...
+
+    async def get(self, story_id: StoryId) -> Story | None: ...
+
+    async def save(self, story: Story) -> None:
+        """Insert or update at ``story.version`` (S1). S2 replaces this with ``save(story, judged_at: IndexMark |
+        None) -> Literal["saved", "index-moved"]``: placement commits one at a time, re-checking the index mark."""
+        ...
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Nearest:
+    found: tuple[tuple[StoryId, float], ...]
+    mark: IndexMark
+
+
+class MeaningIndex(Protocol):
+    """The only owner of story vectors (S2)."""
+
+    async def nearest(self, vector: Vector, k: int) -> Nearest: ...
+
+    async def put(self, story_id: StoryId, vector: Vector) -> IndexMark: ...
+
+
+class StoryDeskScope(TransactionScope, Protocol):
+    @property
+    def held(self) -> HeldItemRepository: ...
+
+    @property
+    def stories(self) -> StoryRepository: ...
+
+    @property
+    def waiting(self) -> WaitingWork: ...
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Placement:
+    """What ``prepare`` decided for a ready item, judged against ``mark`` (``None``: no index read)."""
+
+    outcome: PlacementStep | PlacementError
+    headline: CheckedLine | None
+    """The new story's checked headline when ``outcome`` founds one."""
+    mark: IndexMark | None
+
+
+class Placer(Protocol):
+    """Decides where a ready item goes, outside any transaction. S1: ``LinkPlacer`` (a held link is a sighting,
+    else a new story headed by the cleaned title). S2: ``JudgedPlacer`` (meaning index, same-story and headline
+    judges) replaces it; ``LinkPlacer`` is then deleted, not kept as a mode."""
+
+    async def place(self, item: ReadyItem, held_story: StoryId | None, attempt: int) -> Placement: ...

@@ -1,0 +1,122 @@
+"""The interfaces commit's own guards: everything imports, the event vocabulary is total, every contract builds a
+schema, and every declared route is where its slice page says."""
+
+import importlib
+import pkgutil
+from typing import get_args
+
+import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute
+from pydantic import TypeAdapter
+
+import consumer_api
+import contracts
+import events
+import fetcher
+import launcher
+import models
+import observability
+import persistence
+import primitives
+import sourcing
+import story_desk
+from consumer_api.adapters.routes import router as consumer_router
+from contracts.catalog import EVENT_PAYLOADS
+from contracts.internal.fetch import FetchRequest, FetchResponse
+from contracts.protocol import EventType, Handled, Never, NotNow, Unauthorized
+from events.intake import router as intake_router
+from fetcher.adapters.routes import router as fetch_router
+from observability.http import router as observability_router
+
+ROOTS = (
+    primitives,
+    contracts,
+    observability,
+    persistence,
+    events,
+    models,
+    sourcing,
+    fetcher,
+    story_desk,
+    consumer_api,
+    launcher,
+)
+
+
+def _modules() -> list[str]:
+    names: list[str] = []
+    for root in ROOTS:
+        names.append(root.__name__)
+        names.extend(info.name for info in pkgutil.walk_packages(root.__path__, prefix=f"{root.__name__}."))
+    return names
+
+
+@pytest.mark.parametrize("name", _modules())
+def test_every_module_imports(name: str) -> None:
+    importlib.import_module(name)
+
+
+def test_every_event_type_has_exactly_one_payload_model() -> None:
+    declared = [payload.event_type for payload in EVENT_PAYLOADS]
+    assert sorted(declared) == sorted(get_args(EventType.__value__))
+
+
+def test_every_payload_names_a_topic() -> None:
+    for payload in EVENT_PAYLOADS:
+        assert payload.event_topic in {"reads", "items", "stories", "replays"}, payload
+
+
+@pytest.mark.parametrize("payload", EVENT_PAYLOADS, ids=lambda p: p.event_type)
+def test_every_payload_has_a_json_schema(payload: type) -> None:
+    assert TypeAdapter(payload).json_schema()["type"] == "object"
+
+
+@pytest.mark.parametrize("reply", [Handled, Unauthorized, NotNow, Never])
+def test_every_reply_has_a_status(reply: type) -> None:
+    assert "status" in TypeAdapter(reply).json_schema()["properties"]
+
+
+def test_fetch_contract_schemas() -> None:
+    assert TypeAdapter(FetchRequest).json_schema()["discriminator"]["propertyName"] == "kind"
+    assert TypeAdapter(FetchResponse).json_schema()["discriminator"]["propertyName"] == "outcome"
+
+
+def _routes(*routers: APIRouter) -> set[tuple[str, str]]:
+    """The routers' (method, path) rows; building the OpenAPI document also proves every model has a schema."""
+    app = FastAPI(docs_url=None, redoc_url=None)
+    for router in routers:
+        app.include_router(router)
+    assert app.openapi()["paths"]
+    return {
+        (method, route.path)
+        for router in routers
+        for route in router.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods or ()
+    }
+
+
+def test_route_table_of_the_apps_with_an_event_route() -> None:
+    assert _routes(intake_router, observability_router) == {
+        ("POST", "/v1/events"),
+        ("GET", "/metrics"),
+        ("GET", "/healthz"),
+    }
+
+
+def test_route_table_of_the_fetcher() -> None:
+    assert _routes(fetch_router, observability_router) == {
+        ("POST", "/v1/fetch"),
+        ("GET", "/metrics"),
+        ("GET", "/healthz"),
+    }
+
+
+def test_route_table_of_the_consumer_api() -> None:
+    assert _routes(intake_router, consumer_router, observability_router) == {
+        ("POST", "/v1/events"),
+        ("GET", "/feed.atom"),
+        ("GET", "/metrics"),
+        ("GET", "/healthz"),
+    }

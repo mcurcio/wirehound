@@ -1,0 +1,18 @@
+[project]
+name = "models"
+version = "0.0.0"
+description = "The model port over any OpenAI-compatible endpoint"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "primitives",
+    "checked-line",
+    "contracts",
+    "observability",
+    "openai==3.66.0",
+    "prometheus-client==0.26.0",
+    "pydantic==2.14.4",
+]
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"

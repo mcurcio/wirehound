@@ -1,0 +1,17 @@
+[project]
+name = "persistence"
+version = "0.0.0"
+description = "Unit of work, audit stamping, stored replies, upsert_if_newer, waiting work"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "primitives",
+    "contracts",
+    "sqlalchemy[asyncio]==2.1.10",
+    "psycopg[binary]==3.3.10",
+    "alembic==1.20.1",
+    "prometheus-client==0.26.0",
+]
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"
