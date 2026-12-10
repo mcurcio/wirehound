@@ -1,0 +1,61 @@
+# Laid over the published compose.yaml: the recorded web in place of the real one, two pipelines of the tests' own on
+# Kafka, and ports on this machine. The services under test keep their own definition.
+services:
+  web: # github.com to the Fetcher, and a scripted app to the trial hop
+    build: .
+    image: ${COMPOSE_PROJECT_NAME}-app
+    entrypoint: [python, /web/web.py]
+    volumes:
+      - ./tests/e2e/web.py:/web/web.py:ro
+      - ./services/fetcher/tests/fixtures:/web/pages:ro
+      - ${STACK_DIR}/web:/web/tls:ro
+    ports: ["127.0.0.1::8000"]
+    networks:
+      events:
+      fetch: { aliases: [github.com] }
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/requests')"]
+      start_period: 60s
+      start_interval: 1s
+
+  tap: # every event on every topic, as JSON lines in its log
+    extends: { file: compose.yaml, service: sourcing-hop }
+    command: ["-c", "/tests/tap.yaml"]
+    environment:
+      TAP_TOPICS: reads,items,stories,replays,dead-letter,trial-out
+    volumes: ["./tests/e2e/pipelines:/tests:ro"]
+
+  producer: # writes what is posted to it
+    extends: { file: compose.yaml, service: sourcing-hop }
+    command: ["-c", "/tests/producer.yaml"]
+    volumes: ["./tests/e2e/pipelines:/tests:ro"]
+    ports: ["127.0.0.1::4195"]
+
+  trial-hop: # the hop file itself, in front of the scripted app
+    extends: { file: compose.yaml, service: sourcing-hop }
+    environment:
+      KAFKA_GROUP: trial
+      HOP_INPUT_TOPICS: trial-a,trial-b
+      HOP_APP_URL: http://web:8000
+      KAFKA_TOPIC_ITEMS: trial-out
+      KAFKA_TOPIC_REPLAYS: trial-late # made by the test, late
+    restart: "no"
+
+  topics:
+    command: [reads, items, stories, replays, dead-letter, trial-a, trial-b, trial-out]
+
+  # A test that kills one of these starts it again itself.
+  kafka: { restart: "no" }
+  sourcing-hop: { restart: "no" }
+  sourcing:
+    restart: "no"
+    ports: ["127.0.0.1::8000"]
+
+  postgres:
+    ports: ["127.0.0.1::5432"]
+
+  fetcher:
+    environment:
+      SSL_CERT_FILE: /web/cert.pem
+    volumes: ["${STACK_DIR}/web/cert.pem:/web/cert.pem:ro"]
+    ports: ["127.0.0.1::8000"]

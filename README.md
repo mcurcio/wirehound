@@ -4,7 +4,7 @@ Collects news from public sources (feeds, list pages such as GitHub Trending), f
 from many places into one story, and publishes each story once, with a checked headline and a link
 to the original, as a standard Atom feed any reader can follow.
 
-**Status: pre-alpha.** The first milestone's interfaces are in place; nothing runs yet.
+**Status: pre-alpha.** The thinnest path runs end to end: GitHub Trending, one story per repository, the feed.
 
 ## Shape
 
@@ -17,9 +17,40 @@ between Kafka and each service's `POST /v1/events` route. The services never spe
 | `packages/` | shared code: the event contracts, the checked-line type, persistence, the event route, the model port, observability |
 | `services/` | one directory per service: `domain/` (pure rules), `ports.py`, `app/` (handlers), `adapters/`, `main.py` |
 | `pipelines/` | the two Bento files: `hop.v1.yaml` (every service's hop) and `clock.v1.yaml` |
+| `src/launcher/` | the command line every service is started by |
+| `compose.yaml`, `examples/` | the whole thing on one machine, for trying it out |
 | `docs/slices/` | the frozen interface page for each slice of the current milestone |
 
 Design and operator documentation arrive with the milestone's docs slice.
+
+## Try it
+
+You need Docker with Compose, and `openssl`. From a checkout:
+
+```bash
+examples/setup.sh                                          # makes local/: passwords and a certificate of its own
+docker compose --env-file local/.env up --build --wait     # about 1.5 GB of memory
+```
+
+The example source list, `examples/sources.yaml`, reads GitHub Trending on the hour. Once an hour has struck, add
+`http://localhost:8080/feed.atom` to a feed reader that takes a user name and password (`reader`, and `FEED_PASSWORD` in
+`local/.env`), or look at it directly:
+
+```bash
+curl --user "reader:$(sed -n 's/^FEED_PASSWORD=//p' local/.env)" http://localhost:8080/feed.atom
+```
+
+These may be set in the shell, or on the command line before `docker compose`:
+
+| Variable | Is | Example |
+|---|---|---|
+| `SOURCE_LIST` | your own source list | `./my-sources.yaml` |
+| `FETCHER_USER_AGENT` | what the sites you read are told; a contact address is customary | `my-news/1 (https://news.example/about)` |
+| `FEED_PORT`, `PUBLIC_URL` | the feed's port on this machine, and the address readers use | `8090`, `http://localhost:8090` |
+| `FEED_ID` | the feed's permanent id; choose it once | `urn:example:my-news` |
+
+After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image.
+`docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.
 
 ## Development
 
@@ -28,8 +59,17 @@ uv sync --locked
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run lint-imports
-uv run pytest
+uv run pytest -n 4                        # needs Docker; --ignore tests/e2e leaves out the two-minute end-to-end run
 ```
+
+A change to `pipelines/` also runs the files' own checks:
+
+```bash
+bento() { docker run --rm --env-file pipelines/lint.env -v "$PWD/pipelines:/pipelines:ro" "$(cat pipelines/BENTO_IMAGE)" "$@"; }
+bento lint /pipelines/hop.v1.yaml /pipelines/clock.v1.yaml && bento test /pipelines/...
+```
+
+The end-to-end tests start the stack above with recorded pages in place of the web. `E2E_LOGS=<file>` keeps its logs.
 
 ## License
 

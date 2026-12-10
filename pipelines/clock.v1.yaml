@@ -1,24 +1,33 @@
-# The clock (tech §2, row 1): one fixed tick a minute onto the `reads` topic. Carries no install data, so one file
-# serves every install. Environment contract: KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD,
-# KAFKA_SASL_MECHANISM, KAFKA_CA_CERT, KAFKA_TOPIC_READS.
-# Skeleton (interfaces commit): S1 completes it and adds clock.v1_test.yaml.
+# The clock: one tick a minute onto the `reads` topic. It carries no install data, so one file serves every install;
+# which sources are due at a slot is the app's decision. Two clocks may run at once: both send the same slot.
+#
+# Environment contract (a missing value stops the start):
+#   KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD, KAFKA_SASL_MECHANISM, KAFKA_CA_CERT (a file)
+#   KAFKA_TOPIC_READS           the topic's physical name
 input:
   generate:
-    interval: "0 * * * * *"
-    mapping: |
-      root.slot = now().ts_format("2006-01-02T15:04:00Z", "UTC")
-      meta ce_id = uuid_v4()
-      meta ce_source = "clock"
-      meta ce_type = "news.tick.v1"
-      meta ce_subject = "tick"
-      meta ce_time = now()
-      meta ce_replay = "false"
+    interval: "TZ=UTC 0 * * * * *"
+    mapping: "root.fired = now()"
+
+pipeline:
+  processors:
+    - mapping: |
+        # The nearest minute, not the one that has begun: a clock set back a moment fires just before its minute.
+        root.slot = this.fired.ts_round("1m".parse_duration()).ts_format("2006-01-02T15:04:05Z07:00", "UTC")
+        meta ce_id = uuid_v4()
+        meta ce_source = "clock"
+        meta ce_type = "news.tick.v1"
+        meta ce_subject = "tick"
+        meta ce_time = this.fired
+        meta ce_replay = "false"
 
 output:
+  label: ticks
   kafka_franz:
     seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
     topic: "${KAFKA_TOPIC_READS}"
-    key: "tick"
+    key: '${! metadata("ce_subject") }'
+    idempotent_write: true
     metadata:
       include_prefixes: ["ce_"]
     tls:

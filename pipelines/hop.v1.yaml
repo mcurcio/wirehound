@@ -1,12 +1,28 @@
-# The hop (tech §2, interfaces §2): every service's one pipeline file; only values differ per service.
-# Reads the service's topics, calls its app's POST /v1/events, writes the events the app returns, routes a 422 to
-# dead-letter, and refuses (redelivers) on anything else. Kafka's position moves only after every event of the
-# reply is confirmed (rule 1). The app never holds a Kafka login.
-# Environment contract: KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD, KAFKA_SASL_MECHANISM, KAFKA_CA_CERT,
-# KAFKA_GROUP, KAFKA_TOPIC_<NAME> (READS, ITEMS, STORIES, REPLAYS, DEAD_LETTER); HOP_INPUT_TOPICS (comma-separated
-# physical names), HOP_APP_URL, HOP_TOKEN.
-# Skeleton (interfaces commit): S1 completes it and adds hop.v1_test.yaml (reply split, 503 and call errors
-# refused, 422 to dead-letter, empty reply acknowledged).
+# The hop: every service's one pipeline file; only the values in its environment differ per service.
+#
+# It reads the service's topics, calls its app's POST /v1/events once per event and writes the events the app answers
+# with. An event the app can never handle (422) it writes to the dead-letter topic, with the app's reason and the
+# event's place (headers hop_reason, hop_from_topic, hop_from_partition, hop_from_offset). On any other answer, or none,
+# it refuses the event, which comes again. The app never holds a Kafka login.
+#
+# Why nothing is lost or skipped. Confirmed on this file, with the image pinned in BENTO_IMAGE and apache/kafka, by
+# tests/e2e/test_hop.py (and, for a dead hop, a dead app and a dead broker, test_protocol_a, _b and _c):
+#   - The http step is called once for each event, with its headers. Its status is readable afterwards: a 422 as an
+#     answer (successful_on), every other failure, a 401 and a 503 included, as an errored event.
+#   - kafka_franz commits an event's offset only after the output has confirmed every message made from it. While one
+#     of a reply's messages cannot be written, the committed offset stays at the event, also when later events of the
+#     partition are done, and the whole reply is asked for and written again: so a message may be written twice.
+#   - An event the pipeline leaves no message of (an empty reply) counts as confirmed: its offset is committed.
+#   - `reject` makes the event come again; its offset is not committed, so it is not skipped, and a hop that dies
+#     meanwhile finds it again. At most checkpoint_limit events of a partition run beside it; then the partition waits.
+#   - One comma-separated value in `topics` is read as that many topics.
+#
+# Environment contract (a missing value stops the start; a reply naming a topic with no KAFKA_TOPIC_<NAME> is refused):
+#   KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD, KAFKA_SASL_MECHANISM, KAFKA_CA_CERT (a file)
+#   KAFKA_GROUP                 this service's consumer group
+#   KAFKA_TOPIC_<NAME>          physical names: READS, ITEMS, STORIES, REPLAYS, DEAD_LETTER
+#   HOP_INPUT_TOPICS            physical names, comma-separated
+#   HOP_APP_URL, HOP_TOKEN      the app and the token it requires
 input:
   kafka_franz:
     seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
@@ -24,52 +40,79 @@ input:
 
 pipeline:
   processors:
-    - http:
-        url: "${HOP_APP_URL}/v1/events"
-        verb: POST
-        headers:
-          Authorization: "Bearer ${HOP_TOKEN}"
-          X-Hop-Protocol: "v1"
-          Content-Type: "application/json"
-          traceparent: '${! tracing_span().traceparent }'
-        metadata:
-          include_prefixes: ["kafka_", "ce_"]
-        retries: 0
-        timeout: 60s
+    # A branch keeps the event itself, which the dead-letter topic needs. A failed call (no answer, a 401, a 503) skips
+    # the result_map and marks the event errored; a 422 is an answer, not a failure.
+    - branch:
+        processors:
+          - label: app
+            http:
+              url: "${HOP_APP_URL}/v1/events"
+              verb: POST
+              headers:
+                Authorization: "Bearer ${HOP_TOKEN}"
+                X-Hop-Protocol: "v1"
+                Content-Type: "application/json"
+              metadata:
+                include_prefixes: ["kafka_topic", "kafka_partition", "kafka_offset", "ce_", "traceparent"]
+              successful_on: [422]
+              retries: 0
+              timeout: 60s
+        result_map: |
+          meta hop_status = metadata("http_status_code")
+          meta hop_reply = content().parse_json()
     - switch:
         - check: errored()
           processors:
-            - mapping: 'meta hop_refusal = if metadata("http_status_code") == "422" { "dead-letter" } else { "redeliver" }'
-        - processors:
-            - mapping: 'root = this.emit'
-            - unarchive:
-                format: json_array
+            - noop: {}
+        - check: metadata("hop_status") == 422
+          processors:
+            # The event's place in its own topic, under names of its own: a header named kafka_topic would hide, from
+            # whoever reads the dead letter with Bento, the topic it is read from.
             - mapping: |
-                meta = deleted()
-                meta hop_topic = this.topic
-                meta kafka_key = this.envelope.subject
-                meta ce_id = this.envelope.id
-                meta ce_source = this.envelope.source
-                meta ce_type = this.envelope.type
-                meta ce_subject = this.envelope.subject
-                meta ce_time = this.envelope.time
-                meta ce_replay = this.envelope.replay.string()
-                root = this.envelope.data
+                meta hop_reason = metadata("hop_reply").reason.not_null()
+                meta hop_from_topic = metadata("kafka_topic")
+                meta hop_from_partition = metadata("kafka_partition")
+                meta hop_from_offset = metadata("kafka_offset")
+        - processors:
+            - try:
+                # Every topic is resolved before the split, so a reply is written whole or refused whole.
+                - mapping: |
+                    root = metadata("hop_reply").emit.not_null().map_each(event -> event.assign({
+                      "topic": env("KAFKA_TOPIC_" + event.topic.uppercase().replace_all("-", "_")).not_null()
+                    }))
+                # An empty reply leaves no message: the input is then acknowledged with nothing written.
+                - unarchive:
+                    format: json_array
+                - mapping: |
+                    meta = deleted()
+                    meta hop_topic = this.topic
+                    meta kafka_key = this.envelope.subject
+                    meta ce_id = this.envelope.id
+                    meta ce_source = this.envelope.source
+                    meta ce_type = this.envelope.type
+                    meta ce_subject = this.envelope.subject
+                    meta ce_time = this.envelope.time
+                    meta ce_replay = this.envelope.replay.string()
+                    meta traceparent = this.envelope.traceparent | deleted()
+                    root = this.envelope.data
 
 output:
   switch:
     cases:
-      - check: 'metadata("hop_refusal") == "redeliver"'
+      - check: errored()
         output:
-          reject: 'app refused or unreachable: ${! metadata("http_status_code").or("no answer") } ${! error() }'
-      - check: 'metadata("hop_refusal") == "dead-letter"'
+          label: refused
+          reject: "refused: ${! error() }"
+      - check: metadata("hop_reason") != null
         output:
+          label: dead_letter
           kafka_franz:
             seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
             topic: "${KAFKA_TOPIC_DEAD_LETTER}"
             key: '${! metadata("kafka_key") }'
+            idempotent_write: true
             metadata:
-              include_prefixes: ["ce_", "kafka_", "http_status_code"]
+              include_prefixes: ["ce_", "traceparent", "hop_reason", "hop_from_"]
             tls:
               enabled: true
               root_cas_file: "${KAFKA_CA_CERT}"
@@ -78,13 +121,14 @@ output:
                 username: "${KAFKA_USERNAME}"
                 password: "${KAFKA_PASSWORD}"
       - output:
+          label: events
           kafka_franz:
             seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
-            topic: '${! env("KAFKA_TOPIC_" + metadata("hop_topic").uppercase().replace_all("-", "_")) }'
+            topic: '${! metadata("hop_topic") }'
             key: '${! metadata("kafka_key") }'
             idempotent_write: true
             metadata:
-              include_prefixes: ["ce_"]
+              include_prefixes: ["ce_", "traceparent"]
             tls:
               enabled: true
               root_cas_file: "${KAFKA_CA_CERT}"

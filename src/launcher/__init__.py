@@ -5,14 +5,134 @@
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
 ``<cli> request-replay <service> <topic>``       record an operator replay ask for a copy (S4)
 
-``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``."""
+``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``; the Fetcher has no database, so
+``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never its value."""
 
+import argparse
+import logging
+import sys
 from collections.abc import Sequence
-from typing import Literal
+from importlib import import_module
+from pathlib import Path
+from typing import Final, Literal, get_args
+
+import uvicorn
+from fastapi import FastAPI
+from pydantic import SecretStr, ValidationError
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api"]
+type _MigratedService = Literal["sourcing", "story-desk", "consumer-api"]
+
+_SETTINGS: Final[dict[ServiceArg, str]] = {
+    "sourcing": "SourcingSettings",
+    "fetcher": "FetcherSettings",
+    "story-desk": "StoryDeskSettings",
+    "consumer-api": "ConsumerApiSettings",
+}
+"""Each service's settings class, in its ``main`` module beside ``create_app``."""
+
+_PORT: Final = 8000
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse ``argv`` (``sys.argv[1:]`` when ``None``) and run the command; the exit status."""
-    raise NotImplementedError
+    arguments = _parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # It logs every request's URL, and a private feed's URL is a credential.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    match arguments.command:
+        case "serve":
+            return _serve(arguments.service, host=arguments.host, port=arguments.port)
+        case "migrate":
+            return _migrate(arguments.service)
+        case _:
+            return _check_sources(arguments.file)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run one of the news services, or prepare what it needs.")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    serve = commands.add_parser("serve", help="run one service (settings from the environment)")
+    serve.add_argument("service", choices=get_args(ServiceArg.__value__))
+    serve.add_argument("--host", default="127.0.0.1", help="the address to listen on (default: %(default)s)")
+    serve.add_argument("--port", type=int, default=_PORT, help="the port to listen on (default: %(default)s)")
+
+    migrate = commands.add_parser("migrate", help="bring one service's database to this version, then exit")
+    migrate.add_argument("service", choices=get_args(_MigratedService.__value__))
+
+    check = commands.add_parser("check-sources", help="check a source list, then exit")
+    check.add_argument("file", type=Path)
+    return parser
+
+
+def _fail(problem: str) -> int:
+    print(problem, file=sys.stderr)
+    return 1
+
+
+def _serve(service: ServiceArg, *, host: str, port: int) -> int:
+    try:
+        app = _app(service)
+    except ValidationError as error:
+        return _fail(_unusable(service, error))
+    uvicorn.run(app, host=host, port=port, log_config=None)
+    return 0
+
+
+def _app(service: ServiceArg) -> FastAPI:
+    """Loaded by name, and only the one served: no process holds another service's parsers or drivers."""
+    main_module = import_module(f"{_package(service)}.main")
+    app: FastAPI = main_module.create_app(getattr(main_module, _SETTINGS[service])())
+    return app
+
+
+class _DatabaseSettings(BaseSettings):
+    """The one setting ``migrate`` needs, under the service's own prefix: the same variable ``serve`` reads."""
+
+    model_config = SettingsConfigDict(frozen=True)
+
+    database_url: SecretStr
+
+
+def _migrate(service: _MigratedService) -> int:
+    from persistence.sqlalchemy.migrations import upgrade_to_head
+
+    try:
+        settings = _DatabaseSettings(_env_prefix=_env_prefix(service))
+    except ValidationError as error:
+        return _fail(_unusable(service, error))
+    package = import_module(_package(service))
+    upgrade_to_head(settings.database_url, Path(package.__path__[0]) / "migrations")
+    return 0
+
+
+def _check_sources(file: Path) -> int:
+    from sourcing.adapters.source_file import SourceListError, load_source_list
+
+    try:
+        load_source_list(file)
+    except SourceListError as error:
+        return _fail(str(error))
+    print(f"{file}: ok")
+    return 0
+
+
+def _package(service: ServiceArg) -> str:
+    return service.replace("-", "_")
+
+
+def _env_prefix(service: ServiceArg) -> str:
+    return f"{_package(service).upper()}_"
+
+
+def _unusable(service: ServiceArg, error: ValidationError) -> str:
+    """Each refused setting by the name it is set under. Never the value: pydantic's own message prints the
+    environment it read, secrets included."""
+    problems = error.errors(include_url=False, include_context=False, include_input=False)
+    lines = [f"{service} cannot start:"]
+    for problem in problems:
+        name = "_".join(map(str, problem["loc"])).upper()
+        lines.append(f"  {_env_prefix(service)}{name}: {problem['msg']}")
+    return "\n".join(lines)

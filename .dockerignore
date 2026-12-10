@@ -1,0 +1,12 @@
+# Only what the image is built from; everything else (tests, local state, secrets) stays out of the build.
+*
+!LICENSE
+!README.md
+!pyproject.toml
+!uv.lock
+!packages/*/pyproject.toml
+!packages/*/src
+!services/*/pyproject.toml
+!services/*/src
+!src
+**/__pycache__

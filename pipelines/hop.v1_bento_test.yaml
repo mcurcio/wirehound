@@ -1,0 +1,121 @@
+# What the hop makes of each answer of its app. A refused event ends errored() and a dead letter carries hop_reason:
+# the two checks the output routes on. That the routes do what they say on a real broker is tests/e2e's to prove.
+tests:
+  - name: a reply becomes keyed messages with ce_* headers on their physical topics
+    environment: &environment
+      HOP_APP_URL: http://127.0.0.1:1 # nothing listens here: a call that is not mocked fails
+      KAFKA_TOPIC_ITEMS: install.items
+      KAFKA_TOPIC_READS: install.reads
+    mocks:
+      app:
+        mapping: |
+          meta http_status_code = 200
+          root.status = 200
+          root.emit = [
+            {"topic": "items", "envelope": {
+              "id": "0197a000-0000-7000-8000-000000000001", "source": "sourcing", "type": "news.item.seen.v1",
+              "subject": "item-1", "time": "2026-03-01T09:30:00Z", "replay": false,
+              "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", "data": {"itemId": "item-1"}
+            }},
+            {"topic": "reads", "envelope": {
+              "id": "0197a000-0000-7000-8000-000000000002", "source": "sourcing", "type": "news.fetch.due.v1",
+              "subject": "item-2", "time": "2026-03-01T09:30:01Z", "replay": true, "traceparent": null,
+              "data": {"itemId": "item-2", "n": 1}
+            }}
+          ]
+    input_batch:
+      - &event
+        json_content: { readId: "trending@2026-03-01T09:30Z" }
+        metadata:
+          kafka_topic: install.reads
+          kafka_partition: 2
+          kafka_offset: 40
+          kafka_key: trending
+          ce_id: the-input
+          ce_type: news.read.due.v1
+    output_batches:
+      - - json_equals: { itemId: item-1 }
+          bloblang: |
+            root = !errored() && @ == {
+              "hop_topic": "install.items", "kafka_key": "item-1",
+              "ce_id": "0197a000-0000-7000-8000-000000000001", "ce_source": "sourcing", "ce_type": "news.item.seen.v1",
+              "ce_subject": "item-1", "ce_time": "2026-03-01T09:30:00Z", "ce_replay": "false",
+              "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+            }
+        - json_equals: { itemId: item-2, n: 1 }
+          bloblang: |
+            root = !errored() && @ == {
+              "hop_topic": "install.reads", "kafka_key": "item-2",
+              "ce_id": "0197a000-0000-7000-8000-000000000002", "ce_source": "sourcing", "ce_type": "news.fetch.due.v1",
+              "ce_subject": "item-2", "ce_time": "2026-03-01T09:30:01Z", "ce_replay": "true"
+            }
+
+  - name: an empty reply leaves nothing to write
+    environment: *environment
+    mocks:
+      app:
+        mapping: |
+          meta http_status_code = 200
+          root = {"status": 200, "emit": []}
+    input_batch: [*event]
+    output_batches: []
+
+  - name: a 422 keeps the event and its reason for the dead-letter topic
+    environment: *environment
+    mocks:
+      app:
+        mapping: |
+          meta http_status_code = 422
+          root = {"status": 422, "reason": "link: not-https"}
+    input_batch: [*event]
+    output_batches:
+      - - json_equals: { readId: "trending@2026-03-01T09:30Z" }
+          metadata_equals:
+            hop_reason: "link: not-https"
+            hop_from_topic: install.reads
+            hop_from_partition: 2
+            hop_from_offset: 40
+            kafka_key: trending
+            ce_id: the-input
+          bloblang: "!errored()"
+
+  - name: a 503 is refused
+    environment: *environment
+    mocks:
+      app: { mapping: 'root = throw("HTTP request returned unexpected response code (503)")' }
+    input_batch: [*event]
+    output_batches: &refused
+      - - json_equals: { readId: "trending@2026-03-01T09:30Z" }
+          bloblang: 'errored() && metadata("hop_topic") == null && metadata("hop_reason") == null'
+
+  - name: a 401 is refused
+    environment: *environment
+    mocks:
+      app: { mapping: 'root = throw("HTTP request returned unexpected response code (401)")' }
+    input_batch: [*event]
+    output_batches: *refused
+
+  - name: a call that gets no answer is refused
+    environment: *environment
+    input_batch: [*event]
+    output_batches: *refused
+
+  - name: a 200 that is no reply is refused
+    environment: *environment
+    mocks:
+      app:
+        mapping: |
+          meta http_status_code = 200
+          root = {"detail": "some other server"}
+    input_batch: [*event]
+    output_batches: *refused
+
+  - name: a reply naming a topic the install does not have is refused whole
+    environment: *environment
+    mocks:
+      app:
+        mapping: |
+          meta http_status_code = 200
+          root.emit = ["items", "reports"].map_each(topic -> {"topic": topic, "envelope": {"data": {}}})
+    input_batch: [*event]
+    output_batches: *refused
