@@ -143,3 +143,12 @@ def test_a_received_payload_is_checked_again() -> None:
     bad = seen.model_dump_json().replace("https://", "http://")
     with pytest.raises(ValidationError, match="not-https"):
         ItemSeen.model_validate_json(bad)
+
+
+@each_example
+def test_an_envelope_under_another_subject_is_refused(payload: EventPayload, subject: str) -> None:
+    fields = {"id": EVENT, "source": "sourcing", "type": payload.event_type, "time": NOW, "data": payload}
+    model = Envelope[EventPayload]
+    assert model.model_validate(fields | {"subject": subject}).subject == subject
+    with pytest.raises(ValidationError, match="not the payload's own"):
+        model.model_validate(fields | {"subject": f"not-{subject}"})

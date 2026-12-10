@@ -21,6 +21,7 @@ from typing import Annotated, Final, Literal, final
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from prometheus_client import Counter, Gauge
 from pydantic import SecretStr, ValidationError
+from pydantic_core import ErrorDetails
 
 from contracts.protocol import (
     PROTOCOL_VERSION,
@@ -109,7 +110,7 @@ class Intake[S: TransactionScope]:
     async def _answer(
         self, route: Route[S] | None, headers: dict[str, str], body: bytes
     ) -> tuple[_Outcome, RenderedReply | Unauthorized | NotNow | Never]:
-        if not self._authorized(headers):
+        if not self.authorized(headers):
             return "unauthorized", Unauthorized()
         if headers.get(HopHeader.PROTOCOL) != PROTOCOL_VERSION:
             return "hop-version", NotNow(reason="hop-version")
@@ -126,7 +127,7 @@ class Intake[S: TransactionScope]:
         except Unavailable:
             return "unavailable", NotNow(reason="unavailable")
 
-    def _authorized(self, headers: dict[str, str]) -> bool:
+    def authorized(self, headers: dict[str, str]) -> bool:
         """Constant-time, over the bytes as they came (an HTTP header value is decoded as Latin-1)."""
         given = headers.get(HopHeader.AUTHORIZATION, "").encode("latin-1", "backslashreplace")
         return hmac.compare_digest(given, self._authorization)
@@ -189,13 +190,19 @@ def _committing[S: TransactionScope](
 
 
 def _summary(error: ValidationError) -> str:
-    """One line for the dead letter's reason: where and what, never the refused value."""
+    """One line for the dead letter's reason: where and what, never the refused value nor an unknown field's name,
+    which is the sender's text too."""
     errors = error.errors(include_url=False, include_context=False, include_input=False)
-    shown = "; ".join(
-        f"{'.'.join(map(str, each['loc'])) or 'body'}: {each['msg']}" for each in errors[:_SUMMARISED_ERRORS]
-    )
+    shown = "; ".join(f"{_place(each)}: {each['msg']}" for each in errors[:_SUMMARISED_ERRORS])
     more = len(errors) - _SUMMARISED_ERRORS
     return " ".join((f"{shown}; and {more} more" if more > 0 else shown).split())
+
+
+def _place(error: ErrorDetails) -> str:
+    place = [str(part) for part in error["loc"]]
+    if error["type"] == "extra_forbidden":
+        place[-1] = "(unknown field)"
+    return ".".join(place) or "body"
 
 
 def install[S: TransactionScope](app: FastAPI, intake: Intake[S]) -> None:
@@ -225,6 +232,7 @@ router = APIRouter()
 async def post_event(
     request: Request, intake: Annotated[Intake[TransactionScope], Depends(current_intake)]
 ) -> Response:
-    """Adapts the request to :meth:`Intake.receive`."""
-    status, body = await intake.receive(dict(request.headers), await request.body())
+    """Adapts the request to :meth:`Intake.receive`. A stranger's body is never read: it could be of any size."""
+    headers = dict(request.headers)
+    status, body = await intake.receive(headers, await request.body() if intake.authorized(headers) else b"")
     return Response(body, status_code=status, media_type="application/json")

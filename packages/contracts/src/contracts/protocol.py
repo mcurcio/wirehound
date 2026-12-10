@@ -5,9 +5,9 @@ named in :class:`HopHeader` (CloudEvents binary mode, ``ce_*``), with the Kafka 
 protocol version. The response is a :data:`Reply`; only a 200 reply is ever stored (rule 2).
 """
 
-from typing import ClassVar, Final, Literal, NewType, final
+from typing import ClassVar, Final, Literal, NewType, Self, final
 
-from pydantic import SerializeAsAny
+from pydantic import SerializeAsAny, model_validator
 
 from contracts._wire import WireModel
 from contracts.ids import EventId, Instant
@@ -56,6 +56,13 @@ class Envelope[D](WireModel):
     replay: bool = False
     data: SerializeAsAny[D]
     """Always written in full as its own model, also when ``D`` is the ``EventPayload`` base."""
+
+    @model_validator(mode="after")
+    def _subject_is_the_payloads_own(self) -> Self:
+        """One subject's events are kept in order by this field (rule 3), so a sender may not name another."""
+        if isinstance(self.data, EventPayload) and self.subject != self.data.subject():
+            raise ValueError("the subject is not the payload's own")
+        return self
 
 
 @final
