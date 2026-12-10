@@ -3,62 +3,143 @@
 from datetime import datetime
 from typing import Literal
 
+from pydantic import TypeAdapter
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText
-from contracts.ids import ItemId, ReadId, SourceId
+from contracts.ids import Host, ItemId, ReadId, SourceId
 from contracts.internal.events import ItemSeen
 from persistence.ports import StoredReplies, WaitingWork
+from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
+from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
 from sourcing.ports import EvidenceChanged, EvidenceSame, ReadFailed, ReadSucceeded, StoredItem
+
+_LINK: TypeAdapter[CheckedLink] = TypeAdapter(CheckedLink)
+"""A link read back is checked again, as every stored checked value is."""
 
 
 class SqlReadRepository:
+    """Satisfies ``sourcing.ports.ReadRepository``."""
+
     def __init__(self, session: AsyncSession) -> None:
-        raise NotImplementedError
+        self._session = session
 
     async def status(self, read_id: ReadId) -> Literal["new", "held"]:
-        raise NotImplementedError
+        held = await self._session.scalar(select(ReadRow.read_id).where(ReadRow.read_id == read_id))
+        return "new" if held is None else "held"
 
     async def record(
         self, read_id: ReadId, source_id: SourceId, outcome: ReadSucceeded | ReadFailed
     ) -> Literal["recorded", "held"]:
-        raise NotImplementedError
+        match outcome:
+            case ReadSucceeded(accepted=accepted, refused=refused):
+                result: dict[str, object] = {"outcome": "ok", "accepted": accepted, "refused": dict(refused)}
+            case ReadFailed(error=error):
+                result = {"outcome": error.kind, "accepted": 0, "refused": {}}
+        recorded = await self._session.scalar(
+            insert(ReadRow)
+            .values(read_id=read_id, source_id=source_id, **result)
+            .on_conflict_do_nothing(index_elements=[ReadRow.read_id])
+            .returning(ReadRow.read_id)
+        )
+        return "held" if recorded is None else "recorded"
 
 
 class SqlItemRepository:
+    """Satisfies ``sourcing.ports.ItemRepository``."""
+
     def __init__(self, session: AsyncSession) -> None:
-        raise NotImplementedError
+        self._session = session
 
     async def find(self, item_id: ItemId) -> StoredItem | None:
-        raise NotImplementedError
+        held = (
+            await self._session.execute(
+                select(ItemRow.link, ItemRow.source_id, ItemRow.publisher, EvidenceRow.revision)
+                .outerjoin(EvidenceRow, EvidenceRow.item_id == ItemRow.item_id)
+                .where(ItemRow.item_id == item_id)
+            )
+        ).one_or_none()
+        if held is None:
+            return None
+        link, source_id, publisher, revision = held
+        return StoredItem(
+            item_id=item_id,
+            link=_LINK.validate_python(link),
+            source_id=SourceId(source_id),
+            publisher=Host(publisher),
+            evidence_revision=revision,
+        )
 
     async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
-        raise NotImplementedError
+        created = await self._session.scalar(
+            insert(ItemRow)
+            .values(
+                item_id=sighting.item_id,
+                link=sighting.link,
+                source_id=sighting.source_id,
+                publisher=sighting.publisher,
+            )
+            .on_conflict_do_nothing(index_elements=[ItemRow.item_id])
+            .returning(ItemRow.item_id)
+        )
+        added = await self._session.scalar(
+            insert(SightingRow)
+            .values(
+                item_id=sighting.item_id,
+                read_id=sighting.read_id,
+                source_id=sighting.source_id,
+                sighted_at=sighting.sighted_at,
+                published_at=sighting.published_at,
+            )
+            .on_conflict_do_nothing(index_elements=[SightingRow.item_id, SightingRow.read_id])
+            .returning(SightingRow.item_id)
+        )
+        if added is None:
+            return "held"
+        return "again" if created is None else "first"
 
     async def save_evidence(
         self, item_id: ItemId, *, title: UntrustedText, text: UntrustedText, readable: bool, fetched_at: datetime
     ) -> EvidenceChanged | EvidenceSame:
-        raise NotImplementedError
+        held = await self._session.get(EvidenceRow, item_id)
+        if held is not None and held.text == text.untrusted_str():
+            return EvidenceSame()
+        if held is None:
+            held = EvidenceRow(item_id=item_id, revision=0)
+            self._session.add(held)
+        held.revision += 1
+        held.title = title.untrusted_str()
+        held.text = text.untrusted_str()
+        held.readable = readable
+        held.fetched_at = fetched_at
+        await self._session.flush()
+        return EvidenceChanged(revision=held.revision)
 
 
 class SqlSourcingScope:
     """Satisfies ``sourcing.ports.SourcingScope`` on one session."""
 
     def __init__(self, session: AsyncSession, *, waiting_max_attempts: int) -> None:
-        raise NotImplementedError
+        self._replies = SqlStoredReplies(session, SHARED)
+        self._reads = SqlReadRepository(session)
+        self._items = SqlItemRepository(session)
+        self._waiting = SqlWaitingWork(session, SHARED, max_attempts=waiting_max_attempts)
 
     @property
     def replies(self) -> StoredReplies:
-        raise NotImplementedError
+        return self._replies
 
     @property
     def reads(self) -> SqlReadRepository:
-        raise NotImplementedError
+        return self._reads
 
     @property
     def items(self) -> SqlItemRepository:
-        raise NotImplementedError
+        return self._items
 
     @property
     def waiting(self) -> WaitingWork:
-        raise NotImplementedError
+        return self._waiting

@@ -1,0 +1,216 @@
+"""The source-list file, the Fetcher client, the revisions and the composed app."""
+
+import asyncio
+import json
+import secrets
+from pathlib import Path
+from typing import Final
+
+import httpx
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from pydantic import AnyHttpUrl, SecretStr
+from sqlalchemy import create_engine
+
+import sourcing
+from checked_line.untrusted import UntrustedText
+from contracts.ids import SourceId, Url
+from contracts.internal.fetch import (
+    EntriesResult,
+    Entry,
+    FeedRequest,
+    FetchFailed,
+    FetchOk,
+    RateLimited,
+)
+from persistence.sqlalchemy.migrations import upgrade_to_head
+from persistence.testing.postgres import fresh_database
+from primitives.errors import Unavailable
+from primitives.result import Err, Ok
+from sourcing.adapters.fetcher_client import HttpFetcher
+from sourcing.adapters.source_file import FileSourceList, SourceListError, load_source_list
+from sourcing.adapters.tables import SourcingBase
+from sourcing.main import SourcingSettings, create_app
+
+pytestmark = pytest.mark.anyio
+
+MIGRATIONS: Final = Path(sourcing.__file__).parent / "migrations"
+SOURCES: Final = """\
+# What this install reads.
+sources:
+  - id: trending
+    url: https://github.com/trending
+    kind: listing
+    extractor: github-trending
+    link: repo
+    every_minutes: 60
+
+  - id: a-feed
+    url: https://example.com/feed?key=hush-hush
+    kind: feed
+    link: entry
+    every_minutes: 15
+"""
+
+
+def write(folder: Path, text: str) -> Path:
+    path = folder / "sources.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_source_list_is_loaded(tmp_path: Path) -> None:
+    sources = load_source_list(write(tmp_path, SOURCES))
+    feed = sources.get(SourceId("a-feed"))
+    assert feed is not None
+    assert (feed.kind, feed.every_minutes) == ("feed", 15)
+    assert sources.get(SourceId("gone")) is None
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "line", "problem"),
+    [
+        ("kind: feed", "kind: fead", 10, "kind: Input should be 'feed' or 'listing'"),
+        ("    extractor: github-trending\n", "", 3, "a listing needs an extractor"),
+        ("every_minutes: 15", "every_minutes: '15'", 10, "every_minutes: "),
+        ("every_minutes: 15", "every_minute: 15", 10, "every_minute: "),
+        ("id: a-feed", "id: trending", 10, "already has the id 'trending'"),
+        ("id: a-feed", "id: A Feed", 10, "id: "),
+        ("  - id: a-feed\n", "  - just text\n  - id: a-feed\n", 10, "entry: "),
+        ("kind: feed", "kind: [feed", 13, "not YAML"),
+        ("kind: feed", "kind: \x07", 12, "not YAML"),
+        ("sources:", "source:", 2, "unknown key 'source'"),
+        ("# What this install reads.", "name: mine", 1, "unknown key 'name'"),
+    ],
+)
+def test_a_bad_entry_is_named_by_its_line(tmp_path: Path, before: str, after: str, line: int, problem: str) -> None:
+    assert SOURCES.count(before) == 1
+    path = write(tmp_path, SOURCES.replace(before, after))
+    with pytest.raises(SourceListError) as raised:
+        load_source_list(path)
+    assert str(raised.value).startswith(f"{path}:{line}: ")
+    assert problem in str(raised.value)
+    assert "hush-hush" not in str(raised.value)
+
+
+@pytest.mark.parametrize("text", ["", "# nothing\n", "- id: a\n", "sources: 3\n", "sources:\n", "{}\n"])
+def test_a_file_of_another_shape_is_refused(tmp_path: Path, text: str) -> None:
+    with pytest.raises(SourceListError, match=r"sources\.yaml:\d+: .*`sources:`"):
+        load_source_list(write(tmp_path, text))
+
+
+def test_a_missing_file_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(SourceListError, match="cannot be read"):
+        load_source_list(tmp_path / "none.yaml")
+
+
+def test_two_sources_with_one_id_are_refused(tmp_path: Path) -> None:
+    source = load_source_list(write(tmp_path, SOURCES)).get(SourceId("a-feed"))
+    assert source is not None
+    with pytest.raises(SourceListError):
+        FileSourceList([source, source])
+
+
+REQUEST: Final = FeedRequest(url=Url("https://example.com/feed"))
+
+
+def fetcher(answer: httpx.Response | Exception, seen: list[httpx.Request] | None = None) -> HttpFetcher:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return HttpFetcher(httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://fetcher:8000"))
+
+
+async def test_the_fetchers_answer_is_a_result() -> None:
+    result = EntriesResult(
+        kind="feed", final_url=REQUEST.url, entries=(Entry(link=None, title=UntrustedText("a title")),)
+    )
+    seen: list[httpx.Request] = []
+    answer = httpx.Response(200, text=FetchOk(result=result).model_dump_json())
+    assert await fetcher(answer, seen).fetch(REQUEST) == Ok(result)
+    assert (seen[0].method, str(seen[0].url)) == ("POST", "http://fetcher:8000/v1/fetch")
+    assert json.loads(seen[0].content) == {"kind": "feed", "url": "https://example.com/feed"}
+
+    refusal = RateLimited(retry_after_seconds=60)
+    answer = httpx.Response(200, text=FetchFailed(error=refusal).model_dump_json())
+    assert await fetcher(answer).fetch(REQUEST) == Err(refusal)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(500),
+        httpx.Response(422, json={"detail": []}),
+        httpx.Response(200, text="<html>"),
+        httpx.Response(200, json={"outcome": "maybe"}),
+        httpx.ConnectError("refused"),
+        httpx.ReadTimeout("slow"),
+    ],
+)
+async def test_a_fetcher_that_itself_fails_is_unavailable(answer: httpx.Response | Exception) -> None:
+    with pytest.raises(Unavailable, match="fetcher"):
+        await fetcher(answer).fetch(REQUEST)
+
+
+def test_the_revisions_build_the_mapped_schema() -> None:
+    with fresh_database() as url:
+        upgrade_to_head(url, MIGRATIONS)
+        engine = create_engine(url.get_secret_value())
+        with engine.connect() as connection:
+            assert compare_metadata(MigrationContext.configure(connection), SourcingBase.metadata) == []
+        engine.dispose()
+
+
+def settings(database_url: SecretStr, source_list: Path, token: str) -> SourcingSettings:
+    return SourcingSettings(
+        database_url=database_url,
+        hop_token=SecretStr(token),
+        fetcher_url=AnyHttpUrl("http://127.0.0.1:1"),
+        source_list=source_list,
+    )
+
+
+async def test_the_app_answers_a_tick_and_reports_its_work(tmp_path: Path) -> None:
+    token = secrets.token_urlsafe(24)
+    headers = {
+        "authorization": f"Bearer {token}",
+        "x-hop-protocol": "v1",
+        "ce_id": "01890000-0000-7000-8000-000000000001",
+        "ce_source": "clock",
+        "ce_type": "news.tick.v1",
+        "ce_subject": "tick",
+        "ce_time": "2026-01-02T03:00:00Z",
+    }
+    with fresh_database() as url:
+        await asyncio.to_thread(upgrade_to_head, url, MIGRATIONS)
+        app = create_app(settings(url, write(tmp_path, SOURCES), token))
+        transport = httpx.ASGITransport(app)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=transport, base_url="http://a") as client,
+        ):
+            answer = await client.post("/v1/events", headers=headers, json={"slot": "2026-01-02T03:00:00Z"})
+            due = [event["envelope"]["data"] for event in answer.json()["emit"]]
+            assert due == [
+                {"readId": "trending@2026-01-02T03:00Z", "sourceId": "trending"},
+                {"readId": "a-feed@2026-01-02T03:00Z", "sourceId": "a-feed"},
+            ]
+            # The Fetcher does not answer: not now, and the event comes again.
+            read = headers | {"ce_id": "01890000-0000-7000-8000-000000000002", "ce_type": "news.read.due.v1"}
+            assert (await client.post("/v1/events", headers=read, json=due[0])).status_code == 503
+            assert (await client.get("/healthz")).status_code == 200
+            figures = (await client.get("/metrics")).text
+    assert 'events_handled_total{outcome="handled",type="news.tick.v1"} 1.0' in figures
+    assert 'events_last_handled_timestamp_seconds{topic="reads"}' in figures
+    assert "waiting_work_parked 0.0" in figures
+
+
+def test_a_bad_source_list_stops_the_start(tmp_path: Path) -> None:
+    bad = write(tmp_path, SOURCES.replace("kind: feed", "kind: fead"))
+    with pytest.raises(SourceListError, match=":10: "):
+        create_app(settings(SecretStr("postgresql+psycopg://nobody@127.0.0.1:1/none"), bad, "a-token"))

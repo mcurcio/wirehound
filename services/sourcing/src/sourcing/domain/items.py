@@ -1,14 +1,20 @@
 """Which entries of a read become items, and what each item's evidence fetch is."""
 
+import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, final
+from hashlib import sha256
+from typing import Final, Literal, final
+from urllib.parse import urlsplit
 
-from checked_line.link import CheckedLink
-from contracts.ids import Host, ItemId
+from checked_line.link import CheckedLink, check_link
+from checked_line.untrusted import UntrustedText
+from contracts.ids import Host, ItemId, Url
 from contracts.internal.events import ArticleTarget, ReadmeTarget
-from contracts.internal.fetch import Entry
+from contracts.internal.fetch import Entry, GitHubRepo
+from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
 type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo"]
@@ -35,19 +41,77 @@ class SightingPlan:
 
 def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPlan:
     """Apply ``check_link`` and the source's link rule to every entry."""
-    raise NotImplementedError
+    accepted: dict[ItemId, AcceptedEntry] = {}
+    refused: Counter[EntryRefusal] = Counter()
+    for entry in entries:
+        match _link_of(source, entry):
+            case Err(error=refusal):
+                refused[refusal] += 1
+            case Ok(value=link):
+                item_id = item_id_of(link)
+                accepted.setdefault(
+                    item_id,
+                    AcceptedEntry(
+                        item_id=item_id, link=link, publisher=publisher_of(link), published_at=entry.published_at
+                    ),
+                )
+    return SightingPlan(accepted=tuple(accepted.values()), refused=dict(refused))
+
+
+def _link_of(source: SourceConfig, entry: Entry) -> Result[CheckedLink, EntryRefusal]:
+    """The link the entry's item keeps, by the source's rule."""
+    if entry.link is None:
+        return Err("no-link")
+    match check_link(entry.link):
+        case Err():
+            return Err("link-refused")
+        case Ok(value=link):
+            if source.link == "linked-article" and publisher_of(link) == _host_of(source.url):
+                return Err("aggregator-link")
+            if source.link == "repo" and _repo_of(link) is None:
+                return Err("not-a-repo")
+            return Ok(link)
 
 
 def item_id_of(link: CheckedLink) -> ItemId:
     """Hex SHA-256 of the checked link's text."""
-    raise NotImplementedError
+    return ItemId(sha256(link.encode()).hexdigest())
 
 
 def publisher_of(link: CheckedLink) -> Host:
     """The link's host, lower-case, ``www.`` stripped."""
-    raise NotImplementedError
+    return _host_of(link)
+
+
+def _host_of(url: str) -> Host:
+    return Host((urlsplit(url).hostname or "").removeprefix("www."))
+
+
+_REPO: Final = re.compile(r"https://github\.com/(?P<owner>[A-Za-z0-9][A-Za-z0-9_-]*)/(?P<name>[A-Za-z0-9._-]+)")
+
+
+def _repo_of(link: CheckedLink) -> GitHubRepo | None:
+    """The repository whose own page ``link`` is; ``None`` for any other page, a page inside a repository included."""
+    match = _REPO.fullmatch(link)
+    return None if match is None else GitHubRepo(owner=match["owner"], name=match["name"])
 
 
 def evidence_target(source: SourceConfig, link: CheckedLink) -> ArticleTarget | ReadmeTarget:
-    """``readme`` for the ``repo`` rule, else ``article``."""
-    raise NotImplementedError
+    """``readme`` for the ``repo`` rule, else ``article`` (also for an item kept before its source took that rule)."""
+    repo = _repo_of(link) if source.link == "repo" else None
+    return ArticleTarget(url=Url(link)) if repo is None else ReadmeTarget(repo=repo)
+
+
+MAX_TEXT_BYTES: Final = 256 * 1024
+"""``ItemEvidence.text``'s cap (placeholder), in UTF-8: below the broker's message limit."""
+MAX_TITLE_BYTES: Final = 4 * 1024
+"""The title's: it travels in the same message."""
+
+_UNSTORABLE: Final = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
+"""Control characters (Postgres takes no NUL; JSON writes each as six bytes) and lone surrogates (no UTF-8)."""
+
+
+def kept_text(text: UntrustedText, *, max_bytes: int) -> UntrustedText:
+    """Outside text as evidence holds it: without characters no text has, cut to ``max_bytes`` at a character."""
+    clean = _UNSTORABLE.sub("", text.untrusted_str())
+    return UntrustedText(clean.encode()[:max_bytes].decode(errors="ignore"))

@@ -1,0 +1,137 @@
+"""Which sources are due, and which entries of a read become items."""
+
+from datetime import UTC, datetime, timedelta, timezone
+from hashlib import sha256
+
+import pytest
+from pydantic import ValidationError
+
+from checked_line.link import CheckedLink, check_link
+from checked_line.untrusted import UntrustedText
+from contracts.ids import SourceId, Url
+from contracts.internal.events import ArticleTarget, ReadmeTarget
+from contracts.internal.fetch import Entry, FeedRequest, GitHubRepo, ListingRequest
+from primitives.result import Ok
+from sourcing.domain.items import EntryRefusal, evidence_target, item_id_of, kept_text, plan_sightings, publisher_of
+from sourcing.domain.sources import LinkRule, SourceConfig, fetch_of, is_due, next_read_of, read_id_of
+
+
+def source(**changes: object) -> SourceConfig:
+    fields: dict[str, object] = {
+        "id": "a-source",
+        "url": "https://www.news.example.com/feed",
+        "kind": "feed",
+        "link": "entry",
+        "every_minutes": 15,
+    }
+    return SourceConfig.model_validate(fields | changes)
+
+
+def entry(link: str | None, published_at: datetime | None = None) -> Entry:
+    return Entry(link=link, title=UntrustedText("t"), published_at=published_at)
+
+
+def checked(link: str) -> CheckedLink:
+    result = check_link(link)
+    assert isinstance(result, Ok)
+    return result.value
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"id": "A source"}, "id"),
+        ({"id": "a" * 64}, "id"),
+        ({"url": "news.example.com/feed"}, "absolute"),
+        ({"url": "file:///etc/hosts"}, "absolute"),
+        ({"every_minutes": 0}, "every_minutes"),
+        ({"kind": "listing"}, "needs an extractor"),
+        ({"extractor": "github-trending"}, "takes no extractor"),
+        ({"schedule": "hourly"}, "schedule"),
+    ],
+)
+def test_a_bad_source_is_refused(changes: dict[str, object], problem: str) -> None:
+    with pytest.raises(ValidationError, match=problem):
+        source(**changes)
+
+
+def test_a_source_is_due_when_the_epoch_minutes_divide() -> None:
+    midnight = datetime(2026, 1, 2, tzinfo=UTC)
+    due = [minute for minute in range(60) if is_due(source(), midnight + timedelta(minutes=minute))]
+    assert due == [0, 15, 30, 45]
+    india = midnight.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    assert is_due(source(every_minutes=1440), india)
+    assert not is_due(source(every_minutes=1440), midnight + timedelta(hours=12))
+
+
+def test_a_read_is_named_by_its_source_and_utc_slot() -> None:
+    slot = datetime(2026, 1, 2, 5, 34, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    assert read_id_of(SourceId("a-source"), slot) == "a-source@2026-01-02T00:04Z"
+    assert next_read_of(SourceId("a-source")) != next_read_of(SourceId("b-source"))
+
+
+def test_a_read_is_one_fetch_of_the_sources_page() -> None:
+    assert fetch_of(source()) == FeedRequest(url=Url("https://www.news.example.com/feed"))
+    listing = source(kind="listing", extractor="github-trending", url="https://github.com/trending")
+    assert fetch_of(listing) == ListingRequest(url=Url("https://github.com/trending"), extractor="github-trending")
+
+
+@pytest.mark.parametrize(
+    ("rule", "link", "refusal"),
+    [
+        ("entry", None, "no-link"),
+        ("entry", "http://example.com/a", "link-refused"),
+        ("entry", "/relative", "link-refused"),
+        ("entry", "https://news.example.com/a", None),
+        ("linked-article", "https://news.example.com/item?id=1", "aggregator-link"),
+        ("linked-article", "https://www.news.example.com/item?id=1", "aggregator-link"),
+        ("linked-article", "https://example.com/a", None),
+        ("repo", "https://github.com/owner/name.js", None),
+        ("repo", "https://github.com/owner", "not-a-repo"),
+        ("repo", "https://github.com/owner/name/issues", "not-a-repo"),
+        ("repo", "https://github.com/owner/name?tab=readme", "not-a-repo"),
+        ("repo", "https://gitlab.com/owner/name", "not-a-repo"),
+    ],
+)
+def test_each_link_rule(rule: LinkRule, link: str | None, refusal: EntryRefusal | None) -> None:
+    plan = plan_sightings(source(link=rule), [entry(link)])
+    assert plan.refused == ({} if refusal is None else {refusal: 1})
+    assert [accepted.link for accepted in plan.accepted] == ([link] if refusal is None else [])
+
+
+def test_entries_keep_the_page_order_and_the_first_of_duplicates() -> None:
+    early, late = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC)
+    plan = plan_sightings(
+        source(),
+        [
+            entry("https://www.example.com/b?utm_source=feed", early),
+            entry(None),
+            entry("https://example.com/a"),
+            entry("https://www.example.com/b", late),
+            entry(None),
+        ],
+    )
+    assert [(accepted.link, accepted.published_at) for accepted in plan.accepted] == [
+        ("https://www.example.com/b", early),
+        ("https://example.com/a", None),
+    ]
+    assert plan.accepted[0].publisher == "example.com"
+    assert plan.refused == {"no-link": 2}
+
+
+def test_an_item_is_its_link() -> None:
+    link = checked("https://www.Example.com/a?ref=x")
+    assert item_id_of(link) == sha256(b"https://www.example.com/a").hexdigest()
+    assert publisher_of(link) == "example.com"
+
+
+def test_what_an_items_evidence_is() -> None:
+    repo, article = checked("https://github.com/owner/name"), checked("https://example.com/a")
+    assert evidence_target(source(link="repo"), repo) == ReadmeTarget(repo=GitHubRepo(owner="owner", name="name"))
+    assert evidence_target(source(link="entry"), repo) == ArticleTarget(url=Url(repo))
+    assert evidence_target(source(link="repo"), article) == ArticleTarget(url=Url(article))
+
+
+def test_kept_text_is_cut_at_a_character() -> None:
+    assert kept_text(UntrustedText("aéé"), max_bytes=4) == UntrustedText("aé")
+    assert kept_text(UntrustedText("a\x00\ud800\tb\r\n"), max_bytes=100) == UntrustedText("a\tb\r\n")
