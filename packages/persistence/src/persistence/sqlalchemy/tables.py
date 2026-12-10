@@ -4,7 +4,7 @@ asks)."""
 from dataclasses import dataclass
 from typing import final
 
-from sqlalchemy import MetaData, Table
+from sqlalchemy import Boolean, Column, DateTime, Integer, LargeBinary, MetaData, String, Table, Uuid
 
 
 @final
@@ -19,4 +19,31 @@ class SharedTables:
 
 def add_shared_tables(metadata: MetaData) -> SharedTables:
     """Declare the shared tables on a service's metadata (its Alembic revisions then carry them)."""
-    raise NotImplementedError
+    return SharedTables(
+        stored_replies=Table(
+            "stored_replies",
+            metadata,
+            Column("event_id", Uuid, primary_key=True),
+            Column("body", LargeBinary, nullable=False),
+            *_stamps("created"),
+        ),
+        waiting_work=Table(
+            "waiting_work",
+            metadata,
+            Column("subject", String, primary_key=True),
+            Column("reason", String, nullable=False),
+            Column("trigger", String, nullable=False, index=True),
+            Column("attempts", Integer, nullable=False),
+            Column("lost", Boolean, nullable=False),
+            *_stamps("created"),
+            *_stamps("updated"),
+        ),
+    )
+
+
+def _stamps(prefix: str) -> tuple[Column[object], Column[object]]:
+    """``<prefix>_at`` and ``<prefix>_by`` as ``audit.AuditMixin`` types them, for a table with no mapped class."""
+    return (
+        Column(f"{prefix}_at", DateTime(timezone=True), nullable=False),
+        Column(f"{prefix}_by", String(200), nullable=False),
+    )

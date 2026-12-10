@@ -41,7 +41,13 @@ class Actor:
 
     def label(self) -> str:
         """``<service>/event:<id>``, ``<service>/consumer:<name>`` or ``<service>/command:<name>``."""
-        raise NotImplementedError
+        match self.cause:
+            case EventCause(event_id=event_id):
+                return f"{self.service}/event:{event_id}"
+            case ConsumerCause(consumer=consumer):
+                return f"{self.service}/consumer:{consumer}"
+            case CommandCause(command=command):
+                return f"{self.service}/command:{command}"
 
 
 class ReplyAlreadyStored(Exception):

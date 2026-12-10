@@ -1,7 +1,7 @@
 """The tracer for installs without one (``TRACER=off``): every call is a no-op."""
 
 from collections.abc import Mapping
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 
 from observability.port import Generation, Span, TraceValue
 
@@ -12,7 +12,7 @@ class OffTracer:
     def span(
         self, name: str, *, traceparent: str | None = None, attributes: Mapping[str, TraceValue] | None = None
     ) -> AbstractContextManager[Span]:
-        raise NotImplementedError
+        return nullcontext(_OffSpan())
 
     def generation(
         self,
@@ -23,4 +23,15 @@ class OffTracer:
         model: str,
         attributes: Mapping[str, TraceValue] | None = None,
     ) -> AbstractContextManager[Generation]:
-        raise NotImplementedError
+        return nullcontext(_OffSpan())
+
+
+class _OffSpan:
+    def set(self, key: str, value: TraceValue) -> None:
+        pass
+
+    def outcome(self, kind: str) -> None:
+        pass
+
+    def usage(self, *, input_tokens: int, output_tokens: int) -> None:
+        pass

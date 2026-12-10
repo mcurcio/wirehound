@@ -2,9 +2,9 @@
 
 1. token (``Authorization: Bearer``) wrong or missing: 401;
 2. ``x-hop-protocol`` is not ``PROTOCOL_VERSION``: 503 ``hop-version``;
-3. ``ce_type`` has no route here: 503 ``unknown-type`` (a deploy is rolling; an old type the new image no longer
-   routes is skipped with 200 and counted instead: rule 8);
-4. headers or body fail the envelope's or the payload's schema: 422 with the validation summary;
+3. ``ce_type`` has no route here: 503 ``unknown-type`` (a deploy is rolling; there is no retired type to skip yet);
+4. headers (a missing ``ce_type`` included) or body fail the envelope's or the payload's schema: 422 with the
+   validation summary;
 5. a reply is stored for ``ce_id``: that reply, byte for byte;
 6. the route's handler: ``prepare``; then, in one unit of work locked on ``ce_subject``, ``apply`` plus the stored
    reply; ``Stale`` loops up to ``MAX_ATTEMPTS``; ``ReplyAlreadyStored`` returns the first reply;
@@ -13,16 +13,60 @@
 Metrics (``observability``): handled count per type and outcome; last-handled time per topic (the hop's liveness
 signal, tech §10)."""
 
-from collections.abc import Sequence
-from typing import Annotated, final
+import hmac
+import logging
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Annotated, Final, Literal, final
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
-from pydantic import SecretStr
+from prometheus_client import Counter, Gauge
+from pydantic import SecretStr, ValidationError
 
-from contracts.protocol import ServiceName
-from events.handler import Route
-from persistence.ports import TransactionScope, UnitOfWork
+from contracts.protocol import (
+    PROTOCOL_VERSION,
+    EventType,
+    Handled,
+    HopHeader,
+    Never,
+    NotNow,
+    RenderedReply,
+    ServiceName,
+    Unauthorized,
+    render_reply,
+)
+from events.handler import MAX_ATTEMPTS, Applied, Delivery, Route, Stale
+from persistence.ports import Actor, EventCause, ReplyAlreadyStored, TransactionScope, UnitOfWork
 from primitives.clock import Clock
+from primitives.errors import Unavailable
+
+_LOG: Final = logging.getLogger(__name__)
+
+type _Outcome = Literal[
+    "handled",
+    "repeated",
+    "unauthorized",
+    "hop-version",
+    "unknown-type",
+    "invalid",
+    "unavailable",
+    "kept-stale",
+    "failed",
+]
+"""``kept-stale``: every round ended ``Stale`` (answered 503 ``unavailable``); ``failed``: the handler raised."""
+
+_HANDLED: Final = Counter("events_handled", "Events taken at the event route", ["type", "outcome"])
+_LAST_HANDLED: Final = Gauge(
+    "events_last_handled_timestamp_seconds", "When an event of the topic was last answered 200", ["topic"]
+)
+_UNROUTED: Final = "unrouted"
+"""The ``type`` label of an event with no route here: a label never takes a value from outside."""
+
+_SUMMARISED_ERRORS: Final = 5
+
+
+@final
+class _RolledBack(Exception):
+    """Carries ``Stale`` out of the unit of work, so its transaction rolls back."""
 
 
 @final
@@ -39,21 +83,131 @@ class Intake[S: TransactionScope]:
         clock: Clock,
     ) -> None:
         """Refuses an empty token and two routes for one event type. S4 adds ``copies: Sequence[CopyOf[S]]``."""
-        raise NotImplementedError
+        if not token.get_secret_value().strip():
+            raise ValueError("the hop token is empty")
+        self._routes: dict[str, Route[S]] = {route.event_type: route for route in routes}
+        if len(self._routes) != len(routes):
+            raise ValueError("two routes for one event type")
+        self._service = service
+        self._authorization = f"Bearer {token.get_secret_value()}".encode()
+        self._unit_of_work = unit_of_work
+        self._clock = clock
 
     async def receive(self, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         """The whole route as a function: status and response body. The route below only adapts HTTP to it."""
-        raise NotImplementedError
+        route = self._routes.get(headers.get(HopHeader.TYPE, ""))
+        try:
+            outcome, reply = await self._answer(route, headers, body)
+        except Exception:
+            self._count(route, "failed", headers)
+            raise
+        self._count(route, outcome, headers)
+        if isinstance(reply, bytes):
+            return 200, reply
+        return reply.status, reply.model_dump_json().encode()
+
+    async def _answer(
+        self, route: Route[S] | None, headers: dict[str, str], body: bytes
+    ) -> tuple[_Outcome, RenderedReply | Unauthorized | NotNow | Never]:
+        if not self._authorized(headers):
+            return "unauthorized", Unauthorized()
+        if headers.get(HopHeader.PROTOCOL) != PROTOCOL_VERSION:
+            return "hop-version", NotNow(reason="hop-version")
+        if route is None:
+            if HopHeader.TYPE not in headers:
+                return "invalid", Never(reason=f"{HopHeader.TYPE}: missing")
+            return "unknown-type", NotNow(reason="unknown-type")
+        try:
+            delivery = route.decode(headers, body)
+        except ValidationError as error:
+            return "invalid", Never(reason=_summary(error))
+        try:
+            return await self._handle(delivery)
+        except Unavailable:
+            return "unavailable", NotNow(reason="unavailable")
+
+    def _authorized(self, headers: dict[str, str]) -> bool:
+        """Constant-time, over the bytes as they came (an HTTP header value is decoded as Latin-1)."""
+        given = headers.get(HopHeader.AUTHORIZATION, "").encode("latin-1", "backslashreplace")
+        return hmac.compare_digest(given, self._authorization)
+
+    async def _handle(self, delivery: Delivery[S]) -> tuple[_Outcome, RenderedReply | NotNow]:
+        actor = Actor(service=self._service, cause=EventCause(delivery.event_id))
+
+        async def stored(scope: S) -> RenderedReply | None:
+            return await scope.replies.get(delivery.event_id)
+
+        reply = await self._unit_of_work.run(actor, stored)
+        if reply is not None:
+            return "repeated", reply
+        for attempt in range(MAX_ATTEMPTS):
+            apply = await delivery.prepare(attempt)
+            try:
+                reply = await self._unit_of_work.run(actor, _committing(delivery, apply), subject=delivery.subject)
+            except _RolledBack:
+                continue
+            except ReplyAlreadyStored:
+                reply = await self._unit_of_work.run(actor, stored)
+                if reply is None:
+                    raise
+                return "repeated", reply
+            return "handled", reply
+        return "kept-stale", NotNow(reason="unavailable")
+
+    def _count(self, route: Route[S] | None, outcome: _Outcome, headers: dict[str, str]) -> None:
+        event_type: EventType | str = _UNROUTED if route is None else route.event_type
+        _HANDLED.labels(type=event_type, outcome=outcome).inc()
+        if route is not None and outcome in ("handled", "repeated"):
+            _LAST_HANDLED.labels(topic=route.topic).set(self._clock.now().timestamp())
+            return
+        _LOG.warning(
+            "event not handled: outcome=%s type=%s id=%r topic=%r partition=%r offset=%r",
+            outcome,
+            event_type,
+            headers.get(HopHeader.ID),
+            headers.get(HopHeader.TOPIC),
+            headers.get(HopHeader.PARTITION),
+            headers.get(HopHeader.OFFSET),
+        )
+
+
+def _committing[S: TransactionScope](
+    delivery: Delivery[S], apply: Callable[[S], Awaitable[Applied | Stale]]
+) -> Callable[[S], Awaitable[RenderedReply]]:
+    """The work of one transaction: the handler's ``apply`` and its stored reply, together or not at all (rule 2)."""
+
+    async def work(scope: S) -> RenderedReply:
+        match await apply(scope):
+            case Stale(reason=reason):
+                raise _RolledBack(reason)
+            case Applied(emit=emit):
+                reply = render_reply(Handled(emit=emit))
+                await scope.replies.put(delivery.event_id, reply)
+                return reply
+
+    return work
+
+
+def _summary(error: ValidationError) -> str:
+    """One line for the dead letter's reason: where and what, never the refused value."""
+    errors = error.errors(include_url=False, include_context=False, include_input=False)
+    shown = "; ".join(
+        f"{'.'.join(map(str, each['loc'])) or 'body'}: {each['msg']}" for each in errors[:_SUMMARISED_ERRORS]
+    )
+    more = len(errors) - _SUMMARISED_ERRORS
+    return " ".join((f"{shown}; and {more} more" if more > 0 else shown).split())
 
 
 def install[S: TransactionScope](app: FastAPI, intake: Intake[S]) -> None:
     """Mount :data:`router` on ``app`` and bind ``intake`` for :func:`current_intake`."""
-    raise NotImplementedError
+    app.state.intake = intake
+    app.include_router(router)
 
 
 async def current_intake(request: Request) -> Intake[TransactionScope]:
     """FastAPI dependency: the intake bound by :func:`install`."""
-    raise NotImplementedError
+    intake: Intake[TransactionScope] = request.app.state.intake
+    return intake
 
 
 router = APIRouter()
@@ -72,4 +226,5 @@ async def post_event(
     request: Request, intake: Annotated[Intake[TransactionScope], Depends(current_intake)]
 ) -> Response:
     """Adapts the request to :meth:`Intake.receive`."""
-    raise NotImplementedError
+    status, body = await intake.receive(dict(request.headers), await request.body())
+    return Response(body, status_code=status, media_type="application/json")
