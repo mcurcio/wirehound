@@ -26,8 +26,10 @@ clock, not from the tick's slot, so a backlog of ticks asks for one read. A sour
 after a minute the clock missed.
 
 **Too old is no news.** An entry dated more than the source's `max_age_days` (7) ago is refused `too-old`: counted, and
-**not stored as seen**, so another source that brings it up later is the first to show it. An undated entry passes. An
-entry's date is its publish date, else the date it was updated (a releases feed has only that).
+**not stored as seen**, so another source that brings it up later is the first to show it. An undated entry passes, and
+one whose date is in no known form counts as undated. An entry's date is its publish date, else the date it was updated
+(a releases feed has only that). The age goes before every other check, the limit on the entries of one read included: a
+feed that lists its oldest first still shows its news.
 
 **Which link an item keeps.**
 
@@ -38,6 +40,14 @@ entry's date is its publish date, else the date it was updated (a releases feed 
 | `repo` | the entry's own, when it is a repository's page |
 
 `linked-article` is deleted: with a text post allowed to keep its page, it is `entry`.
+
+**A source's own address is no link.** An empty link, and one to a place in the feed (`#1`), lead to the feed itself,
+whose address can be private: a reader's token in its query would go out with every story. The Fetcher resolves links
+without that query and gives none for these two; Sourcing refuses, as `no-link`, a link whose host, path and query are
+the source's, as listed or as its redirects ended.
+
+**What is read at a link** is told by the address alone: a page `github.com/<owner>/<name>` as a repository's README, any
+other as an article, whichever source shows it. One address read in two ways would say something different each time.
 
 **An unreadable page is a story too.** At the first `FetchError`, or a page with no readable text, Sourcing sends
 `ItemEvidence` that is not `readable`, with the source's own title (`source_title`), and parks the fetch if it was an
@@ -88,7 +98,9 @@ def read_id_of(source_id: SourceId, period: datetime) -> ReadId                 
 # sourcing.domain.items
 type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "repeated",
                             "too-old"]
-def plan_sightings(source: SourceConfig, entries: Sequence[Entry], *, now: datetime) -> SightingPlan   # `now` added
+def plan_sightings(source: SourceConfig, entries: Sequence[Entry], *, read_from: Url, now: datetime) -> SightingPlan
+                                                                                    # `read_from` and `now` added
+def evidence_target(link: CheckedLink) -> ArticleTarget | ReadmeTarget              # `source` removed
 # sourcing.ports
 SourceList.all(self) -> Sequence[SourceConfig]                                      # replaces `due(slot)`
 ItemRepository.add_sighting(self, sighting: ItemSeen) -> Literal["first", "returned", "again", "held"]   # "returned"
@@ -100,15 +112,17 @@ ItemRepository.take_over(self, item_id: ItemId, source_id: SourceId) -> None    
 ```
 
 Deleted: `_not_read_yet` in `sourcing.adapters.source_file`. No new table: `reads` and `sightings` hold everything these
-rules ask.
+rules ask. Revision `0002` adds an index on `reads`, for "a good read of this source after that one": without it each
+entry of each read would cost a walk through every read ever made.
 
 **The end-to-end tests and the clock.** The source list's "never by the clock" interval stops meaning never: the clock
 reads each new source once, within its first minute. The tests that need a source's first sight of its items (`tracer`,
 protocol a, b and c) keep it: the recorded web answers a source's list page with an error until its test opens it, and
 the test first waits for the clock's one read to be recorded as failed. Its period then has its read, so the clock does
 not come back, and the test reads the source by name. Protocol test (a) fails the README at the first fetch as before,
-but a title-only story now comes of that, so it waits for the story whose `lead.readable` is true. Test (c) keeps its
-six events: three sightings and three first fetches.
+but a title-only story now comes of that, so it waits for the evidence that is `readable`. (Its story improves with it
+only once Story desk has S2's `first-text`; before that, the later text is held.) Test (c) keeps its six events: three
+sightings and three first fetches.
 
 ## What S1 left in the Fetcher
 
@@ -118,7 +132,8 @@ six events: three sightings and three first fetches.
    it is stopped. Its container's stop timeout is what ends it today.
 3. A compressing proxy between Sourcing and the Fetcher makes every fetch fail and come again.
 4. Pages waiting to be read queue without a limit, each up to the size cap in memory. Past a bound, answer 503.
-5. The advice of 1 GB for the Fetcher is not measured: two worst-case pages at once, on Linux, in CI.
+5. The advice of 1 GB for the Fetcher is not measured: two worst-case pages at once, on Linux, in CI. They are measured
+   with every place of leftover 4 taken, because the pages that wait are in the same memory.
 
 Each is closed with a test that was red, or with a measurement that shows it cannot happen.
 
@@ -152,11 +167,20 @@ read rather than the last good one (1); send no evidence on a `FetchError` (4).
 - What a source new to a known address calls it is not compared with anything, also when it names a newer version
   (`Tool 1.2.304` from one source, hours later `Tool 1.2.305` from another, for a page that does not change or cannot be
   read). Nothing is told until the address says something different for another reason; then that title is told with it.
+- A feed whose dates are in no known form (`Dec 1, 2020`) has no entry that is too old, so all it lists comes in at the
+  first read. The source-list reference says so.
+- A page of GitHub's own that is named like a repository (`github.com/features/<name>`, `github.com/advisories/<id>`) is
+  read as one and refused, so its story is its title.
+- The links a private feed gives its own entries are told as they are, a reader's token in them included.
 - A page that changes while it stays listed under the same title is not read again until it leaves and returns.
 - An entry dated up to a week ago is new to the feed on the day it is first seen, and is shown under that day.
 - While the Fetcher is down, each tick asks again for the read that is due. All carry the read's one id, so the first to
   succeed is the only one to fetch.
 - A source whose titles change at every read (a counter in them) has each listed page fetched at every read.
+- A repository without a README whose first fetch fails keeps the source's title alone. Its description comes with the
+  later fetch, but as the title of a page that is not readable, and `revision_of` does not compare those.
+- A source that left the list keeps its last good read, so an item that read held never counts as gone, and another
+  source that shows it again has it fetched only when it renames it.
 
 ## Steps
 

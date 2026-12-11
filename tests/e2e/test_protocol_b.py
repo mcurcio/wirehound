@@ -11,6 +11,7 @@ pytestmark = pytest.mark.timeout(400)
 
 
 def test_a_read_whose_app_died_before_commit_is_applied_once(stack: "Stack") -> None:
+    stack.open_list("protocol-b")
     with stack.replies_held() as held:
         event_id, read_id = stack.read("protocol-b", "2026-01-01T00:00Z")
         held.until_stopped("protocol-b")

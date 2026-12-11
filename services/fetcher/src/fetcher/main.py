@@ -26,11 +26,15 @@ class FetcherSettings(BaseSettings):
     max_bytes: PositiveInt = 5 * 1024 * 1024
     timeout_seconds: PositiveFloat = 30.0
     max_redirects: PositiveInt = 5
-    parse_memory_bytes: PositiveInt = 384 * 1024 * 1024
-    """What reading one page may take. Keep this times ``pages_at_once``, and some 200 MB for the app, below the
-    container's own limit."""
+    parse_memory_bytes: PositiveInt = 320 * 1024 * 1024
+    """What reading one page may take. The container's own limit has to hold this times ``pages_at_once``, ``max_bytes``
+    times ``fetches_at_once``, and some 200 MB for the app: 880 MB as it comes, where the example gives 1 GB."""
     pages_at_once: PositiveInt = 2
     """How many pages are read at a time; the others wait."""
+    fetches_at_once: PositiveInt = 8
+    """How many requests may be in hand, each holding a page of up to ``max_bytes`` until it is read; one more is
+    answered 503 and comes again. Sourcing's hop can send more (up to 8 for each partition of its topic), so a burst of
+    news meets this bound on an ordinary day, and is fetched this many at a time."""
 
 
 def create_app(settings: FetcherSettings) -> FastAPI:
@@ -61,6 +65,7 @@ def create_app(settings: FetcherSettings) -> FastAPI:
             articles=TrafilaturaArticles(),
             readmes=GitHubReadme(),
             isolation=isolation,
+            at_once=settings.fetches_at_once,
         ),
     )
     app.include_router(observability_router)

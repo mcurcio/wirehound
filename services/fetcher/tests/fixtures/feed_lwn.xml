@@ -1,0 +1,46 @@
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"
+    		xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <channel>
+        <title>LWN.net</title>
+        <link>https://lwn.net</link>
+        <description> LWN.net is a comprehensive source of news and opinions from
+        and about the Linux community.  This is the main LWN.net feed,
+        listing all articles which are posted to the site front page.
+</description>
+        <language>en-us</language>
+        <pubDate>Fri, 02 Jan 2026 02:45:49 +0000</pubDate>
+        <lastBuildDate>Fri, 02 Jan 2026 02:45:49 +0000</lastBuildDate>
+        <docs>https://www.rssboard.org/rss-specification</docs>
+        <webMaster>lwn@lwn.net</webMaster>
+        <atom:link href="https://lwn.net/headlines/rss2"
+    		rel="self" type="application/rss+xml"/>
+    <item>
+        <title>Ridgeline changes its release policy</title>
+        <link>https://lwn.net/Articles/1000001/</link>
+        <guid>https://lwn.net/Articles/1000001/</guid>
+        <dc:creator>writer</dc:creator>
+        <description>&lt;p&gt;
+The 
+&lt;a href=&quot;https://ridgeline.example.org/&quot;&gt;
+Ridgeline project&lt;/a&gt; has &lt;a
+href=&quot;https://lists.example.org/announce/91.html&quot;&gt;announced&lt;/a&gt; that each release will
+be supported until the next one is made.
+&lt;/p&gt;
+
+&lt;blockquote class=&quot;bq&quot;&gt;
+&lt;p&gt;
+Maintaining older releases takes effort &amp;amp; people.
+&lt;/p&gt;
+&lt;/blockquote&gt;</description>
+        <pubDate>Fri, 02 Jan 2026 02:06:23 +0000</pubDate>
+        </item>
+        <item>
+        <title>[$] A lock that nobody holds</title>
+        <link>https://lwn.net/Articles/1000002/</link>
+        <guid>https://lwn.net/Articles/1000002/</guid>
+        <dc:creator>writer</dc:creator>
+        <description>A patch set removes the &lt;tt&gt;moss_lock&lt;/tt&gt; from the kernel.</description>
+        <pubDate>Thu, 01 Jan 2026 14:49:27 +0000</pubDate>
+        </item>
+    </channel>
+</rss>

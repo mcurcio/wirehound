@@ -17,14 +17,18 @@ from contracts.internal.fetch import Entry, GitHubRepo, PageResult
 from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
-type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "repeated"]
-"""Counted per source, never an event. ``repeated``: an entry before it in the read has the same address, so whatever
-else this one says is dropped."""
+type EntryRefusal = Literal[
+    "no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "repeated", "too-old"
+]
+"""Counted per source, never an event, and not stored as seen: another source that shows the same thing may be the first
+to. ``no-link``: it has none, or only the source's own address. ``aggregator-link``: its text has no link that leaves
+the source's host. ``repeated``: an entry before it in the read has the same address, so whatever else this one says is
+dropped."""
 
 MAX_ENTRIES_PER_READ: Final = 500
-"""Entries of one read that are looked at (placeholder; a list page has about 25, a feed seldom over 100): each costs a
-check, and the ones accepted writes in the read's one transaction and a fetch of their own, and the page's author
-chooses how many there are."""
+"""Entries of one read that are looked at, those that are too old aside (placeholder; a list page has about 25, a feed
+seldom over 100): each costs a check, and the ones accepted writes in the read's one transaction and a fetch of their
+own, and the page's author chooses how many there are."""
 
 
 @final
@@ -47,17 +51,25 @@ class SightingPlan:
     refused: Mapping[EntryRefusal, int]
 
 
-def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPlan:
-    """Apply ``check_link`` and the source's link rule to every entry; those past :data:`MAX_ENTRIES_PER_READ` are
-    refused ``over-limit`` unseen."""
+def plan_sightings(source: SourceConfig, entries: Sequence[Entry], *, read_from: Url, now: datetime) -> SightingPlan:
+    """Apply the source's ``max_age_days`` to every entry (one without a date passes), then ``check_link`` and the
+    source's link rule to the first :data:`MAX_ENTRIES_PER_READ` that are left; those past it are refused ``over-limit``
+    unseen. The age goes first, or the news of a feed that lists its oldest first would be what is past the limit.
+    ``read_from``: the address the read was answered at, after its redirects."""
     accepted: dict[ItemId, AcceptedEntry] = {}
     refused: Counter[EntryRefusal] = Counter()
-    if len(entries) > MAX_ENTRIES_PER_READ:
-        refused["over-limit"] = len(entries) - MAX_ENTRIES_PER_READ
-    for entry in entries[:MAX_ENTRIES_PER_READ]:
+    recent = [entry for entry in entries if not _too_old(source, entry, now)]
+    if len(recent) < len(entries):
+        refused["too-old"] = len(entries) - len(recent)
+    if len(recent) > MAX_ENTRIES_PER_READ:
+        refused["over-limit"] = len(recent) - MAX_ENTRIES_PER_READ
+    own = {_place(source.url), _place(read_from)}
+    for entry in recent[:MAX_ENTRIES_PER_READ]:
         match _link_of(source, entry):
             case Err(error=refusal):
                 refused[refusal] += 1
+            case Ok(value=link) if _place(link) in own:
+                refused["no-link"] += 1
             case Ok(value=link):
                 item_id = item_id_of(link)
                 if item_id in accepted:
@@ -74,19 +86,39 @@ def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPl
     return SightingPlan(accepted=tuple(accepted.values()), refused=dict(refused))
 
 
+def _too_old(source: SourceConfig, entry: Entry, now: datetime) -> bool:
+    return entry.published_at is not None and (
+        (now - entry.published_at).total_seconds() > source.max_age_days * _SECONDS_PER_DAY
+    )
+
+
+_SECONDS_PER_DAY: Final = 24 * 60 * 60
+
+
 def _link_of(source: SourceConfig, entry: Entry) -> Result[CheckedLink, EntryRefusal]:
     """The link the entry's item keeps, by the source's rule."""
-    if entry.link is None:
-        return Err("no-link")
-    match check_link(entry.link):
+    by_headline = source.link == "headline-link"
+    found = entry.headline_link if by_headline else entry.link
+    if found is None:
+        return Err("aggregator-link" if by_headline else "no-link")
+    match check_link(found):
         case Err():
             return Err("link-refused")
         case Ok(value=link):
-            if source.link == "linked-article" and publisher_of(link) == _host_of(source.url):
-                return Err("aggregator-link")
+            if by_headline and publisher_of(link) == _host_of(source.url):
+                return Err("aggregator-link")  # the feed answers from another host than the list names
             if source.link == "repo" and _repo_of(link) is None:
                 return Err("not-a-repo")
             return Ok(link)
+
+
+def _place(url: str) -> str:
+    """Host, path and query, as ``check_link`` writes them. An entry at its source's own names no page of its own, and
+    the address can be private: one with a reader's token in it must never be told."""
+    parts = urlsplit(url)
+    bare = parts._replace(scheme="https", netloc=parts.hostname or "", fragment="").geturl()
+    checked = check_link(bare)
+    return checked.value if isinstance(checked, Ok) else bare
 
 
 def item_id_of(link: CheckedLink) -> ItemId:
@@ -112,9 +144,10 @@ def _repo_of(link: CheckedLink) -> GitHubRepo | None:
     return None if match is None else GitHubRepo(owner=match["owner"], name=match["name"])
 
 
-def evidence_target(source: SourceConfig, link: CheckedLink) -> ArticleTarget | ReadmeTarget:
-    """``readme`` for the ``repo`` rule, else ``article`` (also for an item kept before its source took that rule)."""
-    repo = _repo_of(link) if source.link == "repo" else None
+def evidence_target(link: CheckedLink) -> ArticleTarget | ReadmeTarget:
+    """``readme`` for a repository's own page, else ``article``. The address alone decides: were it the source that
+    shows it, a page that two sources show would say something different each time the other one brings it back."""
+    repo = _repo_of(link)
     return ArticleTarget(url=Url(link)) if repo is None else ReadmeTarget(repo=repo)
 
 
@@ -147,6 +180,10 @@ class PageSaid:
             text=kept_text(page.text, max_bytes=MAX_TEXT_BYTES) if page.readable else UntrustedText(""),
             readable=page.readable,
         )
+
+
+NO_PAGE: Final = PageSaid(title=UntrustedText(""), text=UntrustedText(""), readable=False)
+"""What an item's address says when its fetch failed."""
 
 
 @final

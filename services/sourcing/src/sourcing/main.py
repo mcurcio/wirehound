@@ -65,7 +65,7 @@ def create_app(settings: SourcingSettings) -> FastAPI:
             service="sourcing",
             token=settings.hop_token,
             routes=[
-                Route(Tick, TickHandler(sources, emitter)),
+                Route(Tick, TickHandler(sources, emitter, clock)),
                 Route(ReadDue, ReadDueHandler(sources, fetcher, units, emitter, clock)),
                 Route(FetchDue, FetchDueHandler(fetcher, emitter)),
             ],

@@ -1,7 +1,9 @@
 """The published stack, once per run: ``compose.yaml`` as a stranger starts it, with ``tests/e2e/compose.yaml`` over it.
 
-The tests share it, so each reads a source of its own (``SOURCES``), whose repositories no other test sees, and none
-asserts on what it did not make. They wait for what they expect, never for a time to pass."""
+The tests share it, so each reads a source of its own (``SOURCES``), whose items no other test sees, and none asserts on
+what it did not make. The clock reads every new source once, within its first minute. That read fails, because the
+recorded web keeps each list closed until its test opens it (``Stack.open_list``): a source's items are first
+seen by its test. They wait for what they expect, never for a time to pass."""
 
 import json
 import os
@@ -15,6 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -32,19 +35,23 @@ from primitives.system_clock import SystemClock
 ROOT: Final = Path(__file__).parents[2]
 DEADLINE_SECONDS: Final = 60.0
 
-# Due at one slot in a lifetime, so the real clock's ticks read nothing: a test sends the tick, or the read, itself.
-NEVER_BY_THE_CLOCK: Final = 29_000_000
-TRENDING: Final = "https://github.com/trending"
+ONCE_BY_THE_CLOCK: Final = 29_000_000
+"""Minutes: a period of 55 years. After its first read of a source the clock does not come back to it, and the test asks
+for the reads it wants by name."""
+LISTING: Final = {"kind": "listing", "extractor": "github-trending", "link": "repo", "every_minutes": ONCE_BY_THE_CLOCK}
 SOURCES: Final = [
-    {"id": "trending", "url": TRENDING, "every_minutes": NEVER_BY_THE_CLOCK},
+    {"id": "trending", "url": "https://github.com/trending"} | LISTING,
     *(
-        {
-            "id": name,
-            "url": f"https://github.com/trending?rows={rows}&of={name}",
-            "every_minutes": NEVER_BY_THE_CLOCK + 1,
-        }
+        {"id": name, "url": f"https://github.com/trending?rows={rows}&of={name}"} | LISTING
         for name, rows in (("protocol-a", 1), ("protocol-b", 3), ("protocol-c", 3))
     ),
+    {
+        "id": "feed",
+        "url": "https://news.example.com/feed",
+        "kind": "feed",
+        "link": "entry",
+        "every_minutes": ONCE_BY_THE_CLOCK,
+    },
 ]
 
 
@@ -222,6 +229,18 @@ class Stack:
         read = ReadDue(read_id=ReadId(f"{source_id}@{slot}"), source_id=SourceId(source_id))
         return self.emit(read), read.read_id
 
+    def open_list(self, source_id: str) -> None:
+        """Have the source's list answer from now on. Before that, wait for the clock's one read of it, which fails."""
+        outcome = self.eventually(
+            lambda: self.sourcing_row("SELECT outcome FROM reads WHERE source_id = %s", source_id),
+            f"the clock's read of {source_id}",
+            seconds=120,  # its tick comes within a minute
+        )
+        assert outcome == "http-status"
+        url = urlsplit(next(str(source["url"]) for source in SOURCES if source["id"] == source_id))
+        path = f"{url.path}?{url.query}" if url.query else url.path
+        self._http.post(f"{self.url('web', 8000)}/open", json={"path": path}).raise_for_status()
+
     @contextmanager
     def replies_held(self) -> Iterator[Held]:
         with self._sourcing_database() as connection:
@@ -258,6 +277,10 @@ class Stack:
 
     def fail_page(self, path: str, *, times: int) -> None:
         self._http.post(f"{self.url('web', 8000)}/fail", json={"path": path, "times": times}).raise_for_status()
+
+    def fetch(self, request: Mapping[str, str]) -> httpx.Response:
+        """Ask the Fetcher itself, as Sourcing would."""
+        return self._http.post(f"{self.url('fetcher', 8000)}/v1/fetch", json=request, timeout=60)
 
     def calls(self) -> dict[str, list[dict[str, str]]]:
         """The trial hop's calls of the scripted app: each event's, by its id, as the headers each carried."""
@@ -339,9 +362,8 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
 def _prepare(directory: Path) -> dict[str, str]:
     """What an install makes, with the published script; then the tests' source list, certificate and free ports."""
     subprocess.run([ROOT / "examples/setup.sh", directory], check=True, capture_output=True)  # noqa: S603
-    listing = {"kind": "listing", "extractor": "github-trending", "link": "repo"}
     sources = directory / "sources.yaml"
-    sources.write_text(yaml.safe_dump({"sources": [source | listing for source in SOURCES]}), encoding="utf-8")
+    sources.write_text(yaml.safe_dump({"sources": SOURCES}), encoding="utf-8")
     web = directory / "web"
     web.mkdir()
     request = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2", "-subj", "/CN=github.com"]

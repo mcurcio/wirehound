@@ -1,4 +1,4 @@
-"""The source list's entries and when each is due."""
+"""The source list's entries, and the one read each has in a period."""
 
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Self, final
@@ -12,10 +12,11 @@ from persistence.ports import Trigger
 
 type SourceKind = Literal["feed", "listing"]
 
-type LinkRule = Literal["entry", "linked-article", "repo"]
-"""Which link an entry's item keeps: ``entry`` the entry's link; ``linked-article`` the entry's link, refused when it
-points back at the source's own host (an aggregator's discussion page); ``repo`` a ``github.com/<owner>/<name>``
-link, whose text is the README."""
+type LinkRule = Literal["entry", "headline-link", "repo"]
+"""Which link an entry's item keeps: ``entry`` the entry's own; ``headline-link`` the first one in the entry's text that
+leaves the source's host, for a source whose entries link to a page of its own about each story; ``repo`` the entry's
+own, when it is a ``github.com/<owner>/<name>`` page. What is read at a link is not the rule's
+(``sourcing.domain.items.evidence_target``)."""
 
 
 @final
@@ -31,7 +32,9 @@ class SourceConfig(BaseModel):
     """Required for ``listing``; refused for ``feed``."""
     link: LinkRule
     every_minutes: PositiveInt
-    """Due at each slot whose minutes since the Unix epoch divide by this (UTC)."""
+    """Read once in each period. One starts at every minute since the Unix epoch (UTC) that this divides."""
+    max_age_days: PositiveInt = 7
+    """An entry dated longer ago than this is no news: refused ``too-old``."""
 
     @field_validator("url")
     @classmethod
@@ -50,14 +53,15 @@ class SourceConfig(BaseModel):
         return self
 
 
-def is_due(source: SourceConfig, slot: datetime) -> bool:
-    """Whether ``source`` is read at ``slot`` (a whole UTC minute)."""
-    return int(slot.timestamp()) // 60 % source.every_minutes == 0
+def period_of(source: SourceConfig, now: datetime) -> datetime:
+    """The start of the period ``now`` is in. The source is due while no read is recorded for it."""
+    minutes = int(now.timestamp()) // 60
+    return datetime.fromtimestamp((minutes - minutes % source.every_minutes) * 60, UTC)
 
 
-def read_id_of(source_id: SourceId, slot: datetime) -> ReadId:
-    """``<sourceId>@YYYY-MM-DDTHH:MMZ``."""
-    return ReadId(f"{source_id}@{slot.astimezone(UTC):%Y-%m-%dT%H:%MZ}")
+def read_id_of(source_id: SourceId, period: datetime) -> ReadId:
+    """``<sourceId>@YYYY-MM-DDTHH:MMZ``: of one source, in the order of the times the reads are for."""
+    return ReadId(f"{source_id}@{period.astimezone(UTC):%Y-%m-%dT%H:%MZ}")
 
 
 def next_read_of(source_id: SourceId) -> Trigger:
