@@ -33,6 +33,7 @@ dev = [
     "ruff==0.17.6",
     "testcontainers[postgres]==4.15.0",
     "types-pyyaml==6.0.12.20261206",
+    "types-regex==2026.12.8.20261209",
 ]
 
 [tool.uv]
@@ -217,7 +218,6 @@ source_modules = [
     "contracts",
     "persistence.ports",
     "models.port",
-    "observability.port",
     "events.handler",
     "events.emitter",
     "sourcing.domain",
@@ -255,7 +255,6 @@ forbidden_modules = [
     "persistence.sqlalchemy",
     "events.intake",
     "observability.http",
-    "observability.langfuse",
     "models.openai_compatible",
 ]
 

@@ -94,6 +94,10 @@ judgement, else the one that has waited longest since it was last tried.
 | `unavailable` | no, however often | `park`; it goes to the back of the line |
 | `malformed`, `refused`, `NotOffered` | yes | `failed`; at the bound the item founds a story of its own, headed by its title |
 
+`refused` is the model declining, or the endpoint not taking this very request (400, 422). `malformed` is a reply that is
+not what was asked for. All else says nothing about the item and is `unavailable`: no answer in time, a limit reached, a
+wrong key or model name, a proxy's page in place of a reply. One call is one request: the client itself never repeats it.
+
 So no item is lost to its judge. In an outage, events go on being handled and each costs one failed call.
 
 **`apply` judges nothing.** It takes `index.one_at_a_time()` before it writes any story, finds the item still without a
@@ -109,10 +113,11 @@ was read at; a story that moved is `Stale` too.
 1. the model's line; 2. the same with what was refused made harmless; 3. the item's title (`ReadyItem.title`: the
 one that changed last, the page's before a source's); 4. the same made harmless; 5. `Untitled story`.
 
-Every candidate is first pruned of what cannot be seen and has its HTML entities decoded once. Made harmless: a URL is
-dropped, a host name loses its dots (`Example.com` becomes `Example com`), a mention its `@`, markup its signs, and a
-line over the limit is cut at a word and ends with an ellipsis. So `LineRefused` is gone: no headline parks an item. The
-prompt asks for the same: at most 18 words, a product without its domain.
+Every candidate is first pruned of what cannot be seen (`check_line` takes every emoji that stays whole, the flag of
+Wales too) and has its HTML entities decoded once. Made harmless: a URL is dropped, a host name loses its dots
+(`Example.com` becomes `Example com`), a mention its `@`, markup its signs, and a line over the limit is cut at a word
+and ends with an ellipsis. So `LineRefused` is gone: no headline parks an item. The prompt asks for the same: at most 18
+words, a product without its domain.
 
 **The summary** comes in the same model call and the same answer. Each line passes pruning and `check_line` or is left
 out; at most `MAX_SUMMARY_LINES` stay. An item whose page could not be read has none, whatever the model wrote.
@@ -128,11 +133,12 @@ def pruned(raw: UntrustedText) -> UntrustedText
     # without what a reader cannot see (default-ignorable, format and private-use characters), emoji sequences whole
 
 # models.port
+PromptRef.text: str                                                                 # added: what the prompt file says
 type JudgeDatum = UntrustedText | CheckedLine | tuple[CheckedLine, ...] | datetime | tuple[StoryId, ...]   # wider
 @final @dataclass(frozen=True, slots=True) class JudgeTask[A: BaseModel]:
     prompt: PromptRef; data: Mapping[str, JudgeDatum]; answer: type[A]
     about: Mapping[str, str]                                                        # added: ids, for the trace only
-    # construction refuses an `answer` model with a field typed `str`
+    # construction refuses an `answer` model with a field typed `str`, in a nested model or a container too
 # models.openai_compatible
 @final @dataclass(frozen=True, slots=True) class LangfuseTracing:                   # added
     host: str; public_key: str; secret_key: SecretStr
@@ -197,10 +203,11 @@ async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> Ups
 # launcher: `<cli> evaluate-placement [--pairs FILE]`
 ```
 
-Prompts are `services/story_desk/src/story_desk/prompts/<name>.v<version>.md`; `PromptRef` names them. Story desk's new
-revision adds `story_vectors` and `stories.summary`; the Consumer API's adds the four columns (`changed_at` starts as
-`first_seen`). The membership key does not change. `story_vectors.versions` holds a list for each title, never one
-merged list.
+Prompts are `services/story_desk/src/story_desk/prompts/<name>.v<version>.md`. A `PromptRef` is one that has been read:
+Story desk's `main` reads them and the model port is handed what they say, so a missing file stops the start. Story
+desk's new revision adds `story_vectors` and `stories.summary`; the Consumer API's adds the four columns (`changed_at`
+starts as `first_seen`). The membership key does not change. `story_vectors.versions` holds a list for each title, never
+one merged list.
 
 ## The feed
 
@@ -278,6 +285,8 @@ found an address's second story with `held=False` in `_place` (3: it takes the f
 - A source that shows a known address for the first time is asked nothing about its title, also when it names a new
   version: it is a sighting. The title reaches the judge with the next revision (S3 says when that is).
 - Placing is one transaction at a time. Each is a query and a few writes; the model calls run side by side.
+- Pruning takes the marks that steer how letters join or run in some scripts (the zero-width non-joiner of Persian, the
+  right-to-left mark). The letters stay.
 - With tracing on, the sources' texts are stored in the operator's Langfuse.
 - Stories placed before this slice have no vector, so nothing joins them.
 - Changing the embedding model has no command yet: the start check says so, and the operator empties `story_vectors`,

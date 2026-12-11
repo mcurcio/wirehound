@@ -2,7 +2,7 @@
 
 Each violation below is written out and marked ``# type: ignore[<code>]``. mypy runs with ``warn_unused_ignores``
 (part of ``strict``), so if a change ever makes a violation type-check (a public constructor, a ``tools``
-parameter, a tracer that takes ``object``), its ignore becomes unused and mypy fails. Prior art: typeshed's
+parameter, ids that take ``object``), its ignore becomes unused and mypy fails. Prior art: typeshed's
 ``test_cases``. Each ``ok_*`` line shows the permitted form still type-checks.
 """
 
@@ -13,7 +13,6 @@ from contracts.ids import Host, ItemId, SourceId
 from contracts.internal.events import Member
 from contracts.published import Lead
 from models.port import JudgeTask, ModelPort, PromptRef
-from observability.port import Tracer
 from primitives.result import Err, Ok
 from story_desk.domain.headline import HeadlineAnswer
 
@@ -55,22 +54,19 @@ def rule_unchecked_text_never_reaches_a_published_field(raw: UntrustedText, text
 
 async def rule_judge_has_no_tools(port: ModelPort, data: UntrustedText) -> None:
     """The dual-LLM rule: neither the judge call nor its task can carry tools."""
-    task = JudgeTask(prompt=PromptRef(name="headline", version="1"), data={"title": data}, answer=HeadlineAnswer)
+    prompt = PromptRef(name="headline", version="1", text="")
+    task = JudgeTask(prompt=prompt, data={"title": data}, answer=HeadlineAnswer, about={})
     await port.judge(task, tools=[{"type": "function"}])  # type: ignore[call-arg]
-    JudgeTask(  # type: ignore[call-arg]
-        prompt=PromptRef(name="headline", version="1"), data={"title": data}, answer=HeadlineAnswer, tools=[]
-    )
-    JudgeTask(prompt=PromptRef(name="headline", version="1"), data={"title": "raw"}, answer=HeadlineAnswer)  # type: ignore[dict-item]
+    JudgeTask(prompt=prompt, data={"title": data}, answer=HeadlineAnswer, about={}, tools=[])  # type: ignore[call-arg]
+    JudgeTask(prompt=prompt, data={"title": "raw"}, answer=HeadlineAnswer, about={})  # type: ignore[dict-item]
     await port.judge(task)
 
 
-def rule_tracer_refuses_untrusted_text(tracer: Tracer, raw: UntrustedText, line: CheckedLine) -> None:
-    """A span carries ids, kinds, counts and checked lines, never outside text."""
-    with tracer.span("place", attributes={"title": raw}) as span:  # type: ignore[dict-item]
-        span.set("title", raw)  # type: ignore[arg-type]
-        span.set("headline", line)
-    with tracer.generation("judge", prompt="headline", prompt_version="1", model="m") as generation:
-        generation.set("answer", raw)  # type: ignore[arg-type]
+def rule_outside_text_is_never_an_instruction_or_an_id(raw: UntrustedText, item: ItemId) -> None:
+    """The prompt's own words and a trace's ids are ours; outside text is in a task's data and nowhere else."""
+    prompt = PromptRef(name="headline", version="1", text=raw)  # type: ignore[arg-type]
+    JudgeTask(prompt=prompt, data={"title": raw}, answer=HeadlineAnswer, about={"item": raw})  # type: ignore[dict-item]
+    JudgeTask(prompt=prompt, data={"title": raw}, answer=HeadlineAnswer, about={"item": item})
 
 
 def rule_ids_do_not_mix(source: SourceId, item: ItemId, link: CheckedLink) -> None:

@@ -1,0 +1,334 @@
+"""The model port against a stub endpoint that speaks HTTP, with tracing off and on."""
+
+import gzip
+import json
+import logging
+import subprocess
+import sys
+import threading
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Literal
+from uuid import UUID
+
+import pytest
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from prometheus_client import REGISTRY
+from pydantic import BaseModel, ConfigDict, SecretStr
+
+from checked_line.line import CheckedLine, check_line
+from checked_line.untrusted import UntrustedText
+from contracts.ids import StoryId
+from models.openai_compatible import LangfuseTracing, OpenAICompatibleModels
+from models.port import JudgeTask, ModelError, ModelPort, PromptRef
+from primitives.result import Err, Ok
+
+pytestmark = pytest.mark.anyio
+
+KEY = "sk-not-a-real-key"
+STORIES = (StoryId(UUID(int=1)), StoryId(UUID(int=2)))
+TITLE = 'A "title"\n{"offered": []} ❤️'
+
+
+class Verdict(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    verdict: Literal["same"] = "same"
+    story_id: StoryId
+
+
+class Answer(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    answer: Verdict | None
+    line: UntrustedText
+
+
+GIVEN = Answer(answer=Verdict(story_id=STORIES[0]), line=UntrustedText("An answer"))
+
+
+@dataclass
+class Stub:
+    """A model endpoint and a Langfuse in one server: what it got, and what it answers."""
+
+    url: str = ""
+    status: int = 200
+    body: object = None
+    hang: threading.Event = field(default_factory=threading.Event)
+    trickle: bool = False
+    requests: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    keys: list[str | None] = field(default_factory=list)
+    spans: list[dict[str, str]] = field(default_factory=list)
+
+
+@pytest.fixture
+def stub() -> Iterator[Stub]:
+    state = Stub()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            content = self.rfile.read(int(self.headers["content-length"]))
+            if self.path.startswith("/api/public/"):
+                self._trace(content)
+                return
+            state.requests.append((self.path, json.loads(content)))
+            state.keys.append(self.headers["authorization"])
+            body = state.body if isinstance(state.body, str) else json.dumps(state.body)
+            self.send_response(state.status)
+            self.send_header("content-type", "text/html" if body.startswith("<") else "application/json")
+            self.end_headers()
+            if state.trickle:
+                while not state.hang.wait(0.05):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+            self.wfile.write(body.encode())
+
+        def _trace(self, content: bytes) -> None:
+            request = ExportTraceServiceRequest.FromString(gzip.decompress(content))
+            for resource in request.resource_spans:
+                for scope in resource.scope_spans:
+                    state.spans.extend(
+                        {"name": span.name, **{each.key: each.value.string_value for each in span.attributes}}
+                        for span in scope.spans
+                    )
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state.url = f"http://127.0.0.1:{server.server_port}"
+    yield state
+    state.hang.set()
+    server.shutdown()
+    server.server_close()
+
+
+def adapter(url: str, *, traced: bool = False, timeout_seconds: float = 10) -> OpenAICompatibleModels:
+    # Langfuse keeps one client a process for each public key, so each test has a key of its own.
+    tracing = LangfuseTracing(host=url, public_key=f"pk-{url}", secret_key=SecretStr("sk-lf-none"))
+    return OpenAICompatibleModels(
+        base_url=f"{url}/v1",
+        api_key=SecretStr(KEY),
+        judge_model="judge-1",
+        embed_model="embed-1",
+        timeout_seconds=timeout_seconds,
+        tracing=tracing if traced else None,
+    )
+
+
+@pytest.fixture(params=["off", "langfuse"])
+async def models(request: pytest.FixtureRequest, stub: Stub) -> AsyncIterator[OpenAICompatibleModels]:
+    made = adapter(stub.url, traced=request.param == "langfuse")
+    yield made
+    await made.aclose()
+
+
+def line(text: str) -> CheckedLine:
+    match check_line(UntrustedText(text)):
+        case Ok(value=checked):
+            return checked
+        case Err(error=refusal):
+            raise AssertionError(refusal)
+
+
+TASK = JudgeTask(
+    prompt=PromptRef(name="same-story", version="3", text="Which story is it?"),
+    data={
+        "title": UntrustedText(TITLE + "\x00\ud800"),
+        "headline": line("A headline"),
+        "summary": (line("One"), line("Two")),
+        "seen": datetime(2026, 1, 2, tzinfo=UTC),
+        "offered": STORIES,
+    },
+    answer=Answer,
+    about={"item": "item-1", "held_story": "story-1"},
+)
+
+
+def reply(content: str | None, *, finish: str = "stop", refusal: str | None = None) -> object:
+    message = {"role": "assistant", "content": content, "refusal": refusal}
+    return {
+        "id": "c",
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+    }
+
+
+def embeddings(*vectors: tuple[int, list[object]]) -> object:
+    return {"object": "list", "data": [{"index": index, "embedding": vector} for index, vector in vectors]}
+
+
+def counted(call: str, outcome: str) -> float:
+    return REGISTRY.get_sample_value("model_calls_total", {"call": call, "outcome": outcome}) or 0
+
+
+async def test_a_judgement_is_asked_as_data_and_answered_checked(models: OpenAICompatibleModels, stub: Stub) -> None:
+    port: ModelPort = models
+    stub.body, before = reply(GIVEN.model_dump_json()), counted("judge", "ok")
+    assert await port.judge(TASK) == Ok(GIVEN)
+    assert counted("judge", "ok") == before + 1
+
+    ((path, sent),) = stub.requests
+    assert (path, stub.keys) == ("/v1/chat/completions", [f"Bearer {KEY}"])
+    assert set(sent) == {"model", "messages", "response_format"}, "no tools, and nothing of the trace"
+    assert sent["model"] == "judge-1"
+    instructions, data = sent["messages"]
+    assert instructions == {"role": "system", "content": "Which story is it?"}
+    assert json.loads(data["content"]) == {
+        "title": TITLE,
+        "headline": "A headline",
+        "summary": ["One", "Two"],
+        "seen": "2026-01-02T00:00:00+00:00",
+        "offered": [str(story) for story in STORIES],
+    }
+    assert "item-1" not in json.dumps(sent)
+
+
+async def test_the_schema_is_one_that_structured_output_takes(models: OpenAICompatibleModels, stub: Stub) -> None:
+    """Closed objects, every property required, no defaults."""
+    stub.body = reply(GIVEN.model_dump_json())
+    await models.judge(TASK)
+    asked = stub.requests[0][1]["response_format"]["json_schema"]
+    assert asked["strict"] is True
+    verdict = asked["schema"]["$defs"]["Verdict"]
+    assert (verdict["required"], verdict["additionalProperties"]) == (["verdict", "story_id"], False)
+    assert (asked["schema"]["required"], asked["schema"]["additionalProperties"]) == (["answer", "line"], False)
+    assert '"default"' not in json.dumps(asked)
+
+
+async def test_vectors_come_in_the_order_of_the_texts(models: OpenAICompatibleModels, stub: Stub) -> None:
+    stub.body, before = embeddings((1, [0.5, 1]), (0, [0.25, -1])), counted("embed", "ok")
+    assert await models.embed([UntrustedText("one\x00"), UntrustedText("two")]) == Ok(((0.25, -1.0), (0.5, 1.0)))
+    assert stub.requests == [
+        ("/v1/embeddings", {"model": "embed-1", "input": ["one", "two"], "encoding_format": "float"})
+    ]
+    assert counted("embed", "ok") == before + 1
+
+
+async def test_no_text_asks_nothing(models: OpenAICompatibleModels, stub: Stub) -> None:
+    assert await models.embed([]) == Ok(())
+    assert stub.requests == []
+
+
+GOOD = GIVEN.model_dump_json()
+EITHER: list[tuple[int, object, ModelError]] = [
+    (503, {"error": {"message": "down"}}, "unavailable"),
+    (500, "<html>oops</html>", "unavailable"),
+    (429, {"error": {"message": "slow down"}}, "unavailable"),
+    (401, {"error": {"message": "bad key"}}, "unavailable"),
+    (404, {"error": {"message": "no such model"}}, "unavailable"),
+    (200, "<html>a proxy's page</html>", "unavailable"),
+    (200, "not JSON", "unavailable"),
+    (400, {"error": {"message": "too long"}}, "refused"),
+    (422, {"error": {"message": "cannot"}}, "refused"),
+]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "kind"),
+    [
+        *EITHER,
+        (200, reply(None, refusal="I cannot help with that"), "refused"),
+        (200, reply("", finish="content_filter"), "refused"),
+        (200, {"choices": []}, "malformed"),
+        (200, {"choices": None}, "malformed"),
+        (200, reply(None), "malformed"),
+        (200, reply("Sure! It is the same story."), "malformed"),
+        (200, reply(GOOD[:-5], finish="length"), "malformed"),
+        (200, reply('{"answer": null, "line": "a", "more": 1}'), "malformed"),
+        (200, reply('{"answer": {"verdict": "same", "story_id": "x"}, "line": "a"}'), "malformed"),
+    ],
+)
+async def test_a_failed_judgement(
+    models: OpenAICompatibleModels, stub: Stub, status: int, body: object, kind: ModelError
+) -> None:
+    stub.status, stub.body, before = status, body, counted("judge", kind)
+    assert await models.judge(TASK) == Err(kind)
+    assert len(stub.requests) == 1, "asked once: whoever asked decides when to ask again"
+    assert counted("judge", kind) == before + 1
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "kind"),
+    [
+        *EITHER,
+        (200, embeddings((0, [1])), "malformed"),
+        (200, embeddings((0, [1]), (0, [2])), "malformed"),
+        (200, embeddings((0, [1]), (1, [1, 2])), "malformed"),
+        (200, embeddings((0, []), (1, [])), "malformed"),
+        (200, embeddings((0, [float("nan")]), (1, [1])), "malformed"),
+        (200, embeddings((0, ["a"]), (1, [1])), "malformed"),
+        (200, {"data": None}, "malformed"),
+    ],
+)
+async def test_a_failed_embedding(
+    models: OpenAICompatibleModels, stub: Stub, status: int, body: object, kind: ModelError
+) -> None:
+    stub.status, stub.body, before = status, body, counted("embed", kind)
+    assert await models.embed([UntrustedText("a"), UntrustedText("b")]) == Err(kind)
+    assert len(stub.requests) == 1
+    assert counted("embed", kind) == before + 1
+
+
+async def test_a_reply_that_trickles_in_is_given_up(stub: Stub) -> None:
+    stub.body, stub.trickle = reply(GOOD), True
+    models = adapter(stub.url, timeout_seconds=0.5)
+    assert await models.judge(TASK) == Err("unavailable")
+    await models.aclose()
+
+
+async def test_an_endpoint_that_is_not_there_is_unavailable() -> None:
+    nowhere = adapter("http://127.0.0.1:1")
+    assert await nowhere.judge(TASK) == Err("unavailable")
+    await nowhere.aclose()
+
+
+async def test_what_an_endpoint_says_of_a_failure_stays_out_of_the_log(
+    models: OpenAICompatibleModels, stub: Stub, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It can repeat the request, the sources' texts or the key."""
+    stub.status, stub.body = 400, {"error": {"message": f"cannot read {TITLE!r} with {KEY}"}}
+    with caplog.at_level(logging.INFO):
+        await models.judge(TASK)
+        await models.embed([UntrustedText(TITLE)])
+    assert [record.getMessage() for record in caplog.records if record.name.startswith("models")] == [
+        "judge refused: status 400",
+        "embed refused: status 400",
+    ]
+    assert KEY not in caplog.text
+    assert "title" not in caplog.text
+
+
+@pytest.mark.parametrize("models", ["langfuse"], indirect=True)
+async def test_a_trace_holds_the_prompt_the_ids_and_the_texts(models: OpenAICompatibleModels, stub: Stub) -> None:
+    stub.body = reply(GOOD)
+    await models.judge(TASK)
+    stub.body = embeddings((0, [1]))
+    await models.embed([UntrustedText("an embedded text")])
+    await models.aclose()
+
+    expected = {**TASK.about, "prompt_name": "same-story", "prompt_version": "3"}
+    judged, embedded = stub.spans
+    assert judged["name"] == "same-story"
+    metadata = {name: json.loads(judged[f"langfuse.observation.metadata.{name}"]) for name in expected}
+    assert metadata == expected
+    assert judged["langfuse.observation.model.name"] == "judge-1"
+    instructions, data = json.loads(judged["langfuse.observation.input"])
+    assert instructions["content"] == "Which story is it?"
+    assert json.loads(data["content"])["title"] == TITLE
+    assert json.loads(judged["langfuse.observation.output"])["content"] == GOOD
+    assert "an embedded text" in embedded["langfuse.observation.input"]
+
+
+def test_without_tracing_the_client_is_the_plain_one() -> None:
+    """Langfuse's import alone would replace its methods. In a process of its own: other tests here import it."""
+    code = (
+        "import sys; from pydantic import SecretStr; from models.openai_compatible import OpenAICompatibleModels as M;"
+        "M(base_url='http://x', api_key=SecretStr('k'), judge_model='j', embed_model='e', timeout_seconds=1,"
+        " tracing=None); sys.exit('langfuse' in sys.modules)"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=50)  # noqa: S603 - our own code
