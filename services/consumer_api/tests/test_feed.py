@@ -187,8 +187,15 @@ def test_credentials_are_compared_in_constant_time(name: str, monkeypatch: pytes
 
 
 def test_two_consumers_with_one_name_are_refused() -> None:
-    with pytest.raises(ValueError, match="one name"):
+    with pytest.raises(ConsumersFileError, match="one name"):
         ConfiguredConsumers([READER, replace(AGENT, name=READER.name)])
+
+
+def test_a_consumers_file_that_is_not_text_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "consumers.yaml"
+    path.write_bytes(b"\xff")
+    with pytest.raises(ConsumersFileError, match="not UTF-8"):
+        load_consumers(path)
 
 
 def test_consumers_are_read_from_yaml(tmp_path: Path) -> None:

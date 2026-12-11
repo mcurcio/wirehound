@@ -6,7 +6,8 @@
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``; the Fetcher has no database, so
-``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never its value."""
+``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never its value. So does a
+file they name, in one line that says what is wrong with it."""
 
 import argparse
 import logging
@@ -21,6 +22,8 @@ import uvicorn
 from fastapi import FastAPI
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from primitives.errors import UnusableFile
 
 type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api"]
 type _MigratedService = Literal["sourcing", "story-desk", "consumer-api"]
@@ -97,6 +100,8 @@ def _serve(service: ServiceArg, *, host: str, port: int) -> int:
         app = _app(service)
     except ValidationError as error:
         return _fail(_unusable(service, error))
+    except UnusableFile as error:
+        return _fail(f"{service} cannot start: {error}")
     uvicorn.run(app, host=host, port=port, log_config=None)
     return 0
 
@@ -143,11 +148,11 @@ def _migrate(service: _MigratedService) -> int:
 
 
 def _check_sources(file: Path) -> int:
-    from sourcing.adapters.source_file import SourceListError, load_source_list
+    from sourcing.adapters.source_file import load_source_list
 
     try:
         load_source_list(file)
-    except SourceListError as error:
+    except UnusableFile as error:
         return _fail(str(error))
     print(f"{file}: ok")
     return 0

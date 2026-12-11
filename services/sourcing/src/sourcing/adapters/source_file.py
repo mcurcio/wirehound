@@ -8,10 +8,11 @@ import yaml
 from pydantic import ValidationError
 
 from contracts.ids import SourceId
+from primitives.errors import UnusableFile
 from sourcing.domain.sources import SourceConfig, is_due
 
 
-class SourceListError(Exception):
+class SourceListError(UnusableFile):
     """A bad source list: names the file, the line and the entry's problem. Raised at start; the start stops."""
 
 

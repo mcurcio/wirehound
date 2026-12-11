@@ -13,6 +13,7 @@ from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from consumer_api.domain.consumers import Consumer, Scope
 from contracts.ids import ConsumerName
+from primitives.errors import UnusableFile
 
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 
@@ -32,7 +33,7 @@ class ConsumerCredential:
             raise ValueError("password_sha256 is not 64 lower-case hex digits")
 
 
-class ConsumersFileError(Exception):
+class ConsumersFileError(UnusableFile):
     """The consumers file cannot be used. Never shows a value from it: it could be a password put there by mistake."""
 
 
@@ -44,6 +45,10 @@ def load_consumers(path: Path) -> tuple[ConsumerCredential, ...]:
     try:
         listed = yaml.safe_load(path.read_text(encoding="utf-8"))
         return tuple(_CREDENTIALS.validate_python(listed, extra="forbid"))
+    except OSError as error:
+        raise ConsumersFileError(f"{path}: cannot be read: {error.strerror}") from None
+    except UnicodeDecodeError:
+        raise ConsumersFileError(f"{path}: not UTF-8") from None
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None)
         raise ConsumersFileError(f"{path}: not YAML{f', line {mark.line + 1}' if mark else ''}") from None
@@ -59,7 +64,7 @@ class ConfiguredConsumers:
     def __init__(self, credentials: Sequence[ConsumerCredential]) -> None:
         """Refuses two credentials with one name: which of them a reader means could not be told."""
         if len({credential.name for credential in credentials}) != len(credentials):
-            raise ValueError("two consumers have one name")
+            raise ConsumersFileError("two consumers have one name")
         self._credentials = tuple(credentials)
 
     def by_basic(self, username: str, password: SecretStr) -> Consumer | None:

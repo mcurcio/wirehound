@@ -29,6 +29,8 @@ type Result[T, E] = Ok[T] | Err[E]
 class Clock(Protocol): def now(self) -> datetime; def new_id(self) -> UUID   # primitives.clock
 class SystemClock: ...                      # primitives.system_clock: UTC now; uuid6.uuid7()
 class Unavailable(Exception): def __init__(self, dependency: str) -> None    # primitives.errors
+class UnusableFile(Exception)               # primitives.errors: SourceListError and ConsumersFileError are ones;
+                                            #   the launcher prints the message alone
 
 # checked_line
 @final @dataclass(frozen=True, slots=True, repr=False)
@@ -106,7 +108,7 @@ Intake[S](*, service, token: SecretStr, routes: Sequence[Route[S]], unit_of_work
     async def receive(self, headers: dict[str, str], body: bytes) -> tuple[int, bytes]
     def authorized(self, headers: dict[str, str]) -> bool       # asked first: a stranger's body is never read
 def install[S](app: FastAPI, intake: Intake[S]) -> None
-router: POST /v1/events
+router: POST /v1/events                     # not in the OpenAPI document: only the hop calls it
 
 # observability
 type TraceValue = str | int | float | bool

@@ -64,6 +64,47 @@ def test_unusable_settings_are_named_and_never_shown(
     assert "hunter" not in said
 
 
+@pytest.mark.usefixtures("settings")
+@pytest.mark.parametrize(
+    ("service", "setting", "text", "problem"),
+    [
+        ("sourcing", "SOURCING_SOURCE_LIST", "sources:\n  - id: a\n", "{file}:2: "),
+        ("sourcing", "SOURCING_SOURCE_LIST", None, "{file}: cannot be read: "),
+        ("consumer-api", "CONSUMER_API_CONSUMERS_FILE", "- {name: a, password: hunter2}\n", "{file}: 0.scope: "),
+        ("consumer-api", "CONSUMER_API_CONSUMERS_FILE", None, "{file}: cannot be read: "),
+        (
+            "consumer-api",
+            "CONSUMER_API_CONSUMERS_FILE",
+            f"- {{name: a, scope: feed, password_sha256: '{'0' * 64}'}}\n" * 2,
+            "two consumers have one name",
+        ),
+    ],
+    ids=["bad-sources", "no-sources", "bad-consumers", "no-consumers", "one-name-twice"],
+)
+def test_an_unusable_file_is_told_in_one_line(
+    service: str,
+    setting: str,
+    text: str | None,
+    problem: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    served: list[dict[str, Any]],
+) -> None:
+    file = tmp_path / "given.yaml"
+    if text is not None:
+        file.write_text(text, encoding="utf-8")
+    monkeypatch.setenv(setting, str(file))
+
+    assert launcher.main(["serve", service]) == 1
+
+    assert served == []
+    said = capsys.readouterr().err
+    assert said.startswith(f"{service} cannot start: {problem.format(file=file)}")
+    assert said.count("\n") == 1
+    assert "hunter" not in said
+
+
 @pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api"])
 def test_migrate_makes_the_tables_and_may_run_again(service: str, monkeypatch: pytest.MonkeyPatch) -> None:
     with fresh_database() as url:
