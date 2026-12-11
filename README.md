@@ -57,11 +57,18 @@ To let readers in from elsewhere, put a proxy in front that passes on `/feed.ato
 answers `/v1/events`, `/metrics` and `/openapi.json`.
 
 Every handled event leaves a stored reply behind. Now and then forget the old ones, for `sourcing`, `story-desk` and
-`consumer-api` each, with a number of days above what Kafka keeps (seven, unless you changed it):
+`consumer-api` each:
 
 ```bash
-docker compose --env-file local/.env run --rm sourcing-migrate prune-replies sourcing --older-than-days 14
+docker compose --env-file local/.env run --rm sourcing-migrate prune-replies sourcing --older-than-days 15
 ```
+
+Never go below what Kafka keeps: an event that comes again after its reply is gone can lose its work. Kafka may keep an
+event for the topic's `retention.ms` and `segment.ms` together, 7 and 7 days unless you changed them, so use more than 14.
+
+Run elsewhere, the Fetcher needs a writable temporary directory (`/tmp`), on a read-only root file system too: it reads
+each page in a process of its own, and stops at its start where it cannot. Give it 1 GB of memory, or lower
+`FETCHER_PAGES_AT_ONCE` (2) and `FETCHER_PARSE_MEMORY_BYTES` (384 MB for each page).
 
 After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.

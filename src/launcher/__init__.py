@@ -72,7 +72,8 @@ def _parser() -> argparse.ArgumentParser:
         "--older-than-days",
         type=_days,
         required=True,
-        help="has to exceed the time Kafka keeps the service's input topics: a younger event can still come again",
+        help="has to exceed the time Kafka may keep an event of the service's input topics, or its work can be lost: "
+        "retention.ms and segment.ms together, 14 days by Kafka's defaults",
     )
 
     check = commands.add_parser("check-sources", help="check a source list, then exit")

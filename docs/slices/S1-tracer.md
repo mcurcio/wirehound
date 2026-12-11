@@ -119,14 +119,16 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   ReadDueHandler, FetchDueHandler, FileSourceList, load_source_list, SourceListError, HttpFetcher,
 #   SqlReadRepository, SqlItemRepository, SqlSourcingScope, SourcingSettings, create_app.
 #   ReadDueHandler(sources, fetcher, units, emitter, clock): its `prepare` asks `status` in a unit of work of its own.
-#   EntryRefusal has "over-limit": a read brings at most MAX_ITEMS_PER_READ items.
+#   EntryRefusal has "over-limit": of a read, the first MAX_ENTRIES_PER_READ entries are looked at.
 #   kept_text(text, *, max_bytes): outside text as evidence holds it.
 #   load_source_list refuses `feed` sources and every link rule but `repo`, until S3
-# fetcher (S1 part): FetchLimits(max_bytes, timeout_seconds, max_redirects, parse_seconds);
+#   HttpFetcher answers `too-large` for an answer of the Fetcher's over MAX_ANSWER_BYTES
+# fetcher (S1 part): FetchLimits(max_bytes, timeout_seconds, max_redirects, parse_seconds, parse_memory_bytes);
 #   Page, PageClient, EntriesParser, PageText, TextExtractor;
-#   Isolation: async def run[T](self, read: Callable[[Page], Result[T, Unparseable]], page: Page)
-#     -> Result[T, Unparseable];
-#   SeparateProcess(*, seconds): the Isolation in use, each page parsed in a process of its own;
+#   Isolation: async def run[T](self, read: Callable[[Page], Result[T, Unparseable]], page: Page, answer: type[T])
+#     -> Result[T, Unparseable]; a failure that is not the page's raises Unavailable, which the route answers with 503;
+#   SeparateProcess(*, limits: FetchLimits, at_once: int): the Isolation in use, each page parsed in a process of its
+#     own that answers in JSON; start() (reads nothing once, so a machine without processes stops the start), close();
 #   FetchUseCase(*, client, feeds, listings, articles, readmes, isolation) (listing, readme);
 #   GuardedPageClient WITHOUT the address check (limits only; S3 adds the guard, and until then FetcherSettings refuses
 #   a FETCHER_REFUSED_CIDRS); GitHubTrendingListing, GitHubReadme; router POST /v1/fetch; FetcherSettings, create_app
@@ -169,7 +171,8 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 - **A site that gives no answer** (no such name, a refused or cut connection, a bad certificate) is a fetch failure like
   any other, of the kind `timeout`: raised instead, one dead site would stall its partition.
 - **Stored replies are forgotten by command:** `prune-replies <service> --older-than-days <n>`, never by a timer. `n`
-  has to exceed the time Kafka keeps the service's input topics.
+  has to exceed the time Kafka may keep an event of the service's input topics: `retention.ms` and `segment.ms`
+  together, 14 days by Kafka's defaults.
 - **Feed ETag** is S1's (moved from S4): conditional GET is part of serving the feed S1 builds (RFC 9110
   `If-None-Match` → 304), and moving it keeps S4 out of the Consumer API's route. The validator covers the stories and
   the way they are written (`fingerprint`), so a retitled feed is a new document.
