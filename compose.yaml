@@ -1,7 +1,7 @@
 # The whole service on one machine: Kafka, Postgres, the four apps, and one Bento per hop plus the clock.
 # `examples/setup.sh` first (it makes the passwords and certificates), then:
 #
-#   docker compose --env-file local/.env up --build --wait
+#   docker compose --env-file local/.env up -d --build --wait
 name: news
 
 x-kafka-login: &kafka-login
@@ -135,7 +135,8 @@ services:
     depends_on:
       sourcing-migrate: { condition: service_completed_successfully }
 
-  # Reads the outside world, so it reaches nothing of ours and holds no secret: its one network is shared with Sourcing.
+  # Reads whatever address a source or a page names, and refuses none, so it holds no secret and shares no network with
+  # Kafka or a database. What else it can reach (this machine, the network it is on) is the operator's to restrict.
   fetcher:
     <<: *app
     command: [serve, fetcher, --host, 0.0.0.0]
@@ -163,7 +164,7 @@ services:
       CONSUMER_API_HOP_TOKEN: ${CONSUMER_API_HOP_TOKEN}
       CONSUMER_API_CONSUMERS_FILE: /config/consumers.yaml
       CONSUMER_API_FEED_ID: ${FEED_ID:-urn:example:news}
-      CONSUMER_API_PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      CONSUMER_API_PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${FEED_PORT:-8080}}
     ports: ["127.0.0.1:${FEED_PORT:-8080}:8000"]
     volumes:
       - ${STACK_DIR}/consumers.yaml:/config/consumers.yaml:ro
