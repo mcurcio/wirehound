@@ -88,10 +88,24 @@ class Parked:
 
 
 class WaitingWork(Protocol):
-    """Work a domain failure left behind, resumed by a named trigger; bounded (past the bound: lost, counted)."""
+    """Work a domain failure left behind, resumed by a named trigger; bounded (past the bound: lost, counted).
+
+    What counts an attempt: each resuming by :meth:`due`, for work that is done again in the same transaction; or each
+    :meth:`failed`, for work picked with :meth:`oldest` and done outside one, where only the failure's kind says
+    whether it was an attempt."""
 
     async def park(self, subject: str, reason: str, trigger: Trigger) -> ParkResult:
-        """Park or re-park ``subject``; ``"lost"`` once its attempts reach the bound (the row is kept, marked lost)."""
+        """Park or re-park ``subject``; ``"lost"`` once its attempts reach the bound (the row is kept, marked lost).
+        Counts no attempt, however often; :meth:`oldest` then answers it last."""
+        ...
+
+    async def failed(self, subject: str, reason: str, trigger: Trigger) -> ParkResult:
+        """:meth:`park`, and one attempt counted: the first one too, of work that was not parked before."""
+        ...
+
+    async def oldest(self, trigger: Trigger) -> Parked | None:
+        """The parked work for ``trigger`` that was tried longest ago: parked or failed, whichever came last. Reads
+        only and counts nothing, so two callers at once get the same one."""
         ...
 
     async def due(self, trigger: Trigger) -> Sequence[Parked]:
