@@ -212,7 +212,6 @@ class Stack:
             "ce_type": payload.event_type,
             "ce_subject": payload.subject(),
             "ce_time": self._clock.now().isoformat(),
-            "ce_replay": "false",
         }
         body = payload.model_dump(mode="json") if data is None else data
         self.send(topic, body, key=payload.subject(), headers=headers)

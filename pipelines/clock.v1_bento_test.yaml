@@ -9,7 +9,6 @@ tests:
             ce_type: news.tick.v1
             ce_subject: tick
             ce_time: "2026-03-01T09:30:00.004Z"
-            ce_replay: "false"
           bloblang: 'metadata("ce_id").length() == 36'
 
   - name: a clock that fires a moment early still names the minute it fired for

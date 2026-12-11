@@ -121,7 +121,6 @@ def _headers(**changes: str | None) -> dict[str, str]:
         "ce_type": "news.read.due.v1",
         "ce_subject": "a-source",
         "ce_time": "2026-01-02T03:04:00Z",
-        "ce_replay": "false",
         "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
     }
     names = {name.replace("-", "_"): name for name in headers}
@@ -135,7 +134,7 @@ def _handled(event_type: str, outcome: str) -> float:
 
 async def test_an_event_is_handled_and_its_reply_stored() -> None:
     app = App()
-    status, body = await app.receive(ce_replay="true")
+    status, body = await app.receive()
 
     assert status == 200
     (emitted,) = json.loads(body)["emit"]
@@ -145,7 +144,7 @@ async def test_an_event_is_handled_and_its_reply_stored() -> None:
     assert await app.held() == (["round-0"], body)
     (event,) = app.handler.seen
     assert (event.id, event.source, event.subject, event.time) == (EVENT, "sourcing", "a-source", NOW)
-    assert (event.replay, event.data) == (True, DUE)
+    assert event.data == DUE
 
 
 @pytest.mark.parametrize(
@@ -190,7 +189,6 @@ async def test_a_refusal_never_reaches_the_handler(
         (BODY, {"ce_time": "2026-01-02T03:04:00"}, "time: Input should have timezone info"),
         (BODY, {"ce_source": "a-stranger"}, "source: Input should be"),
         (BODY, {"ce_subject": "another-source"}, "body: Value error, the subject is not the payload's own"),
-        (BODY, {"ce_replay": "perhaps"}, "replay: Input should be a valid boolean"),
     ],
 )
 async def test_an_event_that_fails_its_schema_is_never_handleable(

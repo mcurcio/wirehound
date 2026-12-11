@@ -14,12 +14,12 @@ tests:
           root.emit = [
             {"topic": "items", "envelope": {
               "id": "0197a000-0000-7000-8000-000000000001", "source": "sourcing", "type": "news.item.seen.v1",
-              "subject": "item-1", "time": "2026-03-01T09:30:00Z", "replay": false,
+              "subject": "item-1", "time": "2026-03-01T09:30:00Z",
               "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", "data": {"itemId": "item-1"}
             }},
             {"topic": "reads", "envelope": {
               "id": "0197a000-0000-7000-8000-000000000002", "source": "sourcing", "type": "news.fetch.due.v1",
-              "subject": "item-2", "time": "2026-03-01T09:30:01Z", "replay": true, "traceparent": null,
+              "subject": "item-2", "time": "2026-03-01T09:30:01Z", "traceparent": null,
               "data": {"itemId": "item-2", "n": 1}
             }}
           ]
@@ -39,7 +39,7 @@ tests:
             root = !errored() && @ == {
               "hop_topic": "install.items", "kafka_key": "item-1",
               "ce_id": "0197a000-0000-7000-8000-000000000001", "ce_source": "sourcing", "ce_type": "news.item.seen.v1",
-              "ce_subject": "item-1", "ce_time": "2026-03-01T09:30:00Z", "ce_replay": "false",
+              "ce_subject": "item-1", "ce_time": "2026-03-01T09:30:00Z",
               "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
             }
         - json_equals: { itemId: item-2, n: 1 }
@@ -47,7 +47,7 @@ tests:
             root = !errored() && @ == {
               "hop_topic": "install.reads", "kafka_key": "item-2",
               "ce_id": "0197a000-0000-7000-8000-000000000002", "ce_source": "sourcing", "ce_type": "news.fetch.due.v1",
-              "ce_subject": "item-2", "ce_time": "2026-03-01T09:30:01Z", "ce_replay": "true"
+              "ce_subject": "item-2", "ce_time": "2026-03-01T09:30:01Z"
             }
 
   - name: an empty reply leaves nothing to write

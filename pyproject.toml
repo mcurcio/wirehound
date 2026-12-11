@@ -220,7 +220,6 @@ source_modules = [
     "observability.port",
     "events.handler",
     "events.emitter",
-    "events.replay",
     "sourcing.domain",
     "sourcing.ports",
     "sourcing.app",

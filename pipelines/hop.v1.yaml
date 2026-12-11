@@ -20,7 +20,7 @@
 # Environment contract (a missing value stops the start; a reply naming a topic with no KAFKA_TOPIC_<NAME> is refused):
 #   KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD, KAFKA_SASL_MECHANISM, KAFKA_CA_CERT (a file)
 #   KAFKA_GROUP                 this service's consumer group
-#   KAFKA_TOPIC_<NAME>          physical names: READS, ITEMS, STORIES, REPLAYS, DEAD_LETTER
+#   KAFKA_TOPIC_<NAME>          physical names: READS, ITEMS, STORIES, DEAD_LETTER
 #   HOP_INPUT_TOPICS            physical names, comma-separated
 #   HOP_APP_URL, HOP_TOKEN      the app and the token it requires
 input:
@@ -92,7 +92,6 @@ pipeline:
                     meta ce_type = this.envelope.type
                     meta ce_subject = this.envelope.subject
                     meta ce_time = this.envelope.time
-                    meta ce_replay = this.envelope.replay.string()
                     meta traceparent = this.envelope.traceparent | deleted()
                     root = this.envelope.data
 

@@ -42,7 +42,7 @@ class SourcingSettings(BaseSettings):
 
 def create_app(settings: SourcingSettings) -> FastAPI:
     """Load and check the source list (a bad entry stops the start); wire the intake routes ``Tick``, ``ReadDue``,
-    ``FetchDue`` (and ``ReplayRequested``, S4), ``/metrics`` and ``/healthz``."""
+    ``FetchDue``, ``/metrics`` and ``/healthz``."""
     sources = load_source_list(settings.source_list)
     clock = SystemClock()
     emitter = Emitter("sourcing", clock)

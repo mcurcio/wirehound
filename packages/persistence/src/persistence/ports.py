@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal, NewType, Protocol, final
 
 from contracts.ids import ConsumerName, EventId
-from contracts.protocol import LogicalTopic, RenderedReply, ServiceName
+from contracts.protocol import RenderedReply, ServiceName
 
 
 @final
@@ -25,7 +25,7 @@ class ConsumerCause:
 @dataclass(frozen=True, slots=True)
 class CommandCause:
     command: str
-    """The operator command's name (``"migrate"``, ``"request-replay"``)."""
+    """The operator command's name (``"migrate"``)."""
 
 
 type Cause = EventCause | ConsumerCause | CommandCause
@@ -101,22 +101,6 @@ class WaitingWork(Protocol):
 
     async def done(self, subject: str) -> None:
         """The work succeeded; remove it."""
-        ...
-
-
-class ReplayAsks(Protocol):
-    """A copy holder's pending replay requests (S4): the empty-copy ask and the operator's command."""
-
-    async def pending(self) -> Sequence[tuple[LogicalTopic, Literal["empty-copy", "operator"]]]:
-        """Asks not yet sent."""
-        ...
-
-    async def request(self, topic: LogicalTopic, reason: Literal["empty-copy", "operator"]) -> None:
-        """Record an ask; a second ask for the same topic while one is pending is a no-op."""
-        ...
-
-    async def sent(self, topic: LogicalTopic) -> None:
-        """The ask rode in a committed reply."""
         ...
 
 

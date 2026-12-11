@@ -17,7 +17,7 @@ PROTOCOL_VERSION: Final = "v1"
 
 type ServiceName = Literal["clock", "sourcing", "story-desk", "appraisal", "consumer-api", "learning"]
 
-type LogicalTopic = Literal["reads", "items", "stories", "replays"]
+type LogicalTopic = Literal["reads", "items", "stories"]
 """Topics an app may emit to (M1). Physical names come from the hop's environment (``KAFKA_TOPIC_<NAME>``).
 ``dead-letter`` is not here: only a hop writes it, never a reply."""
 
@@ -28,7 +28,6 @@ type EventType = Literal[
     "news.item.seen.v1",
     "news.item.evidence.v1",
     "news.story.changed.v1",
-    "news.replay.requested.v1",
 ]
 """Every M1 event type; a breaking change is a new type (rule 8). ``contracts.catalog`` maps each to its model."""
 
@@ -53,7 +52,6 @@ class Envelope[D](WireModel):
     subject: str
     time: Instant
     traceparent: str | None = None
-    replay: bool = False
     data: SerializeAsAny[D]
     """Always written in full as its own model, also when ``D`` is the ``EventPayload`` base."""
 
@@ -126,14 +124,12 @@ class HopHeader:
     """The physical topic; for logs only."""
     PARTITION: Final = "kafka_partition"
     OFFSET: Final = "kafka_offset"
-    """For logs and replays; never an idempotency key."""
+    """For logs; never an idempotency key."""
     ID: Final = "ce_id"
     SOURCE: Final = "ce_source"
     TYPE: Final = "ce_type"
     SUBJECT: Final = "ce_subject"
     TIME: Final = "ce_time"
-    REPLAY: Final = "ce_replay"
-    """``"true"`` or ``"false"``."""
     TRACEPARENT: Final = "traceparent"
 
 

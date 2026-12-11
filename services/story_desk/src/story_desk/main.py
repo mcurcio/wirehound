@@ -34,7 +34,7 @@ class StoryDeskSettings(BaseSettings):
 
 
 def create_app(settings: StoryDeskSettings) -> FastAPI:
-    """Intake routes ``ItemSeen``, ``ItemEvidence`` (and ``ReplayRequested``, S4), ``/metrics``, ``/healthz``."""
+    """Intake routes ``ItemSeen``, ``ItemEvidence``, ``/metrics``, ``/healthz``."""
     database = connect(settings.database_url)
     units = SqlUnitOfWork[StoryDeskScope](
         database, lambda session: SqlStoryDeskScope(session, waiting_max_attempts=settings.waiting_max_attempts)

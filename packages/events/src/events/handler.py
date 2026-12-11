@@ -10,8 +10,8 @@ from contracts.protocol import Envelope, EventPayload, EventType, HopHeader, Log
 from persistence.ports import TransactionScope
 
 MAX_ATTEMPTS: Final = 5
-"""Intake's hard cap on prepare/apply rounds for one delivery; past it the delivery fails 503 (alerted). A handler
-that can keep going stale parks its work before this (Story desk's ``index-kept-moving``)."""
+"""Intake's hard cap on prepare/apply rounds for one delivery; past it the delivery fails 503 and
+comes again (alerted)."""
 
 
 @final
@@ -83,7 +83,6 @@ _ENVELOPE_HEADERS: Final = {
     "subject": HopHeader.SUBJECT,
     "time": HopHeader.TIME,
     "traceparent": HopHeader.TRACEPARENT,
-    "replay": HopHeader.REPLAY,
 }
 
 

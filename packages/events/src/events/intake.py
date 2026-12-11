@@ -83,7 +83,7 @@ class Intake[S: TransactionScope]:
         unit_of_work: UnitOfWork[S],
         clock: Clock,
     ) -> None:
-        """Refuses an empty token and two routes for one event type. S4 adds ``copies: Sequence[CopyOf[S]]``."""
+        """Refuses an empty token and two routes for one event type."""
         if not token.get_secret_value().strip():
             raise ValueError("the hop token is empty")
         self._routes: dict[str, Route[S]] = {route.event_type: route for route in routes}

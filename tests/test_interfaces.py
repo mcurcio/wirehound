@@ -64,7 +64,7 @@ def test_every_event_type_has_exactly_one_payload_model() -> None:
 
 def test_every_payload_names_a_topic() -> None:
     for payload in EVENT_PAYLOADS:
-        assert payload.event_topic in {"reads", "items", "stories", "replays"}, payload
+        assert payload.event_topic in {"reads", "items", "stories"}, payload
 
 
 @pytest.mark.parametrize("payload", EVENT_PAYLOADS, ids=lambda p: p.event_type)

@@ -20,7 +20,6 @@ from contracts.internal.events import (
     Member,
     ReadDue,
     ReadmeTarget,
-    ReplayRequested,
     StoryChanged,
     Tick,
 )
@@ -84,7 +83,6 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
         ),
         str(STORY),
     ),
-    (ReplayRequested(topic="stories", requester="consumer-api", reason="empty-copy"), "stories"),
 )
 
 each_example = pytest.mark.parametrize(

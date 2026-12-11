@@ -4,7 +4,6 @@
 ``<cli> migrate <service>``                      apply the service's Alembic revisions, then exit
 ``<cli> prune-replies <service> --older-than-days D``  forget the replies stored longer ago than that, then exit
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
-``<cli> request-replay <service> <topic>``       record an operator replay ask for a copy (S4)
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``; the Fetcher has no database, so
 ``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never its value."""

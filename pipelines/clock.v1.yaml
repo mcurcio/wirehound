@@ -19,7 +19,6 @@ pipeline:
         meta ce_type = "news.tick.v1"
         meta ce_subject = "tick"
         meta ce_time = this.fired
-        meta ce_replay = "false"
 
 output:
   label: ticks

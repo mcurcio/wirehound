@@ -1,7 +1,6 @@
 """SQLAlchemy implementations of the shared repositories, bound to one session (one transaction)."""
 
 from collections.abc import Sequence
-from typing import Literal
 
 from psycopg.errors import UniqueViolation
 from sqlalchemy import delete, func, or_, select, update
@@ -10,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from contracts.ids import EventId
-from contracts.protocol import LogicalTopic, RenderedReply
+from contracts.protocol import RenderedReply
 from persistence.ports import Parked, ParkResult, ReplyAlreadyStored, Trigger
 from persistence.sqlalchemy.audit import restamped
 from persistence.sqlalchemy.tables import SharedTables
@@ -95,19 +94,3 @@ class SqlWaitingWork:
 
     async def done(self, subject: str) -> None:
         await self._session.execute(delete(self._table).where(self._table.c.subject == subject))
-
-
-class SqlReplayAsks:
-    """Satisfies ``persistence.ports.ReplayAsks`` (S4, which also adds its table to ``SharedTables``)."""
-
-    def __init__(self, session: AsyncSession, tables: SharedTables) -> None:
-        raise NotImplementedError
-
-    async def pending(self) -> Sequence[tuple[LogicalTopic, Literal["empty-copy", "operator"]]]:
-        raise NotImplementedError
-
-    async def request(self, topic: LogicalTopic, reason: Literal["empty-copy", "operator"]) -> None:
-        raise NotImplementedError
-
-    async def sent(self, topic: LogicalTopic) -> None:
-        raise NotImplementedError

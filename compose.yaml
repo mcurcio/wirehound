@@ -15,7 +15,6 @@ x-topics: &topics
   KAFKA_TOPIC_READS: reads
   KAFKA_TOPIC_ITEMS: items
   KAFKA_TOPIC_STORIES: stories
-  KAFKA_TOPIC_REPLAYS: replays
   KAFKA_TOPIC_DEAD_LETTER: dead-letter
 
 x-pipeline: &pipeline
@@ -75,7 +74,7 @@ services:
   topics:
     image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     entrypoint: ["/bin/bash", "/example/topics.sh"]
-    command: [reads, items, stories, replays, dead-letter]
+    command: [reads, items, stories, dead-letter]
     environment: *kafka-login
     volumes:
       - ./examples/kafka:/example:ro

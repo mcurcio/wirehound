@@ -8,7 +8,7 @@ from checked_line.untrusted import UntrustedText
 from contracts._wire import WireModel
 from contracts.ids import Host, Instant, ItemId, ReadId, SourceId, StoryId, Url
 from contracts.internal.fetch import GitHubRepo
-from contracts.protocol import EventPayload, EventType, LogicalTopic, ServiceName
+from contracts.protocol import EventPayload, EventType, LogicalTopic
 from contracts.published import Lead
 
 
@@ -130,20 +130,3 @@ class StoryChanged(EventPayload):
 
     def subject(self) -> str:
         return str(self.story_id)
-
-
-@final
-class ReplayRequested(EventPayload):
-    """A copy's "send me your current state" (rule 7); only ``topic``'s owner answers. Key: ``topic``. (S4)"""
-
-    event_type: ClassVar[EventType] = "news.replay.requested.v1"
-    event_topic: ClassVar[LogicalTopic] = "replays"
-    topic: LogicalTopic
-    """Whose current state is wanted; only that topic's owner answers."""
-    requester: ServiceName
-    reason: Literal["empty-copy", "operator", "new-contract"]
-    after: str | None = None
-    """The owner's paging mark: each page ends with the next request."""
-
-    def subject(self) -> str:
-        return self.topic

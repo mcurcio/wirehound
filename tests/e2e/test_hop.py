@@ -24,7 +24,6 @@ def _outgoing(topic: str, subject: str) -> dict[str, object]:
         "subject": subject,
         "time": "2026-01-01T00:00:00Z",
         "traceparent": None,
-        "replay": False,
         "data": {"case": subject},
     }
     return {"topic": topic, "envelope": envelope}
@@ -52,7 +51,7 @@ def test_the_hop_moves_on_only_when_the_whole_reply_is_written(stack: "Stack") -
     _ask(stack, "empty", _handled())
     _ask(stack, "refused", (503, {}), (401, {}), (500, {}), _handled(_outgoing("items", "refused")))
     never = _ask(stack, "never", (422, {"status": 422, "reason": "link: not-https"}))
-    _ask(stack, "half", _handled(_outgoing("items", "half"), _outgoing("replays", "half")))  # `trial-late` is missing
+    _ask(stack, "half", _handled(_outgoing("items", "half"), _outgoing("late", "half")))  # `trial-late` is missing
     _ask(stack, "after", _handled(_outgoing("items", "after")))
     _ask(stack, "other-topic", _handled(_outgoing("items", "other-topic")), topic="trial-b")
 

@@ -22,7 +22,7 @@ services:
     extends: { file: compose.yaml, service: sourcing-hop }
     command: ["-c", "/tests/tap.yaml"]
     environment:
-      TAP_TOPICS: reads,items,stories,replays,dead-letter,trial-out
+      TAP_TOPICS: reads,items,stories,dead-letter,trial-out
     volumes: ["./tests/e2e/pipelines:/tests:ro"]
 
   producer: # writes what is posted to it
@@ -38,11 +38,11 @@ services:
       HOP_INPUT_TOPICS: trial-a,trial-b
       HOP_APP_URL: http://web:8000
       KAFKA_TOPIC_ITEMS: trial-out
-      KAFKA_TOPIC_REPLAYS: trial-late # made by the test, late
+      KAFKA_TOPIC_LATE: trial-late # made by the test, late
     restart: "no"
 
   topics:
-    command: [reads, items, stories, replays, dead-letter, trial-a, trial-b, trial-out]
+    command: [reads, items, stories, dead-letter, trial-a, trial-b, trial-out]
 
   # A test that kills one of these starts it again itself.
   kafka: { restart: "no" }

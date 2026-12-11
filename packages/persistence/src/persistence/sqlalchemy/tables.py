@@ -1,5 +1,4 @@
-"""The tables every service's database carries besides its own: stored replies, waiting work (S4 adds replay
-asks)."""
+"""The tables every service's database carries besides its own: stored replies and waiting work."""
 
 from dataclasses import dataclass
 from typing import final
