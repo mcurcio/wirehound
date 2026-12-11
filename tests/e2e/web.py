@@ -3,7 +3,7 @@
 https://github.com and https://news.example.com (port 443, one answer for both): ``/trending`` the recorded page;
 ``/trending?rows=3&of=x`` its first three rows with every owner renamed ``x-<owner>``, so each test reads repositories
 of its own; ``/feed`` a recorded feed, its news made today's and its links this host's; the articles it links to, the
-one about aquariums as a page with nothing to read; ``/worst/<kind>`` five megabytes that cost a reader much memory;
+one about aquariums as a page with nothing to read; ``/worst/<kind>`` five megabytes that cost much memory;
 ``/<owner>/<name>`` a repository page. A list page or a feed answers 503 until the test that reads it opens it, because
 the clock reads every new source once by itself.
 http port 8000, the tests' own: ``GET /requests`` every page asked for; ``POST /open`` ``{"path"}`` opens a list;
@@ -40,6 +40,11 @@ WORST = {
     "feed": (
         "<rss version='2.0'><channel>",
         "<item><title>a b</title><link>https://example.com/a</link></item>",
+        "</channel></rss>",
+    ),
+    "answer": (  # what is read of it is nearly as large, and goes through the app
+        "<rss version='2.0'><channel>",
+        f"<item><title>{'a b ' * 50}</title><link>https://example.com/a</link><!-- {'.' * 130} --></item>",
         "</channel></rss>",
     ),
 }

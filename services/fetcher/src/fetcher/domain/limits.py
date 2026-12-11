@@ -15,6 +15,6 @@ class FetchLimits:
     max_redirects: int = 5
     parse_seconds: float = 5.0
     """For reading the page once it is here, on top of ``timeout_seconds`` and its wait for a turn."""
-    parse_memory_bytes: int = 384 * 1024 * 1024
+    parse_memory_bytes: int = 320 * 1024 * 1024
     """For reading the page, the interpreter included. A page of ``max_bytes`` shaped like those we know takes up to
     about 260 MB, a feed and an article too. Holds on Linux only."""

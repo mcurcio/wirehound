@@ -355,6 +355,9 @@ def writes_who_it_is_and_never_ends(page):
     while True:
         pass
 
+def answers_nothing(page):
+    pass
+
 def dies(page):
     os._exit(1)
 
@@ -412,7 +415,8 @@ async def test_a_reader_that_dies_or_raises_is_an_outcome(
     assert await apart().run(readers.reads, page, str) == Ok("outside text in another process: True")
     assert await apart().run(readers.dies, page, str) == Err(Unparseable())
     assert await apart().run(readers.raises, page, str) == Err(Unparseable())
-    assert (given_up("died"), given_up("raised")) == (before[0] + 1, before[1] + 1)
+    assert await apart().run(readers.answers_nothing, page, str) == Err(Unparseable())
+    assert (given_up("died"), given_up("raised")) == (before[0] + 1, before[1] + 2)
     assert "RecursionError at " in caplog.text
     assert "outside text" not in caplog.text
 
@@ -474,7 +478,10 @@ def _runs(process: int) -> bool:
         ("never_stops", b"+" * 100_000, "too-much"),
         ("plants", b"", "died"),
         ("plants", b"+", "died"),
-        ("leaves_one_behind", b"", "raised"),
+        pytest.param(
+            *("leaves_one_behind", b"", "raised"),
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="nothing keeps root from starting a process"),
+        ),
     ],
 )
 async def test_a_reader_taken_over_by_its_page_gets_no_further(

@@ -1,6 +1,7 @@
 """A feed's items are entries of the feed this service gives, whether their pages can be read or not; and the Fetcher
 outlives the pages that cost the most."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +14,8 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.timeout(400)
 
 DAY = "https://news.example.com/2026/01/01"
+SENT_AT_ONCE = 24
+"""The hop's ``checkpoint_limit`` for each of the 3 partitions that ``compose.yaml`` makes."""
 
 
 def _entry(stack: "Stack", link: str) -> Any:
@@ -44,17 +47,26 @@ def test_an_article_that_cannot_be_read_is_an_entry_and_stays_that_one_once_it_c
     assert _entry(stack, walled).id == other.id
 
 
-@pytest.mark.parametrize("kinds", [("feed", "links"), ("article", "article")], ids=["large", "hostile"])
-def test_two_of_the_worst_pages_at_once_do_not_end_the_fetcher(stack: "Stack", kinds: tuple[str, str]) -> None:
-    """In the memory ``compose.yaml`` gives it: what it read of a page or that it gave one up, never out of memory."""
+@pytest.mark.parametrize("kinds", [("article",), ("links", "feed", "answer")], ids=["hostile", "large"])
+def test_as_many_of_the_worst_pages_as_the_hop_sends_do_not_fill_the_fetchers_memory(
+    stack: "Stack", kinds: tuple[str, ...]
+) -> None:
+    """In what ``compose.yaml`` gives it, with every place for a request taken: two pages being read, the others held.
+    Each is answered: what was read of it, that it was given up, or 503 for one too many."""
     fetches = [
-        {"kind": "feed" if kind == "feed" else "article", "url": f"https://news.example.com/worst/{kind}"}
-        for kind in kinds
+        {"kind": "article" if kind in {"article", "links"} else "feed", "url": f"https://news.example.com/worst/{kind}"}
+        for kind in (kinds * SENT_AT_ONCE)[:SENT_AT_ONCE]
     ]
-    with ThreadPoolExecutor(len(fetches)) as at_once:
+    with ThreadPoolExecutor(SENT_AT_ONCE) as at_once:
         answers = list(at_once.map(stack.fetch, fetches))
-    assert [answer.status_code for answer in answers] == [200, 200]
-    kills = stack.compose("exec", "-T", "fetcher", "grep", "^oom_kill ", "/sys/fs/cgroup/memory.events")
-    peak = stack.compose("exec", "-T", "fetcher", "cat", "/sys/fs/cgroup/memory.peak")
-    print(f"{kinds}: {[answer.json()['outcome'] for answer in answers]}, peak {int(peak) / 2**20:.0f} MB")
-    assert kills.split() == ["oom_kill", "0"]
+    outcomes = Counter(answer.json()["outcome"] if answer.is_success else answer.status_code for answer in answers)
+
+    def memory(figure: str) -> str:
+        return stack.compose("exec", "-T", "fetcher", "cat", f"/sys/fs/cgroup/memory.{figure}")
+
+    peak, limit = int(memory("peak")), int(memory("max"))
+    print(f"{kinds}: {dict(outcomes)}, peak {peak >> 20} MB of {limit >> 20}")
+    assert set(outcomes) <= {"ok", "error", 503}
+    assert outcomes[503] > 0, "every place was taken"
+    assert "oom_kill 0" in memory("events").splitlines()
+    assert limit - peak > 100 * 2**20

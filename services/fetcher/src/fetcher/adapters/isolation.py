@@ -167,6 +167,7 @@ def _answer[T](
     resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
     if sys.platform == "linux":  # the one that holds a process to it; macOS refuses the call
         resource.setrlimit(resource.RLIMIT_DATA, (limits.parse_memory_bytes, limits.parse_memory_bytes))
+    said = _RAISED  # also for a reader that answers neither, which its type rules out and a bug does not
     try:
         match read(page):
             case Ok(value=value):
