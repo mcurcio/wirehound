@@ -12,10 +12,12 @@ EventId = NewType("EventId", UUID)
 """An envelope's id: UUIDv7, the key of the stored reply (interfaces §2 rule 2). Never an effect's key."""
 
 StoryId = NewType("StoryId", UUID)
-"""UUIDv7 minted by Story desk when a story is founded; stable for good."""
+"""UUIDv5 made by Story desk from what founded the story (``story_desk.domain.identity``), so founding it again from the
+same events gives the same id; stable for good."""
 
 ItemId = NewType("ItemId", str)
-"""Lower-case hex SHA-256 of the item's checked (normalised) link: identity for good."""
+"""Lower-case hex SHA-256 of the item's checked (normalised) link: the address, for good. What the address says can
+change: ``ItemEvidence.revision`` counts that."""
 
 SourceId = NewType("SourceId", str)
 """A source-list entry's id: ``[a-z0-9][a-z0-9-]{0,62}``."""
@@ -30,7 +32,7 @@ ConsumerName = NewType("ConsumerName", str)
 """The name a consumer credential carries; never a request parameter."""
 
 Url = NewType("Url", str)
-"""An absolute URL as configured or received; unchecked (from S3 the Fetcher guards it on every hop)."""
+"""An absolute URL as configured or received; unchecked."""
 
 type ExtractorName = Literal["github-trending"]
 """The Fetcher's list-page readers. Grows with code: a new extractor is a new member and its implementation."""

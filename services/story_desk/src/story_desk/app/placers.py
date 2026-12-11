@@ -15,9 +15,9 @@ class LinkPlacer:
     async def place(self, item: ReadyItem, held_story: StoryId | None, attempt: int) -> Placement:
         step = first_step(held_story, (), max_distance=0, offer=0)
         if not isinstance(step, NewStory):
-            return Placement(outcome=step, headline=None, mark=None)
+            return Placement(outcome=step, headline=None)
         match check_line(cleaned_title(item.title)):
             case Ok(value=headline):
-                return Placement(outcome=step, headline=headline, mark=None)
+                return Placement(outcome=step, headline=headline)
             case Err(error=refusal):
-                return Placement(outcome=LineRefused(refusal), headline=None, mark=None)
+                return Placement(outcome=LineRefused(refusal), headline=None)

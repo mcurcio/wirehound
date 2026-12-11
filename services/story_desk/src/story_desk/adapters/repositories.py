@@ -9,7 +9,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checked_line.line import CheckedLine
-from checked_line.untrusted import storable
+from checked_line.link import CheckedLink
+from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, Member
 from contracts.published import Lead
@@ -20,10 +21,11 @@ from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 from story_desk.adapters.tables import SHARED, HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow
 from story_desk.domain.story import Story
-from story_desk.ports import IndexMark, Nearest, ReadyItem
+from story_desk.ports import ReadyItem
 
 _LINE: Final = TypeAdapter(CheckedLine)
 """A stored headline is checked again on every read."""
+_LINK: Final = TypeAdapter(CheckedLink)
 
 
 class SqlHeldItems:
@@ -40,6 +42,8 @@ class SqlHeldItems:
                 link=sighting.link,
                 source_id=sighting.source_id,
                 publisher=sighting.publisher,
+                title=storable(sighting.title.untrusted_str()),
+                excerpt=_stored(sighting.excerpt),
                 sighted_at=sighting.sighted_at,
                 published_at=sighting.published_at,
             )
@@ -86,6 +90,10 @@ class SqlHeldItems:
         return ReadyItem.of(sightings, evidence)
 
 
+def _stored(text: UntrustedText | None) -> str | None:
+    return None if text is None else storable(text.untrusted_str())
+
+
 def _sighting(row: HeldSightingRow) -> ItemSeen:
     """Decoded like the event it came as, so the link is checked again."""
     return ItemSeen.model_validate(
@@ -95,6 +103,8 @@ def _sighting(row: HeldSightingRow) -> ItemSeen:
             "link": row.link,
             "source_id": row.source_id,
             "publisher": row.publisher,
+            "title": row.title,
+            "excerpt": row.excerpt,
             "sighted_at": row.sighted_at,
             "published_at": row.published_at,
         }
@@ -125,8 +135,10 @@ def _story(row: StoryRow) -> Story:
         members=tuple(
             Member(
                 item_id=ItemId(member.item_id),
+                revision=member.revision,
                 source_id=SourceId(member.source_id),
                 publisher=Host(member.publisher),
+                link=_LINK.validate_python(member.link),
             )
             for member in row.members
         ),
@@ -140,7 +152,9 @@ class SqlStories:
         self._session = session
 
     async def story_of_item(self, item_id: ItemId) -> StoryId | None:
-        held = select(MemberRow.story_id).where(MemberRow.item_id == item_id)
+        held = (
+            select(MemberRow.story_id).where(MemberRow.item_id == item_id).order_by(MemberRow.revision.desc()).limit(1)
+        )
         story_id = (await self._session.execute(held)).scalar_one_or_none()
         return None if story_id is None else StoryId(story_id)
 
@@ -161,10 +175,12 @@ class SqlStories:
                 last_seen=story.last_seen,
                 members=[
                     MemberRow(
-                        item_id=member.item_id,
                         story_id=story.story_id,
+                        item_id=member.item_id,
+                        revision=member.revision,
                         source_id=member.source_id,
                         publisher=member.publisher,
+                        link=member.link,
                     )
                     for member in story.members
                 ],
@@ -178,10 +194,16 @@ class PgVectorIndex:
     def __init__(self, session: AsyncSession, *, model: str) -> None:
         raise NotImplementedError
 
-    async def nearest(self, vector: Vector, k: int) -> Nearest:
+    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[StoryId, ...]:
         raise NotImplementedError
 
-    async def put(self, story_id: StoryId, vector: Vector) -> IndexMark:
+    async def put(self, story_id: StoryId, vector: Vector) -> None:
+        raise NotImplementedError
+
+    async def one_at_a_time(self) -> None:
+        raise NotImplementedError
+
+    async def embedding_models(self) -> frozenset[str]:
         raise NotImplementedError
 
 

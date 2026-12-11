@@ -1,4 +1,4 @@
-"""Placement (interfaces §8): link step first; S2 adds meaning and the same-story judge."""
+"""Placement: the held link first; S2 adds meaning and the same-story judge."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -23,7 +23,10 @@ class Sighting:
 @final
 @dataclass(frozen=True, slots=True)
 class NewStory:
-    """Nothing within the distance."""
+    """Nothing it could be is held, or the judge said it is news."""
+
+    follows: StoryId | None = None
+    """The story it moves on from: the judge's, or for another text of a held address the story holding the last one."""
 
 
 @final
@@ -81,13 +84,7 @@ class LineRefused:
     reason: LineRefusal
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class IndexKeptMoving:
-    """Judged again up to the bound, then parked."""
-
-
-type PlacementError = ModelFailed | NotOffered | LineRefused | IndexKeptMoving
+type PlacementError = ModelFailed | NotOffered | LineRefused
 """Each parks as waiting work, trigger: the next item event of any item."""
 
 
@@ -100,8 +97,6 @@ def reason_of(error: PlacementError) -> str:
             return "not-offered"
         case LineRefused(reason=refusal):
             return f"line-refused-{refusal}"
-        case IndexKeptMoving():
-            return "index-kept-moving"
         case _:
             assert_never(error)
 

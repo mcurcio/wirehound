@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, final
 
+from checked_line.untrusted import UntrustedText
 from contracts.ids import ItemId
 from contracts.internal.events import ArticleTarget, FetchDue, ItemEvidence, ItemSeen, ReadDue, ReadmeTarget, Tick
 from contracts.internal.fetch import (
@@ -140,6 +141,8 @@ class ReadDueHandler:
                 link=entry.link,
                 source_id=source.id,
                 publisher=entry.publisher,
+                title=entry.title,
+                excerpt=entry.excerpt,
                 sighted_at=self._clock.now(),
                 published_at=entry.published_at,
             )
@@ -198,7 +201,7 @@ class FetchDueHandler:
     async def _keep(self, event: Envelope[FetchDue], page: PageResult, scope: SourcingScope) -> Applied:
         item_id, fetched_at = event.data.item_id, self._clock.now()
         title = kept_text(page.title, max_bytes=MAX_TITLE_BYTES)
-        text = kept_text(page.text, max_bytes=MAX_TEXT_BYTES)
+        text = kept_text(page.text, max_bytes=MAX_TEXT_BYTES) if page.readable else UntrustedText("")
         saved = await scope.items.save_evidence(
             item_id, title=title, text=text, readable=page.readable, fetched_at=fetched_at
         )

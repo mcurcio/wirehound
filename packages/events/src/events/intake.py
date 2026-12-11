@@ -190,8 +190,8 @@ def _committing[S: TransactionScope](
 
 
 def _summary(error: ValidationError) -> str:
-    """One line for the dead letter's reason: where and what, never the refused value nor an unknown field's name,
-    which is the sender's text too."""
+    """One line for the dead letter's reason: where and what, never the refused value. A field we do not know is
+    ignored, so every name in it is one of ours."""
     errors = error.errors(include_url=False, include_context=False, include_input=False)
     shown = "; ".join(f"{_place(each)}: {each['msg']}" for each in errors[:_SUMMARISED_ERRORS])
     more = len(errors) - _SUMMARISED_ERRORS
@@ -199,10 +199,7 @@ def _summary(error: ValidationError) -> str:
 
 
 def _place(error: ErrorDetails) -> str:
-    place = [str(part) for part in error["loc"]]
-    if error["type"] == "extra_forbidden":
-        place[-1] = "(unknown field)"
-    return ".".join(place) or "body"
+    return ".".join(str(part) for part in error["loc"]) or "body"
 
 
 def install[S: TransactionScope](app: FastAPI, intake: Intake[S]) -> None:

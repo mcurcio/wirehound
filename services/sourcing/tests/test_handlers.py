@@ -5,7 +5,7 @@ import asyncio
 import json
 import secrets
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -59,7 +59,7 @@ from sourcing.adapters.repositories import SqlSourcingScope
 from sourcing.adapters.source_file import FileSourceList
 from sourcing.adapters.tables import ItemRow, ReadRow, SightingRow
 from sourcing.app.handlers import FetchDueHandler, ReadDueHandler, TickHandler
-from sourcing.domain.items import MAX_TEXT_BYTES
+from sourcing.domain.items import MAX_TEXT_BYTES, HeldText, revision_of
 from sourcing.domain.sources import SourceConfig, next_read_of
 from sourcing.ports import EvidenceChanged, EvidenceSame, ReadFailed, ReadSucceeded, SourcingScope, StoredItem
 
@@ -81,16 +81,10 @@ REPOS: Final = SourceConfig(
 OTHERS: Final = REPOS.model_copy(update={"id": SourceId("others"), "every_minutes": 7})
 
 
-@dataclass(frozen=True)
-class Evidence:
-    revision: int
-    text: str
-
-
 READS: Final = Table[ReadId, ReadSucceeded | ReadFailed]("reads")
 ITEMS: Final = Table[ItemId, StoredItem]("items")
 SIGHTINGS: Final = Table[tuple[ItemId, ReadId], ItemSeen]("sightings")
-EVIDENCE: Final = Table[ItemId, Evidence]("evidence")
+EVIDENCE: Final = Table[ItemId, HeldText]("evidence")
 
 
 class MemoryReads:
@@ -137,11 +131,10 @@ class MemoryItems:
     async def save_evidence(
         self, item_id: ItemId, *, title: UntrustedText, text: UntrustedText, readable: bool, fetched_at: datetime
     ) -> EvidenceChanged | EvidenceSame:
-        held = self._evidence.get(item_id)
-        if held is not None and held.text == text.untrusted_str():
+        revision = revision_of(text, readable=readable, held=self._evidence.get(item_id))
+        if revision is None:
             return EvidenceSame()
-        revision = 1 if held is None else held.revision + 1
-        self._evidence.put(item_id, Evidence(revision, text.untrusted_str()))
+        self._evidence.put(item_id, HeldText(revision, text))
         return EvidenceChanged(revision)
 
 
@@ -187,18 +180,20 @@ class FakeFetcher:
 
 
 def entries(*links: str | None) -> Ok[FetchResult]:
-    found = tuple(Entry(link=link, title=UntrustedText("a title")) for link in links)
+    found = tuple(
+        Entry(link=link, title=UntrustedText("a title"), excerpt=UntrustedText("a\x00 line")) for link in links
+    )
     return Ok(EntriesResult(kind="listing", final_url=REPOS.url, entries=found))
 
 
-def page(text: str) -> Ok[FetchResult]:
+def page(text: str, *, readable: bool = True) -> Ok[FetchResult]:
     return Ok(
         PageResult(
             kind="readme",
             final_url=Url(A),
             title=UntrustedText("owner/a: A thing"),
             text=UntrustedText(text),
-            readable=True,
+            readable=readable,
         )
     )
 
@@ -314,6 +309,7 @@ async def test_a_read_gives_a_sighting_per_item_and_a_fetch_per_new_one(app: App
     assert isinstance(seen_b, ItemSeen)
     assert (seen_a.link, seen_a.publisher, seen_a.source_id) == (A, "github.com", "repos")
     assert (seen_a.read_id, seen_a.sighted_at, seen_b.link) == (read_at(3).read_id, NOW, B)
+    assert (seen_a.title, seen_a.excerpt) == (UntrustedText("a title"), UntrustedText("a line"))
     assert fetch_a == FetchDue(item_id=seen_a.item_id, what=ReadmeTarget(repo=GitHubRepo(owner="owner", name="a")))
     assert fetch_b == FetchDue(item_id=seen_b.item_id, what=ReadmeTarget(repo=GitHubRepo(owner="owner", name="b")))
 
@@ -376,6 +372,31 @@ async def test_a_fetched_readme_becomes_evidence_and_a_changed_one_a_revision(ap
     held = await app.find(fetch.item_id)
     assert held is not None
     assert (held.link, held.evidence_revision) == (A, 2)
+
+
+async def test_a_page_that_becomes_readable_is_the_first_text_not_another_one(app: App) -> None:
+    app.fetcher.listing = entries(A)
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    told: list[tuple[int, bool, str]] = []
+    for answer in (
+        page("sign in to read", readable=False),
+        page("sign in to read, please", readable=False),
+        page("the article"),
+        page("", readable=False),
+        page("the article"),
+        page("the article, with a new release"),
+        page("the article"),
+    ):
+        app.fetcher.page = answer
+        for evidence in await app.deliver(fetch):
+            assert isinstance(evidence, ItemEvidence)
+            told.append((evidence.revision, evidence.readable, evidence.text.untrusted_str()))
+    assert told == [
+        (0, False, ""),
+        (1, True, "the article"),
+        (2, True, "the article, with a new release"),
+        (3, True, "the article"),
+    ]
 
 
 async def test_evidence_is_cut_to_its_cap_and_holds_no_control_characters(app: App) -> None:
@@ -471,6 +492,7 @@ async def test_the_records_behind_a_read(database: Database) -> None:
     assert good.refused == {"no-link": 2, "link-refused": 1}
     assert (failed.outcome, failed.accepted, failed.refused) == ("timeout", 0, {})
     assert (sighting.read_id, sighting.sighted_at, sighting.published_at) == (good.read_id, NOW, None)
+    assert (sighting.title, sighting.excerpt) == ("a title", "a line")
     assert good.created_by.startswith("sourcing/event:")
     assert sighting.created_by == good.created_by != failed.created_by
 

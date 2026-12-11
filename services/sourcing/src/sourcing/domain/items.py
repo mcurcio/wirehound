@@ -32,6 +32,8 @@ class AcceptedEntry:
     item_id: ItemId
     link: CheckedLink
     publisher: Host
+    title: UntrustedText
+    excerpt: UntrustedText | None
     published_at: datetime | None
 
 
@@ -60,7 +62,12 @@ def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPl
                 if item_id in accepted:
                     continue
                 accepted[item_id] = AcceptedEntry(
-                    item_id=item_id, link=link, publisher=publisher_of(link), published_at=entry.published_at
+                    item_id=item_id,
+                    link=link,
+                    publisher=publisher_of(link),
+                    title=kept_text(entry.title, max_bytes=MAX_TITLE_BYTES),
+                    excerpt=None if entry.excerpt is None else kept_text(entry.excerpt, max_bytes=MAX_EXCERPT_BYTES),
+                    published_at=entry.published_at,
                 )
     return SightingPlan(accepted=tuple(accepted.values()), refused=dict(refused))
 
@@ -112,9 +119,33 @@ def evidence_target(source: SourceConfig, link: CheckedLink) -> ArticleTarget | 
 MAX_TEXT_BYTES: Final = 256 * 1024
 """``ItemEvidence.text``'s cap (placeholder), in UTF-8: below the broker's message limit."""
 MAX_TITLE_BYTES: Final = 4 * 1024
-"""The title's: it travels in the same message."""
+"""A title's, the page's and the source's own: each travels with other text."""
+MAX_EXCERPT_BYTES: Final = 2 * 1024
+"""``ItemSeen.excerpt``'s: one reply can carry :data:`MAX_ENTRIES_PER_READ` of them."""
 
 
 def kept_text(text: UntrustedText, *, max_bytes: int) -> UntrustedText:
     """Outside text as evidence holds it: without characters no text has, cut to ``max_bytes`` at a character."""
     return UntrustedText(storable(text.untrusted_str()).encode()[:max_bytes].decode(errors="ignore"))
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class HeldText:
+    """What is held of an item's evidence, as far as the next revision depends on it."""
+
+    revision: int
+    text: UntrustedText
+
+
+def revision_of(text: UntrustedText, *, readable: bool, held: HeldText | None) -> int | None:
+    """The ``ItemEvidence.revision`` of what a fetch found, or ``None`` when it says nothing new.
+
+    A page that could not be read is revision 0, and only when nothing is held: one that could be read before keeps its
+    text. The first text is 1 whatever came before it; another text than the held one is one more. Whether that other
+    text is news is not decided here."""
+    if not readable:
+        return 0 if held is None else None
+    if held is None or held.revision == 0:
+        return 1
+    return None if text == held.text else held.revision + 1

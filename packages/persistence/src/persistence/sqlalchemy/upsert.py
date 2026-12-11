@@ -2,7 +2,7 @@
 
 from typing import cast
 
-from sqlalchemy import Integer, Table, inspect
+from sqlalchemy import BigInteger, Table, inspect
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, Mapper, mapped_column
@@ -14,9 +14,10 @@ _STAMPS = frozenset({"created_at", "created_by", "updated_at", "updated_by"})
 
 
 class VersionedMixin:
-    """Mapped classes holding a copy of another service's state, versioned by the owner."""
+    """Mapped classes holding a copy of another service's state, versioned by the owner. A big integer: an owner may
+    count in milliseconds."""
 
-    version: Mapped[int] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(BigInteger)
 
 
 async def upsert_if_newer(session: AsyncSession, row: VersionedMixin) -> UpsertResult:

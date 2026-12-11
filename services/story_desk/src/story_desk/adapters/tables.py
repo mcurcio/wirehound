@@ -1,13 +1,13 @@
 """Story desk's tables (``story_desk/migrations``), all with audit columns: ``held_sightings`` ((item_id, read_id)
 pk) · ``held_evidence`` (item_id pk, version: the evidence's revision) · ``stories`` (story_id pk, version, headline,
-lead, first/last seen) · ``members`` (item_id pk, story_id) · ``story_vectors`` (story_id pk, vector, model) and
-``index_mark`` (S2) · the shared tables."""
+lead, first/last seen) · ``members`` ((story_id, item_id) pk, (item_id, revision) unique, link) · ``story_vectors``
+(story_id pk, vector, model; S2) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, MetaData
+from sqlalchemy import BigInteger, DateTime, ForeignKey, MetaData, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -32,6 +32,8 @@ class HeldSightingRow(StoryDeskBase, AuditMixin):
     link: Mapped[str]
     source_id: Mapped[str]
     publisher: Mapped[str]
+    title: Mapped[str]
+    excerpt: Mapped[str | None]
     sighted_at: Mapped[datetime]
     published_at: Mapped[datetime | None]
 
@@ -49,21 +51,26 @@ class HeldEvidenceRow(StoryDeskBase, AuditMixin, VersionedMixin):
 
 
 class MemberRow(StoryDeskBase, AuditMixin):
-    """``item_id`` alone is the key: an item belongs to one story."""
+    """An item's place in a story. A text (``item_id``, ``revision``) belongs to one story, so no text is placed
+    twice; an item whose text changed for good has a row in the story that follows too."""
 
     __tablename__ = "members"
+    __table_args__ = (UniqueConstraint("item_id", "revision", name="uq_members_item_id_revision"),)
 
+    story_id: Mapped[UUID] = mapped_column(ForeignKey("stories.story_id"), primary_key=True)
     item_id: Mapped[str] = mapped_column(primary_key=True)
-    story_id: Mapped[UUID] = mapped_column(ForeignKey("stories.story_id"), index=True)
+    revision: Mapped[int]
+    """Of the item's newest text this story holds."""
     source_id: Mapped[str]
     publisher: Mapped[str]
+    link: Mapped[str]
 
 
 class StoryRow(StoryDeskBase, AuditMixin):
     __tablename__ = "stories"
 
     story_id: Mapped[UUID] = mapped_column(primary_key=True)
-    version: Mapped[int]
+    version: Mapped[int] = mapped_column(BigInteger)
     follows: Mapped[UUID | None]
     headline: Mapped[str]
     lead: Mapped[dict[str, Any]] = mapped_column(JSONB)

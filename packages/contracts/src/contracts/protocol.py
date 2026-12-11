@@ -5,9 +5,9 @@ named in :class:`HopHeader` (CloudEvents binary mode, ``ce_*``), with the Kafka 
 protocol version. The response is a :data:`Reply`; only a 200 reply is ever stored (rule 2).
 """
 
-from typing import ClassVar, Final, Literal, NewType, Self, final
+from typing import Annotated, ClassVar, Final, Literal, NewType, Self, final
 
-from pydantic import SerializeAsAny, model_validator
+from pydantic import SerializeAsAny, StringConstraints, model_validator
 
 from contracts._wire import WireModel
 from contracts.ids import EventId, Instant
@@ -15,7 +15,9 @@ from contracts.ids import EventId, Instant
 PROTOCOL_VERSION: Final = "v1"
 """The hop file's version (``pipelines/hop.v1.yaml``); a request carrying another is refused 503 ``hop-version``."""
 
-type ServiceName = Literal["clock", "sourcing", "story-desk", "appraisal", "consumer-api", "learning"]
+type ServiceName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
+"""Who sent an event, under the sender's own name: checked for its form, never against a list, so that another program
+can take a service's place. It says who to ask about an event and decides nothing."""
 
 type LogicalTopic = Literal["reads", "items", "stories"]
 """Topics an app may emit to (M1). Physical names come from the hop's environment (``KAFKA_TOPIC_<NAME>``).
@@ -29,7 +31,8 @@ type EventType = Literal[
     "news.item.evidence.v1",
     "news.story.changed.v1",
 ]
-"""Every M1 event type; a breaking change is a new type (rule 8). ``contracts.catalog`` maps each to its model."""
+"""Every M1 event type; a breaking change is a new type (rule 8), and a field added later is not one
+(:class:`~contracts._wire.WireModel`). ``contracts.catalog`` maps each to its model."""
 
 
 class EventPayload(WireModel):

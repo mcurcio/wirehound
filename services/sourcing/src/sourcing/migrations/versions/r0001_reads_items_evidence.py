@@ -47,6 +47,8 @@ def upgrade() -> None:
         sa.Column("item_id", sa.String(), sa.ForeignKey("items.item_id"), primary_key=True),
         sa.Column("read_id", sa.String(), primary_key=True),
         sa.Column("source_id", sa.String(), nullable=False),
+        sa.Column("title", sa.Text(), nullable=False),
+        sa.Column("excerpt", sa.Text(), nullable=True),
         sa.Column("sighted_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("published_at", sa.DateTime(timezone=True), nullable=True),
         *_stamps("created", "updated"),

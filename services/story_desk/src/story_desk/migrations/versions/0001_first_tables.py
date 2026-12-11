@@ -20,7 +20,7 @@ def upgrade() -> None:
         sa.Column("created_by", sa.String(length=200), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_by", sa.String(length=200), nullable=False),
-        sa.Column("version", sa.Integer(), nullable=False),
+        sa.Column("version", sa.BigInteger(), nullable=False),
         sa.PrimaryKeyConstraint("item_id"),
     )
     op.create_table(
@@ -30,6 +30,8 @@ def upgrade() -> None:
         sa.Column("link", sa.String(), nullable=False),
         sa.Column("source_id", sa.String(), nullable=False),
         sa.Column("publisher", sa.String(), nullable=False),
+        sa.Column("title", sa.String(), nullable=False),
+        sa.Column("excerpt", sa.String(), nullable=True),
         sa.Column("sighted_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("published_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
@@ -50,7 +52,7 @@ def upgrade() -> None:
     op.create_table(
         "stories",
         sa.Column("story_id", sa.Uuid(), nullable=False),
-        sa.Column("version", sa.Integer(), nullable=False),
+        sa.Column("version", sa.BigInteger(), nullable=False),
         sa.Column("follows", sa.Uuid(), nullable=True),
         sa.Column("headline", sa.String(), nullable=False),
         sa.Column("lead", postgresql.JSONB(), nullable=False),
@@ -79,15 +81,17 @@ def upgrade() -> None:
     op.create_index("ix_waiting_work_trigger", "waiting_work", ["trigger"])
     op.create_table(
         "members",
-        sa.Column("item_id", sa.String(), nullable=False),
         sa.Column("story_id", sa.Uuid(), nullable=False),
+        sa.Column("item_id", sa.String(), nullable=False),
+        sa.Column("revision", sa.Integer(), nullable=False),
         sa.Column("source_id", sa.String(), nullable=False),
         sa.Column("publisher", sa.String(), nullable=False),
+        sa.Column("link", sa.String(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("created_by", sa.String(length=200), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_by", sa.String(length=200), nullable=False),
         sa.ForeignKeyConstraint(["story_id"], ["stories.story_id"]),
-        sa.PrimaryKeyConstraint("item_id"),
+        sa.PrimaryKeyConstraint("story_id", "item_id"),
+        sa.UniqueConstraint("item_id", "revision", name="uq_members_item_id_revision"),
     )
-    op.create_index("ix_members_story_id", "members", ["story_id"])

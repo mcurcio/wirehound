@@ -1,6 +1,8 @@
 """Inside event payloads (interfaces §7). Each names its type and topic once; ``subject()`` is its Kafka key."""
 
-from typing import ClassVar, Literal, final
+from typing import ClassVar, Final, Literal, Self, final
+
+from pydantic import Field, model_validator
 
 from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
@@ -75,6 +77,11 @@ class ItemSeen(EventPayload):
     link: CheckedLink
     source_id: SourceId
     publisher: Host
+    title: UntrustedText
+    """The source's own title for the entry, bounded; empty when it gave none. It is enough for a story when the page
+    behind the link cannot be read."""
+    excerpt: UntrustedText | None = None
+    """The source's own words about the entry (a feed's summary), bounded; ``None`` when it gave none."""
     sighted_at: Instant
     published_at: Instant | None = None
     """As the source states it: a fact, never an age judgement."""
@@ -85,29 +92,50 @@ class ItemSeen(EventPayload):
 
 @final
 class ItemEvidence(EventPayload):
-    """State: the reply to a ``FetchDue``; ``revision`` +1 when a re-fetch changes the text. Key: ``itemId``.
+    """State: the reply to a ``FetchDue``, what the item's address says now. Key: ``itemId``.
 
     The only payload carrying an original's text; ``items`` is read by the judging services only."""
 
     event_type: ClassVar[EventType] = "news.item.evidence.v1"
     event_topic: ClassVar[LogicalTopic] = "items"
     item_id: ItemId
-    revision: int
+    revision: int = Field(ge=0)
+    """Counts the texts read at the address: 0 while none could be read, 1 for the first one, +1 each time a re-fetch
+    finds another. So "the first text arrived" (0 to 1) and "the text changed" (1 to 2) are told apart by the number
+    alone, whichever of the events a reader gets and in whatever order. A page that cannot be read any more changes
+    nothing: no event."""
     title: UntrustedText
     text: UntrustedText
-    """Capped (placeholder 256 KiB) below the broker's message limit; empty when unreadable."""
+    """Capped (placeholder 256 KiB) below the broker's message limit; empty at revision 0."""
     readable: bool
+    """Whether ``text`` was read: ``False`` at revision 0, and only there."""
     fetched_at: Instant
+
+    @model_validator(mode="after")
+    def _a_revision_is_a_text(self) -> Self:
+        if self.readable != (self.revision > 0):
+            raise ValueError("revision 0 is the unreadable page, and only that")
+        return self
 
     def subject(self) -> str:
         return self.item_id
 
 
+MAX_SUMMARY_LINES: Final = 3
+
+
 @final
 class Member(WireModel):
+    """One item in a story. ``(item_id, revision)`` names what of it is there: an address whose text changed for good is
+    in two stories, the old text in one and the new in the one that follows it."""
+
     item_id: ItemId
+    revision: int = Field(ge=0)
+    """``ItemEvidence.revision`` of the item's newest text this story holds."""
     source_id: SourceId
     publisher: Host
+    link: CheckedLink
+    """The item's own address, so that a reader can be shown everything a story was made from."""
 
 
 @final
@@ -120,8 +148,14 @@ class StoryChanged(EventPayload):
     event_topic: ClassVar[LogicalTopic] = "stories"
     story_id: StoryId
     version: int
+    """Only grows, also when Story desk's database was restored to an earlier time: it counts in milliseconds of the
+    clock (``story_desk.domain.story.next_version``). Compare it; read nothing else in it."""
     follows: StoryId | None = None
+    """The story this one moves on from."""
     headline: CheckedLine
+    summary: tuple[CheckedLine, ...] = Field(default=(), max_length=MAX_SUMMARY_LINES)
+    """What the original says, in one to three lines; empty when its page could not be read or none was
+    written."""
     lead: Lead
     lead_item_id: ItemId
     members: tuple[Member, ...]

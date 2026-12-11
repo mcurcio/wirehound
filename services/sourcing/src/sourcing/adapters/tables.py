@@ -55,12 +55,15 @@ class SightingRow(SourcingBase, AuditMixin):
     item_id: Mapped[str] = mapped_column(ForeignKey(ItemRow.item_id), primary_key=True)
     read_id: Mapped[str] = mapped_column(primary_key=True)
     source_id: Mapped[str]
+    title: Mapped[str] = mapped_column(Text)
+    """As this read had it, like ``excerpt``."""
+    excerpt: Mapped[str | None] = mapped_column(Text)
     sighted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class EvidenceRow(SourcingBase, AuditMixin):
-    """An item's current text; ``revision`` counts its changes from 1."""
+    """An item's current text; ``revision`` as ``ItemEvidence`` counts it."""
 
     __tablename__ = "evidence"
 

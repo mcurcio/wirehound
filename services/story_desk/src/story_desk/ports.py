@@ -4,7 +4,7 @@ so the first to come has to be kept until the other does."""
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, NewType, Protocol, final
+from typing import Literal, Protocol, final
 
 from checked_line.line import CheckedLine
 from checked_line.untrusted import UntrustedText
@@ -15,9 +15,6 @@ from persistence.ports import TransactionScope, WaitingWork
 from story_desk.domain.placement import PlacementError, PlacementStep
 from story_desk.domain.story import Story
 
-IndexMark = NewType("IndexMark", int)
-"""The meaning index's change counter; a placement judged against an older mark is judged again."""
-
 
 @final
 @dataclass(frozen=True, slots=True)
@@ -26,6 +23,8 @@ class ReadyItem:
 
     sighting: ItemSeen
     """The first one, by the time of the sighting."""
+    revision: int
+    """The evidence's: which text of the item this is, 0 for none."""
     title: UntrustedText
     text: UntrustedText
     readable: bool
@@ -40,6 +39,7 @@ class ReadyItem:
         newest = max(evidence, key=lambda each: each.revision)
         return cls(
             sighting=min(sightings, key=lambda seen: (seen.sighted_at, seen.read_id)),
+            revision=newest.revision,
             title=newest.title,
             text=newest.text,
             readable=newest.readable,
@@ -65,7 +65,8 @@ class HeldItemRepository(Protocol):
 
 class StoryRepository(Protocol):
     async def story_of_item(self, item_id: ItemId) -> StoryId | None:
-        """The story holding this item: a held link (item ids are hashes of links)."""
+        """The story holding this item's newest text: a held link (item ids are hashes of links). An address whose text
+        changed for good has an earlier story too."""
         ...
 
     async def get(self, story_id: StoryId) -> Story | None:
@@ -74,24 +75,28 @@ class StoryRepository(Protocol):
         ...
 
     async def save(self, story: Story) -> None:
-        """Insert or update at ``story.version`` (S1). S2 replaces this with ``save(story, judged_at: IndexMark |
-        None) -> Literal["saved", "index-moved"]``: placement commits one at a time, re-checking the index mark."""
+        """Insert or update at ``story.version`` (S1). S2 makes it ``save(story, *, over: int | None) ->
+        Literal["saved", "moved"]``: written only over the version it was read at."""
         ...
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class Nearest:
-    found: tuple[tuple[StoryId, float], ...]
-    mark: IndexMark
 
 
 class MeaningIndex(Protocol):
     """The only owner of story vectors (S2)."""
 
-    async def nearest(self, vector: Vector, k: int) -> Nearest: ...
+    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[StoryId, ...]:
+        """The ``k`` stories nearest to ``vector``, the nearest first, none farther than ``max_distance``."""
+        ...
 
-    async def put(self, story_id: StoryId, vector: Vector) -> IndexMark: ...
+    async def put(self, story_id: StoryId, vector: Vector) -> None: ...
+
+    async def one_at_a_time(self) -> None:
+        """Wait until no other transaction is placing an item, and keep others waiting until this one ends: what
+        :meth:`nearest` answers afterwards holds until the commit. Taken before any story is written."""
+        ...
+
+    async def embedding_models(self) -> frozenset[str]:
+        """The models the held vectors are from, for the check at start: vectors of two models cannot be compared."""
+        ...
 
 
 class StoryDeskScope(TransactionScope, Protocol):
@@ -108,12 +113,11 @@ class StoryDeskScope(TransactionScope, Protocol):
 @final
 @dataclass(frozen=True, slots=True)
 class Placement:
-    """What ``prepare`` decided for a ready item, judged against ``mark`` (``None``: no index read)."""
+    """What ``prepare`` decided for a ready item."""
 
     outcome: PlacementStep | PlacementError
     headline: CheckedLine | None
     """The new story's checked headline when ``outcome`` founds one."""
-    mark: IndexMark | None
 
 
 class Placer(Protocol):

@@ -16,6 +16,7 @@ from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
 from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
+from sourcing.domain.items import HeldText, revision_of
 from sourcing.ports import EvidenceChanged, EvidenceSame, ReadFailed, ReadSucceeded, StoredItem
 
 _LINK: TypeAdapter[CheckedLink] = TypeAdapter(CheckedLink)
@@ -97,6 +98,8 @@ class SqlItemRepository:
                 item_id=sighting.item_id,
                 read_id=sighting.read_id,
                 source_id=sighting.source_id,
+                title=sighting.title.untrusted_str(),
+                excerpt=None if sighting.excerpt is None else sighting.excerpt.untrusted_str(),
                 sighted_at=sighting.sighted_at,
                 published_at=sighting.published_at,
             )
@@ -111,18 +114,20 @@ class SqlItemRepository:
         self, item_id: ItemId, *, title: UntrustedText, text: UntrustedText, readable: bool, fetched_at: datetime
     ) -> EvidenceChanged | EvidenceSame:
         held = await self._session.get(EvidenceRow, item_id)
-        if held is not None and held.text == text.untrusted_str():
+        kept = None if held is None else HeldText(held.revision, UntrustedText(held.text))
+        revision = revision_of(text, readable=readable, held=kept)
+        if revision is None:
             return EvidenceSame()
         if held is None:
-            held = EvidenceRow(item_id=item_id, revision=0)
+            held = EvidenceRow(item_id=item_id)
             self._session.add(held)
-        held.revision += 1
+        held.revision = revision
         held.title = title.untrusted_str()
         held.text = text.untrusted_str()
         held.readable = readable
         held.fetched_at = fetched_at
         await self._session.flush()
-        return EvidenceChanged(revision=held.revision)
+        return EvidenceChanged(revision=revision)
 
 
 class SqlSourcingScope:

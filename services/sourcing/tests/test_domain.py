@@ -14,12 +14,16 @@ from contracts.internal.fetch import Entry, FeedRequest, GitHubRepo, ListingRequ
 from primitives.result import Ok
 from sourcing.domain.items import (
     MAX_ENTRIES_PER_READ,
+    MAX_EXCERPT_BYTES,
+    MAX_TITLE_BYTES,
     EntryRefusal,
+    HeldText,
     evidence_target,
     item_id_of,
     kept_text,
     plan_sightings,
     publisher_of,
+    revision_of,
 )
 from sourcing.domain.sources import LinkRule, SourceConfig, fetch_of, is_due, next_read_of, read_id_of
 
@@ -154,3 +158,37 @@ def test_what_an_items_evidence_is() -> None:
 def test_kept_text_is_cut_at_a_character() -> None:
     assert kept_text(UntrustedText("aéé"), max_bytes=4) == UntrustedText("aé")
     assert kept_text(UntrustedText("a\x00\ud800\tb\r\n"), max_bytes=100) == UntrustedText("a\tb\r\n")
+
+
+def test_what_a_source_says_of_an_entry_is_kept_to_a_bound() -> None:
+    long = UntrustedText("é\x00" * 4000)
+    entries = [
+        Entry(link="https://example.com/a", title=long, excerpt=long),
+        Entry(link="https://example.com/b", title=UntrustedText("")),
+    ]
+    first, second = plan_sightings(source(), entries).accepted
+    assert first.title.untrusted_str() == "é" * (MAX_TITLE_BYTES // 2)
+    assert first.excerpt is not None
+    assert first.excerpt.untrusted_str() == "é" * (MAX_EXCERPT_BYTES // 2)
+    assert (second.title, second.excerpt) == (UntrustedText(""), None)
+
+
+@pytest.mark.parametrize(
+    ("held", "readable", "revision"),
+    [
+        (None, False, 0),
+        (None, True, 1),
+        (HeldText(0, UntrustedText("")), False, None),
+        (HeldText(0, UntrustedText("")), True, 1),
+        (HeldText(1, UntrustedText("a text")), True, None),
+        (HeldText(1, UntrustedText("another")), True, 2),
+        (HeldText(7, UntrustedText("another")), True, 8),
+        (HeldText(7, UntrustedText("another")), False, None),
+    ],
+)
+def test_a_revision_counts_the_texts_read(held: HeldText | None, readable: bool, revision: int | None) -> None:
+    assert revision_of(UntrustedText("a text"), readable=readable, held=held) == revision
+
+
+def test_an_empty_page_that_was_read_is_a_text() -> None:
+    assert revision_of(UntrustedText(""), readable=True, held=HeldText(0, UntrustedText(""))) == 1

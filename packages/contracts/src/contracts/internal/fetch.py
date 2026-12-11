@@ -65,6 +65,8 @@ class Entry(WireModel):
 
     link: str | None
     title: UntrustedText
+    excerpt: UntrustedText | None = None
+    """The page's own words about the entry, as plain text; ``None`` when it has none."""
     published_at: Instant | None = None
 
 
@@ -89,14 +91,6 @@ class PageResult(WireModel):
 
 
 type FetchResult = Annotated[EntriesResult | PageResult, Field(discriminator="kind")]
-
-
-@final
-class RefusedAddress(WireModel):
-    """A private, loopback, link-local, reserved or cluster address, on redirect hop ``hop`` (0 = the first)."""
-
-    kind: Literal["refused-address"] = "refused-address"
-    hop: int
 
 
 @final
@@ -132,7 +126,7 @@ class Unparseable(WireModel):
 
 
 type FetchError = Annotated[
-    RefusedAddress | FetchTimeout | TooLarge | HttpStatus | RateLimited | Unparseable, Field(discriminator="kind")
+    FetchTimeout | TooLarge | HttpStatus | RateLimited | Unparseable, Field(discriminator="kind")
 ]
 
 

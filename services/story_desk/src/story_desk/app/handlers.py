@@ -1,5 +1,5 @@
 """Story desk's event handlers. ``prepare`` reads (and, S2, embeds and judges); ``apply`` re-checks readiness and
-(S2) the index mark inside the transaction and returns ``Stale`` if either moved."""
+(S2) which stories were near inside the transaction and returns ``Stale`` if either moved."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,7 +17,6 @@ from primitives.clock import Clock
 from story_desk.domain.headline import ANY_ITEM_EVENT
 from story_desk.domain.placement import (
     AskJudge,
-    IndexKeptMoving,
     LineRefused,
     ModelFailed,
     NewStory,
@@ -129,14 +128,14 @@ class _Desk:
         """The stories that changed: one, or none when the item has to wait."""
         item_id = item.sighting.item_id
         match placement.outcome:
-            case NewStory():
+            case NewStory(follows=follows):
                 if placement.headline is None:
                     raise ValueError("a new story needs a headline")
-                story = self._found(item, placement.headline)
+                story = self._found(item, placement.headline, follows)
                 await scope.stories.save(story)
                 await scope.waiting.done(item_id)
                 return [story]
-            case ModelFailed() | NotOffered() | LineRefused() | IndexKeptMoving() as error:
+            case ModelFailed() | NotOffered() | LineRefused() as error:
                 await scope.waiting.park(item_id, reason_of(error), ANY_ITEM_EVENT)
                 return []
             case Sighting() | AskJudge():
@@ -144,17 +143,23 @@ class _Desk:
             case _:
                 assert_never(placement.outcome)
 
-    def _found(self, item: ReadyItem, headline: CheckedLine) -> Story:
-        first = item.sighting
+    def _found(self, item: ReadyItem, headline: CheckedLine, follows: StoryId | None) -> Story:
+        first, now = item.sighting, self._clock.now()
         story = found(
-            StoryId(self._clock.new_id()),
-            Member(item_id=first.item_id, source_id=first.source_id, publisher=first.publisher),
+            Member(
+                item_id=first.item_id,
+                revision=item.revision,
+                source_id=first.source_id,
+                publisher=first.publisher,
+                link=first.link,
+            ),
             Lead(url=first.link, publisher=first.publisher, readable=item.readable),
             headline,
             first.sighted_at,
-            None,
+            follows,
+            now=now,
         )
-        return sighted(story, item.last_sighted_at)
+        return sighted(story, item.last_sighted_at, now=now)
 
     async def _see_again(self, story_id: StoryId, seen: datetime | None, scope: StoryDeskScope) -> list[Story]:
         if seen is None:
@@ -162,7 +167,7 @@ class _Desk:
         story = await scope.stories.get(story_id)
         if story is None:  # it has a member, so it is held: with a headline or link no reader may see any more
             return []
-        moved = sighted(story, seen)
+        moved = sighted(story, seen, now=self._clock.now())
         if moved == story:
             return []
         await scope.stories.save(moved)

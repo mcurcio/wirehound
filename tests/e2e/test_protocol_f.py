@@ -36,6 +36,7 @@ def test_an_invalid_payload_is_dead_lettered_and_the_partition_moves_on(stack: "
         link=_link("https://github.com/protocol-f/valid"),
         source_id=SourceId("protocol-f"),
         publisher=Host("github.com"),
+        title=UntrustedText("protocol-f/valid: a title"),
         sighted_at=NOW,
     )
     invalid = valid.model_dump(mode="json") | {"link": "http://github.com/protocol-f/invalid"}

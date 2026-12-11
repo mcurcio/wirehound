@@ -1,20 +1,21 @@
 """The story aggregate."""
 
 from dataclasses import dataclass, replace
-from datetime import datetime
-from typing import final
+from datetime import UTC, datetime, timedelta
+from typing import Final, final
 
 from checked_line.line import CheckedLine
 from contracts.ids import ItemId, StoryId
 from contracts.internal.events import Member, StoryChanged
 from contracts.published import Lead
+from story_desk.domain.identity import story_id_of
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Story:
     """Invariants: ``members`` is non-empty and holds ``lead_item_id``; ``first_seen <= last_seen``; every change
-    returns a new value with ``version + 1``."""
+    returns a new value with the :func:`next_version`."""
 
     story_id: StoryId
     version: int
@@ -27,13 +28,27 @@ class Story:
     last_seen: datetime
 
 
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+_MILLISECOND: Final = timedelta(milliseconds=1)
+
+
+def next_version(held: int | None, now: datetime) -> int:
+    """One more than ``held``, or the time in milliseconds when that is more.
+
+    A consumer keeps the highest version it has seen. Counting from 1, a story whose desk was restored to an earlier
+    time (or rebuilt) would come back below what consumers hold, and they would ignore its changes until the count had
+    caught up. The clock is ahead of every version given out before the loss."""
+    return max((held or 0) + 1, (now - _EPOCH) // _MILLISECOND)
+
+
 def found(
-    story_id: StoryId, item: Member, lead: Lead, headline: CheckedLine, seen: datetime, follows: StoryId | None
+    item: Member, lead: Lead, headline: CheckedLine, seen: datetime, follows: StoryId | None, *, now: datetime
 ) -> Story:
-    """A new story at version 1 with one member, its lead."""
+    """A new story with one member, its lead. Its id comes from that member (``identity.story_id_of``) and nowhere
+    else."""
     return Story(
-        story_id=story_id,
-        version=1,
+        story_id=story_id_of(item.item_id, item.revision),
+        version=next_version(None, now),
         follows=follows,
         headline=headline,
         lead=lead,
@@ -44,16 +59,16 @@ def found(
     )
 
 
-def sighted(story: Story, seen: datetime) -> Story:
+def sighted(story: Story, seen: datetime, *, now: datetime) -> Story:
     """A held member seen again: ``last_seen`` moves (a new version). Sightings come in any order, so one from before
     ``first_seen`` moves that instead, and one in between changes nothing: the same story, the same version."""
     first, last = min(story.first_seen, seen), max(story.last_seen, seen)
     if (first, last) == (story.first_seen, story.last_seen):
         return story
-    return replace(story, version=story.version + 1, first_seen=first, last_seen=last)
+    return replace(story, version=next_version(story.version, now), first_seen=first, last_seen=last)
 
 
-def joined(story: Story, item: Member, seen: datetime) -> Story:
+def joined(story: Story, item: Member, seen: datetime, *, now: datetime) -> Story:
     """A new member (S2: a "same" verdict)."""
     raise NotImplementedError
 

@@ -44,12 +44,15 @@ from story_desk.adapters.tables import HeldEvidenceRow, HeldSightingRow, MemberR
 from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler
 from story_desk.app.placers import LinkPlacer
 from story_desk.domain.headline import ANY_ITEM_EVENT
-from story_desk.domain.story import Story, as_event
+from story_desk.domain.identity import story_id_of
+from story_desk.domain.story import Story, as_event, next_version
 from story_desk.ports import Placement, Placer, ReadyItem, StoryDeskScope
 
 pytestmark = pytest.mark.anyio
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+FIRST: Final = next_version(None, NOW)
+"""The version of a story founded now."""
 TOKEN = token_urlsafe(24)
 MAX_ATTEMPTS = 2
 OPERATOR = Actor("story-desk", CommandCause("look"))
@@ -97,10 +100,13 @@ class MemoryStories:
         self._stories = transaction.rows(STORIES)
 
     async def story_of_item(self, item_id: ItemId) -> StoryId | None:
-        for story_id, held in self._stories.items():
-            if any(member.item_id == item_id for member in held.row.members):
-                return story_id
-        return None
+        holding = [
+            (member.revision, story_id)
+            for story_id, held in self._stories.items()
+            for member in held.row.members
+            if member.item_id == item_id
+        ]
+        return max(holding)[1] if holding else None
 
     async def get(self, story_id: StoryId) -> Story | None:
         return self._stories.get(story_id)
@@ -238,6 +244,8 @@ def seen(name: str = "a", *, read: int = 0, source: str = "a-source") -> ItemSee
         link=link.value,
         source_id=SourceId(source),
         publisher=Host("example.com"),
+        title=UntrustedText(f"{name} <b>as listed</b>"),
+        excerpt=None if read else UntrustedText("what the source\x00 says"),
         sighted_at=at,
     )
 
@@ -248,7 +256,7 @@ def evidence(name: str = "a", title: str = "A title | Site", *, revision: int = 
         revision=revision,
         title=UntrustedText(title),
         text=UntrustedText(text),
-        readable=True,
+        readable=revision > 0,
         fetched_at=NOW,
     )
 
@@ -263,10 +271,13 @@ async def test_an_item_becomes_a_story_once_both_halves_are_held(
     assert await desk.take(first) == []
     (story,) = await desk.take(second)
 
-    assert (story.version, story.headline, story.follows) == (1, "A title", None)
+    assert (story.story_id, story.version) == (story_id_of(seen().item_id, 1), FIRST)
+    assert (story.headline, story.summary, story.follows) == ("A title", (), None)
     assert (story.lead.url, story.lead.publisher, story.lead.readable) == ("https://example.com/a", "example.com", True)
     assert story.lead_item_id == seen().item_id
-    assert [(member.item_id, member.source_id) for member in story.members] == [(seen().item_id, "a-source")]
+    (member,) = story.members
+    assert (member.item_id, member.revision, member.source_id) == (seen().item_id, 1, "a-source")
+    assert member.link == "https://example.com/a"
     assert story.first_seen == story.last_seen == NOW
     held = await desk.story_of(seen().item_id)
     assert held is not None
@@ -278,11 +289,11 @@ async def test_a_held_link_seen_again_moves_its_story(desk: Desk) -> None:
     (story,) = await desk.take(evidence())
 
     (again,) = await desk.take(seen(read=1))
-    assert again.model_copy(update={"version": 1, "last_seen": NOW}) == story
-    assert (again.version, again.last_seen) == (2, NOW + timedelta(hours=1))
+    assert again.model_copy(update={"version": FIRST, "last_seen": NOW}) == story
+    assert (again.version, again.last_seen) == (FIRST + 1, NOW + timedelta(hours=1))
 
     (elsewhere,) = await desk.take(seen(read=2, source="another"))
-    assert (elsewhere.story_id, elsewhere.version, elsewhere.members) == (story.story_id, 3, story.members)
+    assert (elsewhere.story_id, elsewhere.version, elsewhere.members) == (story.story_id, FIRST + 2, story.members)
     assert await desk.take(seen(read=1, source="another")) == [], "a late, older sighting changes nothing"
 
 
@@ -291,6 +302,48 @@ async def test_another_event_with_a_held_sighting_changes_nothing(desk: Desk) ->
     await desk.take(evidence())
     assert await desk.take(seen()) == []
     assert await desk.take(evidence()) == []
+
+
+async def test_the_same_events_make_the_same_story_in_an_empty_desk() -> None:
+    made: list[StoryId] = []
+    for _ in range(2):
+        async with in_memory() as units:
+            desk = Desk(units)
+            await desk.take(seen())
+            (story,) = await desk.take(evidence())
+            made.append(story.story_id)
+    assert made[0] == made[1]
+
+
+async def test_an_item_with_two_texts_is_in_two_stories_and_the_newest_is_its_own(desk: Desk) -> None:
+    """The stories a changed page makes; that they are made is S2's."""
+    await desk.take(seen())
+    (story,) = await desk.take(evidence())
+    (member,) = story.members
+
+    async def follow(scope: StoryDeskScope) -> None:
+        held = await scope.stories.get(story.story_id)
+        assert held is not None
+        newer = member.model_copy(update={"revision": 2})
+        await scope.stories.save(
+            replace(held, story_id=story_id_of(member.item_id, 2), follows=held.story_id, members=(newer,))
+        )
+
+    await desk.look(follow)
+    held = await desk.story_of(seen().item_id)
+    assert held is not None
+    assert (held.follows, held.members[0].revision) == (story.story_id, 2)
+
+
+async def test_what_the_source_says_is_held_with_the_sighting(desk: Desk) -> None:
+    await desk.take(seen())
+    ready = await desk.look(lambda scope: scope.held.ready(seen().item_id, arriving=evidence(revision=0, text="")))
+    assert ready is not None
+    assert (ready.revision, ready.readable) == (0, False)
+    said = ready.sighting
+    assert said.title.untrusted_str() == "a <b>as listed</b>"
+    assert said.excerpt is not None
+    assert said.excerpt.untrusted_str().startswith("what the source")
 
 
 async def test_a_repeat_gets_the_first_reply(desk: Desk) -> None:
@@ -359,6 +412,7 @@ async def test_a_sighting_prepared_before_its_item_was_placed_still_moves_the_st
     late = seen(read=5)
     elsewhere = Desk(units)
     elsewhere.clock.advance(timedelta(minutes=1))  # events of its own ids
+    founded = next_version(None, elsewhere.clock.now())
     rounds: list[int] = []
 
     class Overtaken:
@@ -373,7 +427,7 @@ async def test_a_sighting_prepared_before_its_item_was_placed_still_moves_the_st
             return answer
 
     (story,) = await Desk(units, prepare_units=Overtaken()).take(late)
-    assert (story.version, story.first_seen, story.last_seen) == (2, NOW, late.sighted_at)
+    assert (story.version, story.first_seen, story.last_seen) == (founded + 1, NOW, late.sighted_at)
     assert len(rounds) == 2
 
 
@@ -432,7 +486,7 @@ async def test_any_item_event_resumes_a_waiting_item(units: UnitOfWork[StoryDesk
     assert resumed.lead_item_id == seen().item_id
     assert await after.waiting() == []
     (moved,) = await after.take(seen(read=1))
-    assert (moved.story_id, moved.version) == (resumed.story_id, 2)
+    assert (moved.story_id, moved.version) == (resumed.story_id, resumed.version + 1)
 
 
 async def test_waiting_items_resumed_by_each_others_events_are_placed_once() -> None:

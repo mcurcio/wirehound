@@ -2,7 +2,7 @@
 
 import json
 from datetime import UTC, datetime
-from typing import get_args
+from typing import Any, get_args
 from uuid import UUID
 
 import pytest
@@ -56,7 +56,16 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
     (ReadDue(read_id=READ, source_id=SOURCE), SOURCE),
     (FetchDue(item_id=ITEM, what=ReadmeTarget(repo=GitHubRepo(owner="o", name="n"))), ITEM),
     (
-        ItemSeen(item_id=ITEM, read_id=READ, link=LINK, source_id=SOURCE, publisher=PUBLISHER, sighted_at=NOW),
+        ItemSeen(
+            item_id=ITEM,
+            read_id=READ,
+            link=LINK,
+            source_id=SOURCE,
+            publisher=PUBLISHER,
+            title=UntrustedText("A <b>title</b>"),
+            excerpt=UntrustedText("What the feed says"),
+            sighted_at=NOW,
+        ),
         ITEM,
     ),
     (
@@ -75,9 +84,10 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
             story_id=STORY,
             version=1,
             headline=_line("A headline"),
+            summary=(_line("What happened"), _line("Why it matters")),
             lead=Lead(url=LINK, publisher=PUBLISHER, readable=True),
             lead_item_id=ITEM,
-            members=(Member(item_id=ITEM, source_id=SOURCE, publisher=PUBLISHER),),
+            members=(Member(item_id=ITEM, revision=1, source_id=SOURCE, publisher=PUBLISHER, link=LINK),),
             first_seen=NOW,
             last_seen=NOW,
         ),
@@ -150,3 +160,88 @@ def test_an_envelope_under_another_subject_is_refused(payload: EventPayload, sub
     assert model.model_validate(fields | {"subject": subject}).subject == subject
     with pytest.raises(ValidationError, match="not the payload's own"):
         model.model_validate(fields | {"subject": f"not-{subject}"})
+
+
+AT = "2026-01-02T03:04:00Z"
+FIRST_RELEASE: tuple[tuple[EventType, dict[str, Any]], ...] = (
+    ("news.tick.v1", {"slot": AT}),
+    ("news.read.due.v1", {"readId": READ, "sourceId": SOURCE}),
+    (
+        "news.fetch.due.v1",
+        {"itemId": ITEM, "what": {"kind": "readme", "repo": {"owner": "o", "name": "n"}}},
+    ),
+    (
+        "news.item.seen.v1",
+        {"itemId": ITEM, "readId": READ, "link": LINK, "sourceId": SOURCE, "publisher": PUBLISHER}
+        | {"title": "A title", "sightedAt": AT},
+    ),
+    (
+        "news.item.evidence.v1",
+        {"itemId": ITEM, "revision": 0, "title": "A title", "text": "", "readable": False, "fetchedAt": AT},
+    ),
+    (
+        "news.story.changed.v1",
+        {
+            "storyId": str(STORY),
+            "version": 1,
+            "headline": "A headline",
+            "lead": {"url": LINK, "publisher": PUBLISHER, "readable": True},
+            "leadItemId": ITEM,
+            "members": [{"itemId": ITEM, "revision": 1, "sourceId": SOURCE, "publisher": PUBLISHER, "link": LINK}],
+            "firstSeen": AT,
+            "lastSeen": AT,
+        },
+    ),
+)
+"""The least each event said in the first release, as bytes may still say it on a topic. Never edit a row: an event that
+no longer decodes is a breaking change, which is a new event type."""
+
+each_old_event = pytest.mark.parametrize(
+    ("event_type", "data"), FIRST_RELEASE, ids=[event_type for event_type, _ in FIRST_RELEASE]
+)
+
+
+def test_every_event_type_has_its_first_form_recorded() -> None:
+    assert [event_type for event_type, _ in FIRST_RELEASE] == list(get_args(EventType.__value__))
+
+
+@each_old_event
+def test_an_older_senders_event_is_understood(event_type: EventType, data: dict[str, Any]) -> None:
+    payload = payload_model(event_type).model_validate_json(json.dumps(data))
+    told = payload.model_dump(mode="json")
+    assert {name: told[name] for name in data} == data
+
+
+def _with_more(value: Any) -> Any:
+    """``value`` with a field of a later release in every record of it."""
+    if isinstance(value, dict):
+        return {name: _with_more(each) for name, each in value.items()} | {"addedLater": {"any": ["thing"]}}
+    return [_with_more(each) for each in value] if isinstance(value, list) else value
+
+
+@each_old_event
+def test_a_newer_senders_event_is_understood(event_type: EventType, data: dict[str, Any]) -> None:
+    model = payload_model(event_type)
+    assert model.model_validate_json(json.dumps(_with_more(data))) == model.model_validate_json(json.dumps(data))
+
+
+@pytest.mark.parametrize(("revision", "readable"), [(0, True), (1, False), (-1, False)])
+def test_a_revision_counts_texts_and_nothing_else(revision: int, readable: bool) -> None:
+    fields = {"itemId": ITEM, "revision": revision, "title": "", "text": "", "readable": readable, "fetchedAt": AT}
+    with pytest.raises(ValidationError):
+        ItemEvidence.model_validate_json(json.dumps(fields))
+
+
+@pytest.mark.parametrize("name", ["sourcing", "another-reader", "reader2", "a" * 63])
+def test_any_well_formed_name_may_send(name: str) -> None:
+    tick = Tick(slot=NOW)
+    assert (
+        Envelope[Tick](id=EVENT, source=name, type=tick.event_type, subject="tick", time=NOW, data=tick).source == name
+    )
+
+
+@pytest.mark.parametrize("name", ["", "A-Reader", "a reader", "-reader", "a\n", "a.reader", "a" * 64])
+def test_a_senders_name_is_checked_for_its_form(name: str) -> None:
+    tick = Tick(slot=NOW)
+    with pytest.raises(ValidationError, match="pattern"):
+        Envelope[Tick](id=EVENT, source=name, type=tick.event_type, subject="tick", time=NOW, data=tick)

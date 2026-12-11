@@ -131,7 +131,9 @@ def changed(number: int, headline: str = "A headline", *, version: int = 1, hour
         headline=checked.value,
         lead=Lead(url=link.value, publisher=publisher, readable=False),
         lead_item_id=item,
-        members=(Member(item_id=item, source_id=SourceId("a-source"), publisher=publisher),),
+        members=(
+            Member(item_id=item, revision=0, source_id=SourceId("a-source"), publisher=publisher, link=link.value),
+        ),
         first_seen=NOW,
         last_seen=NOW + timedelta(hours=hours),
     )

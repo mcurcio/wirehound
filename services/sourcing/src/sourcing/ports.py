@@ -65,6 +65,7 @@ class StoredItem:
     source_id: SourceId
     publisher: Host
     evidence_revision: int | None
+    """``None`` before any fetch was answered; 0 while the page could not be read."""
 
 
 @final
@@ -92,7 +93,7 @@ class ItemRepository(Protocol):
     async def save_evidence(
         self, item_id: ItemId, *, title: UntrustedText, text: UntrustedText, readable: bool, fetched_at: datetime
     ) -> EvidenceChanged | EvidenceSame:
-        """A new revision when the text differs from the held one."""
+        """Kept under the revision ``sourcing.domain.items.revision_of`` gives; ``EvidenceSame`` when it gives none."""
         ...
 
 
