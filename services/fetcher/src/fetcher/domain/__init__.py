@@ -1,1 +1,1 @@
-"""Pure rules: which addresses are public, the fetch limits."""
+"""Pure rules: the fetch limits."""

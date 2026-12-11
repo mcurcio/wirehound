@@ -1,21 +1,19 @@
 """``PageClient`` over httpx, with redirects followed by hand: one hop at a time.
 
-There is no address guard yet, so a page or a redirect can reach a private address. S3 adds it, on every hop; until
-then the limits hold, ``resolver`` is not used, and the settings refuse ``refused_cidrs``."""
+No address is refused, a private one included: the network the Fetcher runs in decides what it can reach."""
 
 import asyncio
 import re
 import zlib
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from ipaddress import IPv4Address, IPv6Address
 from typing import Final
 
 import httpx
 
 from contracts.ids import Url
 from contracts.internal.fetch import FetchError, FetchTimeout, HttpStatus, RateLimited, TooLarge, Unparseable
-from fetcher.domain.guard import FetchLimits
-from fetcher.ports import Page, Resolver
+from fetcher.domain.limits import FetchLimits
+from fetcher.ports import Page
 from primitives.result import Err, Ok, Result
 
 _HIGHEST_PORT: Final = 65535
@@ -30,7 +28,7 @@ _NO_CREDENTIALS: Final = httpx.Auth()
 """Adds nothing to a request. Passed to every one, because httpx otherwise turns a URL's user info into a header."""
 
 
-class GuardedPageClient:
+class HttpPageClient:
     """Satisfies ``fetcher.ports.PageClient``.
 
     ``FetchError`` has no kind for a site that cannot be reached at all (no such name, connection refused or cut, a
@@ -39,9 +37,7 @@ class GuardedPageClient:
     a body packed in any way but the one asked for, and one that does not end where its packing does (cut short, or
     with more behind it), answer ``unparseable``."""
 
-    def __init__(
-        self, *, resolver: Resolver, limits: FetchLimits, user_agent: str, refused_cidrs: tuple[str, ...] = ()
-    ) -> None:
+    def __init__(self, *, limits: FetchLimits, user_agent: str) -> None:
         self._limits = limits
         self._client = httpx.AsyncClient(
             headers={"user-agent": user_agent, "accept-encoding": "gzip"},
@@ -110,10 +106,3 @@ def _refusal(response: httpx.Response) -> HttpStatus | RateLimited:
         return HttpStatus(status=response.status_code)
     wait = response.headers.get("retry-after", "")  # seconds, or a date: that one is left out
     return RateLimited(retry_after_seconds=int(wait) if _WAIT_SECONDS.fullmatch(wait) else None)
-
-
-class SystemResolver:
-    """Satisfies ``fetcher.ports.Resolver`` with the system resolver (``getaddrinfo``)."""
-
-    async def resolve(self, host: str) -> tuple[IPv4Address | IPv6Address, ...]:
-        raise NotImplementedError

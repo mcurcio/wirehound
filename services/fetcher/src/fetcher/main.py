@@ -4,15 +4,15 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from pydantic import PositiveFloat, PositiveInt, field_validator
+from pydantic import PositiveFloat, PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from fetcher.adapters.http_client import GuardedPageClient, SystemResolver
+from fetcher.adapters.http_client import HttpPageClient
 from fetcher.adapters.isolation import SeparateProcess
 from fetcher.adapters.parsers import FeedparserFeeds, GitHubReadme, GitHubTrendingListing, TrafilaturaArticles
 from fetcher.adapters.routes import install
 from fetcher.app.fetch import FetchUseCase
-from fetcher.domain.guard import FetchLimits
+from fetcher.domain.limits import FetchLimits
 from observability.http import router as observability_router
 
 
@@ -31,16 +31,6 @@ class FetcherSettings(BaseSettings):
     container's own limit."""
     pages_at_once: PositiveInt = 2
     """How many pages are read at a time; the others wait."""
-    refused_cidrs: tuple[str, ...] = ()
-    """Extra ranges the address guard refuses (an install's cluster and service ranges). Refused itself until S3 brings
-    the guard: an install that sets it must not believe that it holds."""
-
-    @field_validator("refused_cidrs")
-    @classmethod
-    def _not_enforced_yet(cls, ranges: tuple[str, ...]) -> tuple[str, ...]:
-        if ranges:
-            raise ValueError("not supported in this version, which refuses no address: unset it")
-        return ranges
 
 
 def create_app(settings: FetcherSettings) -> FastAPI:
@@ -51,13 +41,7 @@ def create_app(settings: FetcherSettings) -> FastAPI:
         max_redirects=settings.max_redirects,
         parse_memory_bytes=settings.parse_memory_bytes,
     )
-    client = GuardedPageClient(
-        resolver=SystemResolver(),
-        limits=limits,
-        user_agent=settings.user_agent,
-        refused_cidrs=settings.refused_cidrs,
-    )
-
+    client = HttpPageClient(limits=limits, user_agent=settings.user_agent)
     isolation = SeparateProcess(limits=limits, at_once=settings.pages_at_once)
 
     @asynccontextmanager

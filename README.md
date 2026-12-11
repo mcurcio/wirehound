@@ -50,8 +50,12 @@ These may be set in the shell, or on the command line before `docker compose`:
 | `FEED_PORT`, `PUBLIC_URL` | the feed's port on this machine, and the address readers use | `8090`, `http://localhost:8090` |
 | `FEED_ID` | the feed's permanent id; choose it once | `urn:example:my-news` |
 
-List only sources you trust: this version does not yet refuse private addresses, so a page it reads can send it, by a
-redirect, to anything its container can reach. It reads GitHub Trending pages only; feeds come in a later version.
+This version reads GitHub Trending pages only; feeds come in a later one.
+
+**Restrict the Fetcher's network.** The Fetcher reads every address it is sent to and refuses none, and a page can send
+it on, by a redirect, to a private one. What it can reach is therefore yours to limit, with a firewall or a network
+policy: out to the public internet and a name server, in from Sourcing only. `compose.yaml` keeps it away from Kafka and
+the databases, not from your machine or the network that is on.
 
 To let readers in from elsewhere, put a proxy in front that passes on `/feed.atom` and nothing else: the same port also
 answers `/v1/events`, `/metrics` and `/openapi.json`.

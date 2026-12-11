@@ -25,7 +25,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from contracts.ids import Url
 from contracts.internal.fetch import Unparseable
-from fetcher.domain.guard import FetchLimits
+from fetcher.domain.limits import FetchLimits
 from fetcher.ports import Page
 from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result

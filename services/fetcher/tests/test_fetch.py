@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from checked_line.line import CheckedLine, check_line
 from contracts.ids import ExtractorName, Url
@@ -35,7 +35,7 @@ from fetcher.adapters.isolation import SeparateProcess
 from fetcher.adapters.parsers import FeedparserFeeds, GitHubReadme, GitHubTrendingListing, TrafilaturaArticles
 from fetcher.adapters.routes import install
 from fetcher.app.fetch import FetchUseCase
-from fetcher.domain.guard import FetchLimits
+from fetcher.domain.limits import FetchLimits
 from fetcher.main import FetcherSettings, create_app
 from fetcher.ports import EntriesParser, Page, PageClient, PageText
 from observability.http import router as observability_router
@@ -417,8 +417,3 @@ async def test_a_machine_that_can_start_no_process_costs_no_page(monkeypatch: py
     assert (count("readme", "unavailable"), count("readme", "unparseable")) == (before[0] + 1, before[1])
     with pytest.raises(Unavailable), TestClient(create_app(FetcherSettings(user_agent="a-test"))):
         pass
-
-
-def test_ranges_that_would_not_be_refused_stop_the_start() -> None:
-    with pytest.raises(ValidationError, match="not supported in this version"):
-        FetcherSettings(user_agent="a-test", refused_cidrs=("192.0.2.0/24",))

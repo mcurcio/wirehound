@@ -1,8 +1,7 @@
-"""Fetcher ports: the page client, name resolution, one parser per page shape, and where a parser runs."""
+"""Fetcher ports: the page client, one parser per page shape, and where a parser runs."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from ipaddress import IPv4Address, IPv6Address
 from typing import Protocol, final
 
 from checked_line.untrusted import UntrustedText
@@ -19,16 +18,9 @@ class Page:
     body: bytes
 
 
-class Resolver(Protocol):
-    async def resolve(self, host: str) -> tuple[IPv4Address | IPv6Address, ...]:
-        """Every address of ``host``; the client connects only to an address it checked (no rebinding)."""
-        ...
-
-
 class PageClient(Protocol):
     async def get(self, url: Url, *, accept: str) -> Result[Page, FetchError]:
-        """GET with the size cap while streaming, and the limits; never sends cookies or credentials. From S3 the
-        address guard holds on every hop."""
+        """GET with the size cap while streaming, and the limits; never sends cookies or credentials."""
         ...
 
 

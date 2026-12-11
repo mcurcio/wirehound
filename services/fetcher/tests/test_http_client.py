@@ -6,15 +6,14 @@ import tracemalloc
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from ipaddress import IPv4Address
 from typing import Final
 
 import pytest
 
 from contracts.ids import Url
 from contracts.internal.fetch import FetchError, FetchTimeout, HttpStatus, RateLimited, TooLarge, Unparseable
-from fetcher.adapters.http_client import GuardedPageClient
-from fetcher.domain.guard import FetchLimits
+from fetcher.adapters.http_client import HttpPageClient
+from fetcher.domain.limits import FetchLimits
 from fetcher.ports import Page
 from primitives.result import Err, Ok, Result
 
@@ -45,11 +44,6 @@ class Site:
             writer.close()
 
 
-class LocalResolver:
-    async def resolve(self, host: str) -> tuple[IPv4Address, ...]:
-        return (IPv4Address("127.0.0.1"),)
-
-
 @asynccontextmanager
 async def serving(**answers: Answer) -> AsyncIterator[Site]:
     site = Site({f"/{path}": answer for path, answer in answers.items()})
@@ -68,7 +62,7 @@ def answer(status: str = "200 OK", body: bytes = b"", **headers: str) -> Answer:
 
 
 async def get(url: str, limits: FetchLimits = LIMITS) -> Result[Page, FetchError]:
-    client = GuardedPageClient(resolver=LocalResolver(), limits=limits, user_agent="a-test (+https://example.com)")
+    client = HttpPageClient(limits=limits, user_agent="a-test (+https://example.com)")
     try:
         return await client.get(Url(url), accept="text/html")
     finally:
