@@ -3,6 +3,7 @@
 import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import NewType, Protocol, final
 
 from pydantic import SecretStr
@@ -25,8 +26,9 @@ class FeedPage:
 
     @classmethod
     def of(cls, stories: Sequence[ViewStory]) -> "FeedPage":
-        """The page of ``stories``, its validator taken from their ids and versions, in order."""
-        listed = "\n".join(f"{story.story_id} {story.version}" for story in stories)
+        """The page of ``stories``, its validator taken from their ids and versions, in order, and from the headlines
+        that other stories lend them: those change without a new version here."""
+        listed = "\n".join(f"{story.story_id} {story.version} {story.earlier or ''}" for story in stories)
         return cls(stories=tuple(stories), etag=ETag(f'"{hashlib.sha256(listed.encode()).hexdigest()}"'))
 
     def document_etag(self, renderer: "FeedRenderer") -> ETag:
@@ -35,12 +37,12 @@ class FeedPage:
 
 
 class ViewRepository(Protocol):
-    async def apply_story(self, story: StoryChanged) -> UpsertResult:
-        """``upsert_if_newer`` by the story's version."""
+    async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult:
+        """``upsert_if_newer`` by the story's version. ``changed_at``: the event's time."""
         ...
 
     async def feed(self, limit: int) -> FeedPage:
-        """Stories ``in_feed``, newest ``first_seen`` first."""
+        """Stories ``in_feed``, newest ``first_seen`` first, each with the headline of the one it follows."""
         ...
 
 
@@ -58,7 +60,7 @@ class FeedRenderer(Protocol):
 
     def render(self, stories: Sequence[ViewStory]) -> bytes:
         """An Atom (RFC 4287) document: one entry per story, entry id stable per story, title the checked headline,
-        link the lead, ``updated`` the story's ``first_seen`` for as long as nothing shown of a story can change."""
+        link the lead, ``published`` the story's ``first_seen``, ``updated`` its ``changed_at``."""
         ...
 
 

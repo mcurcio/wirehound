@@ -250,11 +250,34 @@ class InMemoryWaitingWork:
         self._max_attempts = max_attempts
 
     async def park(self, subject: str, reason: str, trigger: Trigger) -> ParkResult:
+        return self._put_back(subject, reason, trigger, counted=0)
+
+    async def failed(self, subject: str, reason: str, trigger: Trigger) -> ParkResult:
+        return self._put_back(subject, reason, trigger, counted=1)
+
+    def _put_back(self, subject: str, reason: str, trigger: Trigger, *, counted: int) -> ParkResult:
         held = self._waiting.get(subject)
-        attempts = 0 if held is None else held.attempts
-        lost = held is not None and (held.lost or attempts >= self._max_attempts)
+        attempts = min((0 if held is None else held.attempts) + counted, self._max_attempts)
+        lost = (held is not None and held.lost) or attempts >= self._max_attempts
         self._waiting.put(subject, _Waiting(reason=reason, trigger=trigger, attempts=attempts, lost=lost))
         return "lost" if lost else "parked"
+
+    async def oldest(self, trigger: Trigger) -> Parked | None:
+        waiting = [
+            (held.updated_at, subject, held)
+            for subject, held in self._waiting.items()
+            if held.row.trigger == trigger and not held.row.lost
+        ]
+        if not waiting:
+            return None
+        _, subject, held = min(waiting, key=lambda each: each[:2])
+        return Parked(
+            subject=subject,
+            reason=held.row.reason,
+            trigger=trigger,
+            attempts=held.row.attempts,
+            parked_at=held.created_at,
+        )
 
     async def due(self, trigger: Trigger) -> Sequence[Parked]:
         resumed: list[Parked] = []

@@ -411,3 +411,63 @@ async def test_work_is_never_resumed_past_the_bound(adapter: Adapter) -> None:
     attempts = [len(await run(adapter, lambda scope: scope.waiting.due(TRIGGER))) for _ in range(MAX_ATTEMPTS + 1)]
     assert attempts == [1] * MAX_ATTEMPTS + [0]
     assert await run(adapter, lambda scope: scope.waiting.park("a", "timeout", TRIGGER)) == "lost"
+
+
+async def oldest(adapter: Adapter, trigger: Trigger = TRIGGER) -> str | None:
+    found = await run(adapter, lambda scope: scope.waiting.oldest(trigger))
+    return None if found is None else found.subject
+
+
+async def test_the_oldest_is_the_one_tried_longest_ago(adapter: Adapter) -> None:
+    assert await oldest(adapter) is None
+    await run(adapter, lambda scope: scope.waiting.park("c", "timeout", TRIGGER))
+    await run(adapter, lambda scope: scope.waiting.park("a", "timeout", TRIGGER))
+    await run(adapter, lambda scope: scope.waiting.park("b", "timeout", TRIGGER))
+    await run(adapter, lambda scope: scope.waiting.park("another's", "timeout", Trigger("another")))
+    assert [await oldest(adapter), await oldest(adapter)] == ["c", "c"], "asking changes nothing"
+
+    await run(adapter, lambda scope: scope.waiting.park("c", "timeout", TRIGGER))
+    assert await oldest(adapter) == "a"
+    await run(adapter, lambda scope: scope.waiting.failed("a", "malformed", TRIGGER))
+    assert await oldest(adapter) == "b"
+    await run(adapter, lambda scope: scope.waiting.done("b"))
+    assert await oldest(adapter) == "c", "tried before a"
+
+
+async def test_parking_counts_no_attempt_however_often(adapter: Adapter) -> None:
+    """An outage, however long, loses no work."""
+    for _ in range(MAX_ATTEMPTS + 2):
+        assert await run(adapter, lambda scope: scope.waiting.park("a", "unavailable", TRIGGER)) == "parked"
+        found = await run(adapter, lambda scope: scope.waiting.oldest(TRIGGER))
+        assert found is not None
+        assert (found.subject, found.reason, found.trigger, found.attempts) == ("a", "unavailable", TRIGGER, 0)
+
+
+async def test_each_failure_counts_one_attempt_up_to_the_bound(adapter: Adapter) -> None:
+    for attempt in range(1, MAX_ATTEMPTS):
+        assert await run(adapter, lambda scope: scope.waiting.failed("a", "malformed", TRIGGER)) == "parked"
+        found = await run(adapter, lambda scope: scope.waiting.oldest(TRIGGER))
+        assert found is not None
+        assert (found.reason, found.attempts) == ("malformed", attempt)
+        assert await run(adapter, lambda scope: scope.waiting.park("a", "unavailable", TRIGGER)) == "parked"
+    assert await run(adapter, lambda scope: scope.waiting.failed("a", "malformed", TRIGGER)) == "lost"
+    assert await oldest(adapter) is None
+    assert await run(adapter, lambda scope: scope.waiting.failed("a", "malformed", TRIGGER)) == "lost"
+    assert await run(adapter, lambda scope: scope.waiting.park("a", "unavailable", TRIGGER)) == "lost"
+
+
+async def test_a_resumed_attempt_and_a_failure_count_towards_one_bound(adapter: Adapter) -> None:
+    await run(adapter, lambda scope: scope.waiting.park("a", "timeout", TRIGGER))
+    for _ in range(MAX_ATTEMPTS - 1):
+        await run(adapter, lambda scope: scope.waiting.due(TRIGGER))
+    assert await run(adapter, lambda scope: scope.waiting.failed("a", "malformed", TRIGGER)) == "lost"
+
+
+async def test_failures_at_once_are_each_counted(adapter: Adapter) -> None:
+    await asyncio.gather(
+        *(
+            adapter.units.run(FIRST, lambda scope: scope.waiting.failed("a", "malformed", TRIGGER), subject="a")
+            for _ in range(MAX_ATTEMPTS)
+        )
+    )
+    assert await oldest(adapter) is None, "lost"

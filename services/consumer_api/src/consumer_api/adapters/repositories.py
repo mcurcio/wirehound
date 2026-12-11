@@ -1,12 +1,16 @@
 """SQLAlchemy view repository and the transaction scope for the Consumer API."""
 
+from dataclasses import replace
+from datetime import datetime
 from typing import Final
 
 from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from checked_line.line import CheckedLine
+from checked_line.link import CheckedLink
 from consumer_api.adapters.tables import SHARED, ViewStoryRow
 from consumer_api.domain.view import ViewStory, in_feed, viewed
 from consumer_api.ports import FeedPage
@@ -19,14 +23,16 @@ from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 
 _LINE: Final = TypeAdapter(CheckedLine)
+_LINES: Final = TypeAdapter(tuple[CheckedLine, ...])
+_LINKS: Final = TypeAdapter(tuple[CheckedLink, ...])
 
 
 class SqlView:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def apply_story(self, story: StoryChanged) -> UpsertResult:
-        kept = viewed(story)
+    async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult:
+        kept = viewed(story, changed_at)
         return await upsert_if_newer(
             self._session,
             ViewStoryRow(
@@ -35,17 +41,26 @@ class SqlView:
                 headline=kept.headline,
                 lead=kept.lead.model_dump(mode="json"),
                 first_seen=kept.first_seen,
+                follows=kept.follows,
+                summary=list(kept.summary),
+                folded_in=list(kept.folded_in),
+                changed_at=kept.changed_at,
             ),
         )
 
     async def feed(self, limit: int) -> FeedPage:
         """Reads rows until ``limit`` of them are ``in_feed``: that rule stays in the domain, never in a WHERE."""
-        newest = select(ViewStoryRow).order_by(ViewStoryRow.first_seen.desc(), ViewStoryRow.story_id.desc())
+        followed = aliased(ViewStoryRow)
+        newest = (
+            select(ViewStoryRow, followed.headline)
+            .outerjoin(followed, ViewStoryRow.follows == followed.story_id)
+            .order_by(ViewStoryRow.first_seen.desc(), ViewStoryRow.story_id.desc())
+        )
         stories: list[ViewStory] = []
-        rows = await self._session.stream_scalars(newest)
+        rows = await self._session.stream(newest)
         try:
-            async for row in rows:
-                story = _story(row)
+            async for row, earlier in rows:
+                story = _story(row, earlier)
                 if story is not None and in_feed(story):
                     stories.append(story)
                 if len(stories) == limit:
@@ -55,10 +70,10 @@ class SqlView:
         return FeedPage.of(stories)
 
 
-def _story(row: ViewStoryRow) -> ViewStory | None:
-    """``None`` when the stored headline or link no longer passes its check: it is not published, and the rest of the
-    feed still is."""
-    return rechecked(
+def _story(row: ViewStoryRow, earlier: str | None) -> ViewStory | None:
+    """``None`` when a stored line or link no longer passes its check: it is not published, and the rest of the feed
+    still is. When only the headline of the story it follows does not, the story is published without it."""
+    story = rechecked(
         f"story {row.story_id}",
         lambda: ViewStory(
             story_id=StoryId(row.story_id),
@@ -66,8 +81,15 @@ def _story(row: ViewStoryRow) -> ViewStory | None:
             headline=_LINE.validate_python(row.headline),
             lead=Lead.model_validate(row.lead),
             first_seen=row.first_seen,
+            follows=None if row.follows is None else StoryId(row.follows),
+            summary=_LINES.validate_python(row.summary),
+            folded_in=_LINKS.validate_python(row.folded_in),
+            changed_at=row.changed_at,
         ),
     )
+    if story is None or earlier is None:
+        return story
+    return replace(story, earlier=rechecked(f"story {row.follows}", lambda: _LINE.validate_python(earlier)))
 
 
 class SqlConsumerApiScope:

@@ -9,15 +9,20 @@ import re
 import unicodedata
 from typing import Final, Literal, final
 
+import regex
 from pydantic import GetCoreSchemaHandler
 from pydantic_core import CoreSchema, core_schema
 
 from checked_line._witness import Witness
+from checked_line.pruning import EMOJI_SEQUENCE, EXCESS_MARKS, INVISIBLE
 from checked_line.untrusted import UntrustedText
 from primitives.result import Err, Ok, Result
 
 MAX_WORDS: Final = 18
 """A checked line has at most this many words: the same limit in the feed and in chat texts (tech §6)."""
+
+MAX_CHARACTERS: Final = 300
+"""And at most this many characters: a word can be of any length, and some scripts put no space between words."""
 
 type LineRefusal = Literal["empty", "too-long", "link-or-host", "markup", "mention", "directive", "multi-line"]
 
@@ -44,13 +49,14 @@ class CheckedLine(str):
 def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
     """Trim and check one line. Refusals, first that applies:
 
-    ``empty`` nothing left after trimming; ``multi-line`` a line break; ``too-long`` over :data:`MAX_WORDS` words;
-    ``markup`` HTML or Markdown markup; ``link-or-host`` a URL or a bare host name; ``mention`` an ``@`` handle;
-    ``directive`` text addressed to a model or agent (instruction phrasing). Pure; no I/O.
+    ``empty`` nothing left after trimming; ``multi-line`` a line break; ``too-long`` over :data:`MAX_WORDS` words or
+    :data:`MAX_CHARACTERS` characters; ``markup`` HTML or Markdown markup; ``link-or-host`` a URL or a bare host name;
+    ``mention`` an ``@`` handle; ``directive`` text addressed to a model or agent (instruction phrasing). Pure; no I/O.
 
     The patterns run on the line as a reader sees it (:func:`_as_read`), so invisible or full-width characters do not
     hide a URL. Characters that are not text at all (controls, lone surrogates) count as ``markup``; so, after every
-    other rule, do invisible ones no headline needs (:func:`_hides_text`), which the patterns never saw.
+    other rule, do invisible ones no headline needs (:func:`_hides_text`), which the patterns never saw, and marks piled
+    on one letter.
     """
     line = raw.untrusted_str().strip()
     read = _as_read(line)
@@ -58,7 +64,7 @@ def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
         return Err("empty")
     if len(line.splitlines()) > 1:
         return Err("multi-line")
-    if len(_BLANK.sub(" ", line).split()) > MAX_WORDS:
+    if len(line) > MAX_CHARACTERS or len(_BLANK.sub(" ", line).split()) > MAX_WORDS:
         return Err("too-long")
     if _NOT_TEXT.search(line) or _holds_markup(line) or _holds_markup(read):
         return Err("markup")
@@ -68,7 +74,7 @@ def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
         return Err("mention")
     if _DIRECTIVE.search(read):
         return Err("directive")
-    if _hides_text(line):
+    if _hides_text(line) or EXCESS_MARKS.search(_INVISIBLE.sub("", line)):
         return Err("markup")
     return Ok(CheckedLine(line, Witness()))
 
@@ -82,26 +88,17 @@ def _revalidate(value: str) -> CheckedLine:
             raise ValueError(f"not a checked line: {refusal}")
 
 
-_IGNORABLE: Final = re.compile(
-    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164"
-    "\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
-)
-"""Unicode's ``Default_Ignorable_Code_Point``: characters that render as nothing, the unassigned ones included."""
-
+_INVISIBLE: Final = regex.compile(f"[{INVISIBLE}]")
 
 _BLANK: Final = re.compile("[\u2800\U00016fe4\U0001d159]")
 """Characters drawn as a blank that Unicode does not count as white space: the empty braille cell, the Khitan filler and
 the null note head. Words are apart there to a reader, so they are to the patterns and the word count."""
 
 
-def _is_invisible(char: str) -> bool:
-    return unicodedata.category(char) == "Cf" or _IGNORABLE.match(char) is not None
-
-
 def _as_read(line: str) -> str:
     """The line as compared by the patterns: invisible characters dropped, blank ones a space, compatibility forms
     (full-width letters, ``U+FF0E`` dots) folded, lower case, single spaces. Never published."""
-    visible = "".join(char for char in _BLANK.sub(" ", line) if not _is_invisible(char))
+    visible = _INVISIBLE.sub("", _BLANK.sub(" ", line))
     return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
 
 
@@ -118,9 +115,9 @@ _INVISIBLE_RUN: Final = re.compile(f"[{''.join(sorted(_INVISIBLE_IN_HEADLINES))}
 
 
 def _hides_text(line: str) -> bool:
-    return _INVISIBLE_RUN.search(line) is not None or any(
-        _is_invisible(char) and char not in _INVISIBLE_IN_HEADLINES for char in line
-    )
+    """An emoji sequence hides nothing, whatever it is spelled with (the flag of Wales: tag characters)."""
+    rest = EMOJI_SEQUENCE.sub(" ", line)
+    return _INVISIBLE_RUN.search(rest) is not None or not _INVISIBLE_IN_HEADLINES.issuperset(_INVISIBLE.findall(rest))
 
 
 _NOT_TEXT: Final = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x9f\ud800-\udfff]")

@@ -151,3 +151,26 @@ def test_titles_that_disagree_from_the_start_all_count() -> None:
     arrived = item(("Tool v1.2 documentation", 1), (NEW, 1))
     assert titles_of(arrived) == named("Tool v1.2 documentation", NEW)
     assert told_apart(named(NEW), arrived)
+
+
+@pytest.mark.parametrize(
+    "arrived",
+    [
+        item((OLD, 1), ("Tool 1.2.304, a thing", 3), (NEW, 2)),
+        item(("Tool 1.2.304 | Docs", 3), (NEW, 2)),
+    ],
+    ids=["another-source-edited-its-title", "the-page-was-retitled"],
+)
+def test_a_version_brought_by_a_revision_nobody_handled_still_speaks(arrived: ItemEvidence) -> None:
+    """Of the story that holds the item, every title newer than what it holds counts, not only the newest."""
+    assert told_apart(named(OLD, OLD), arrived, held_at=1)
+    assert not told_apart(named(OLD, OLD, NEW), arrived, held_at=2), "once it was handled, it is no news"
+    assert not told_apart(named(OLD, OLD), arrived), "to a story of others the newest speaks"
+
+
+@given(SINCE, st.lists(SINCE, max_size=3), st.integers(1, 4))
+def test_no_item_is_told_apart_from_the_story_that_holds_all_its_titles(
+    page: tuple[str, int], sources: list[tuple[str, int]], held_at: int
+) -> None:
+    evidence = item(page, *sources)
+    assert not told_apart(titles_of(evidence), evidence, held_at=held_at)

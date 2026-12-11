@@ -51,6 +51,9 @@ services:
     restart: "no"
     ports: ["127.0.0.1::8000"]
 
+  story-desk:
+    ports: ["127.0.0.1::8000"]
+
   postgres:
     ports: ["127.0.0.1::5432"]
 

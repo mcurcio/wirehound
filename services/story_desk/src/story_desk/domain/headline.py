@@ -1,19 +1,139 @@
-"""The headline: S1 the cleaned source title; S2 the headline judge's line. Both pass ``check_line``."""
+"""The words of a story: one checked headline, which there always is, and a summary of a few checked lines."""
 
-from typing import Final
+import html
+import re
+import unicodedata
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Final, final
 
 from pydantic import BaseModel, ConfigDict
 
-from checked_line.line import MAX_WORDS
+from checked_line.line import MAX_CHARACTERS, MAX_WORDS, CheckedLine, LineRefusal, check_line
+from checked_line.pruning import pruned
 from checked_line.untrusted import UntrustedText
+from contracts.internal.events import MAX_SUMMARY_LINES
 from persistence.ports import Trigger
+from primitives.result import Err, Ok
 
 
 class HeadlineAnswer(BaseModel):
-    """The headline judge's structured output (S2): untrusted until ``check_line`` passes it."""
+    """The headline judge's structured output: untrusted until ``check_line`` passes it."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     headline: UntrustedText
+    summary: tuple[UntrustedText, ...]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class StoryWords:
+    """What a reader gets to read of a story."""
+
+    headline: CheckedLine
+    summary: tuple[CheckedLine, ...]
+
+
+def words_of(answer: HeadlineAnswer | None, title: UntrustedText, *, readable: bool) -> StoryWords:
+    """A story's words from the judge's answer (``None``: there is none) and the title of the item that founds it.
+    A summary line that fails its check is left out. ``readable``: whether the judge had a text to sum up; without one
+    there is no summary, whatever it wrote."""
+    if answer is None:
+        return StoryWords(headline=headline_of(None, title), summary=())
+    lines = [checked.value for line in answer.summary if isinstance(checked := check_line(pruned(line)), Ok)]
+    return StoryWords(
+        headline=headline_of(answer.headline, title), summary=tuple(lines[:MAX_SUMMARY_LINES]) if readable else ()
+    )
+
+
+def headline_of(written: UntrustedText | None, title: UntrustedText) -> CheckedLine:
+    """The first that passes ``check_line``: what the judge wrote, the same made harmless, the item's title, the same
+    made harmless, ``Untitled story``. So no headline can keep an item from being told."""
+    for candidate in _candidates(written, title):
+        if isinstance(checked := check_line(UntrustedText(candidate)), Ok):
+            return checked.value
+    return _UNTITLED
+
+
+def _candidates(written: UntrustedText | None, title: UntrustedText) -> Iterator[str]:
+    lines = [] if written is None else [_as_seen(written)]
+    for line in (*lines, cleaned_title(UntrustedText(_as_seen(title))).untrusted_str()):
+        yield line
+        yield _harmless(line)
+        # The check sees through full-width letters and dots; only here are they written as it reads them.
+        yield _harmless(unicodedata.normalize("NFKC", line))
+
+
+def _as_seen(text: UntrustedText) -> str:
+    """HTML entities decoded, once, and nothing left that cannot be seen."""
+    return pruned(UntrustedText(html.unescape(text.untrusted_str()))).untrusted_str()
+
+
+def _refused(line: str) -> LineRefusal | None:
+    match check_line(UntrustedText(line)):
+        case Ok():
+            return None
+        case Err(error=refusal):
+            return refusal
+
+
+def _untitled() -> CheckedLine:
+    match check_line(UntrustedText("Untitled story")):
+        case Ok(value=line):
+            return line
+        case Err(error=refusal):
+            raise AssertionError(refusal)
+
+
+_UNTITLED: Final = _untitled()
+
+_CONTROL: Final = re.compile("[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+_TAG: Final = re.compile(r"<[a-z/!?|][^<>]*>", re.IGNORECASE)
+_URL: Final = re.compile(
+    r"(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|\b(?:mailto|tel|sms|javascript|data|magnet):(?=\S))\S*", re.IGNORECASE
+)
+_AT: Final = re.compile(r"(?P<joined>(?<=\w))?@(?=\w)")
+_INNER_DOT: Final = re.compile("(?<=\\S)[.\u3002](?=\\S)")
+_LINK_TEXT_END: Final = re.compile(r"\]\s?[(\[]")
+_FIRST_SIGN: Final = re.compile(r"^(?:(?:#+|>+|[-+*]|[0-9]{1,9}[.)])(?:\s+|$))+|^#+")
+_SIGNS: Final = re.compile(r"[<>`*~\[\]]|(?<!\w)_+|_+(?!\w)")
+
+
+def _harmless(line: str) -> str:
+    """``line`` without what ``check_line`` refuses, as far as what is left still says the same: a URL goes, a host name
+    loses its dots, a mention its ``@``, markup its signs, and a line over the limit its end. Not everything can be made
+    harmless: a line that gives a model an instruction stays refused."""
+    text = _CONTROL.sub("", " ".join(line.split()))
+    text = _word_by_word(_URL.sub(" ", _TAG.sub(" ", text)))
+    if _refused(_cut(text)) == "markup":
+        # Once more word by word: signs can have kept a name apart from its dot.
+        text = _word_by_word(_SIGNS.sub("", _FIRST_SIGN.sub("", _LINK_TEXT_END.sub(" ", text))))
+    return _cut(text)
+
+
+def _word_by_word(text: str) -> str:
+    return " ".join(_word(word) for word in text.split())
+
+
+def _word(word: str) -> str:
+    if len(word) > MAX_CHARACTERS:  # else it is refused for its length, and not for the host it can name
+        word = f"{word[: MAX_CHARACTERS - 1]}\u2026"
+    if html.unescape(word) != word:
+        word = word.replace("&", " ")
+    word = _AT.sub(lambda at: "" if at["joined"] is None else " ", word)
+    return _INNER_DOT.sub(" ", word) if _refused(word) == "link-or-host" else word
+
+
+def _cut(text: str) -> str:
+    words = text.split()
+    line = " ".join(words[:MAX_WORDS])
+    if len(line) > MAX_CHARACTERS:
+        # At a word, if there is more than one. A cut inside one can leave half of an emoji: what is hidden in it goes.
+        start = line[:MAX_CHARACTERS]
+        line = start.rpartition(" ")[0] or pruned(UntrustedText(start[:-1])).untrusted_str()
+    elif len(words) <= MAX_WORDS:
+        return line
+    return f"{line.rstrip(_TRAILING)}\u2026"
 
 
 _SITE_SEPARATORS: Final = frozenset({"|", "-"})
@@ -25,15 +145,15 @@ _TRAILING: Final = " .,;:!\u2026|\u00b7-\u2013\u2014"
 
 
 def cleaned_title(title: UntrustedText) -> UntrustedText:
-    """Whitespace collapsed, site suffixes (``" | Site"``, ``" - Site"``) and trailing punctuation removed, cut to
-    ``checked_line.line.MAX_WORDS`` words. Still untrusted.
+    """Whitespace collapsed, site suffixes (``" | Site"``, ``" - Site"``) and trailing punctuation removed. Still
+    untrusted.
 
     A title does not say which of its parts is the site, so a last part counts as one only when it is short
     (:data:`_SITE_WORDS`) and shorter than what is left: ``"Site - a whole title"`` keeps its title."""
     words = title.untrusted_str().split()
     while (kept := _before_site(words)) is not None:
         words = kept
-    return UntrustedText(" ".join(words[:MAX_WORDS]).rstrip(_TRAILING))
+    return UntrustedText(" ".join(words).rstrip(_TRAILING))
 
 
 def _before_site(words: list[str]) -> list[str] | None:

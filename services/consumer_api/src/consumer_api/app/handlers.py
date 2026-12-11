@@ -11,5 +11,6 @@ class StoryChangedHandler:
         return None
 
     async def apply(self, event: Envelope[StoryChanged], prepared: None, scope: ConsumerApiScope) -> Applied | Stale:
-        await scope.view.apply_story(event.data)  # an older version changes nothing, and is handled all the same
+        # An older version changes nothing, and is handled all the same.
+        await scope.view.apply_story(event.data, changed_at=event.time)
         return Applied(emit=())

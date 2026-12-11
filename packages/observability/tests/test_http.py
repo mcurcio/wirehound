@@ -1,4 +1,4 @@
-"""The two operator routes, and the tracer that records nothing."""
+"""The two operator routes."""
 
 import httpx
 import pytest
@@ -6,8 +6,6 @@ from fastapi import FastAPI
 from prometheus_client import Gauge
 
 from observability.http import refresh_on_scrape, router
-from observability.off import OffTracer
-from observability.port import Tracer
 
 pytestmark = pytest.mark.anyio
 
@@ -50,13 +48,3 @@ async def test_healthz_answers_whatever_the_sources_say() -> None:
     refresh_on_scrape(app, broken)
     async with _client(app) as client:
         assert (await client.get("/healthz")).status_code == 200
-
-
-async def test_the_off_tracer_takes_every_call() -> None:
-    tracer: Tracer = OffTracer()
-    with tracer.span("event", traceparent=None, attributes={"type": "t"}) as span:
-        span.set("count", 1)
-        span.outcome("handled")
-    with tracer.generation("judge", prompt="p", prompt_version="1", model="m") as generation:
-        generation.usage(input_tokens=1, output_tokens=2)
-        generation.outcome("ok")

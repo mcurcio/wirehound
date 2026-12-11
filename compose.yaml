@@ -1,4 +1,5 @@
 # The whole service on one machine: Kafka, Postgres, the four apps, and one Bento per hop plus the clock.
+# A stand-in answers for the language model until MODEL_BASE_URL and the names below it are set (`examples/model-stub`).
 # `examples/setup.sh` first (it makes the passwords and certificates), then:
 #
 #   docker compose --env-file local/.env up -d --build --wait
@@ -84,7 +85,7 @@ services:
       kafka: { condition: service_healthy }
 
   postgres:
-    image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+    image: &postgres-image pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -109,8 +110,20 @@ services:
     environment:
       SOURCING_DATABASE_URL: &sourcing-database postgresql+psycopg://sourcing:${SOURCING_DATABASE_PASSWORD}@postgres/sourcing
 
+  # Only a superuser may add pgvector to a database, and the service's own login is none. The second time changes nothing.
+  story-desk-extension:
+    image: *postgres-image
+    command: [psql, --host=postgres, --username=postgres, --dbname=story_desk, -c, CREATE EXTENSION IF NOT EXISTS vector]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+
   story-desk-migrate:
     <<: *migration
+    depends_on:
+      story-desk-extension: { condition: service_completed_successfully }
     command: [migrate, story-desk]
     environment:
       STORY_DESK_DATABASE_URL: &story-desk-database postgresql+psycopg://story_desk:${STORY_DESK_DATABASE_PASSWORD}@postgres/story_desk
@@ -152,9 +165,29 @@ services:
     environment:
       STORY_DESK_DATABASE_URL: *story-desk-database
       STORY_DESK_HOP_TOKEN: ${STORY_DESK_HOP_TOKEN}
-    networks: [events, data]
+      # Any endpoint that speaks OpenAI's API, up to and with its /v1. What is left empty takes the service's default.
+      STORY_DESK_MODEL_BASE_URL: ${MODEL_BASE_URL:-http://model-stub:8000/v1}
+      STORY_DESK_MODEL_API_KEY: ${MODEL_API_KEY:-none}
+      STORY_DESK_JUDGE_MODEL: ${JUDGE_MODEL:-stub}
+      STORY_DESK_EMBED_MODEL: ${EMBED_MODEL:-stub}
+      STORY_DESK_MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-}
+      STORY_DESK_NEAREST_K: ${NEAREST_K:-}
+      STORY_DESK_MAX_DISTANCE: ${MAX_DISTANCE:-}
+      # `langfuse` sends every call there whole, the sources' texts included, and needs the three below.
+      STORY_DESK_TRACING: ${TRACING:-off}
+      STORY_DESK_LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      STORY_DESK_LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      STORY_DESK_LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    networks: [events, data, models]
     depends_on:
       story-desk-migrate: { condition: service_completed_successfully }
+
+  model-stub: # compares words and judges no news: for trying the stack out
+    <<: *app
+    entrypoint: [python, /stub/server.py]
+    volumes:
+      - ./examples/model-stub:/stub:ro
+    networks: [models]
 
   consumer-api:
     <<: *app
@@ -213,6 +246,7 @@ networks:
   kafka: # the broker and the pipelines: no app is on it
   events: # each hop and its app
   data: # the apps and their databases
+  models: # Story desk and the model's stand-in
   fetch: # Sourcing and the Fetcher, and the Fetcher's way out
 
 volumes:
