@@ -1,4 +1,5 @@
-"""Placement: the held link first; S2 adds meaning and the same-story judge."""
+"""Placement: which stories an item is compared with, what the same-story judge may answer, and what becomes of an
+answer. Two versions are never one story, whatever the judge says (``story_desk.domain.versions``)."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -6,27 +7,34 @@ from typing import Literal, assert_never, final
 
 from pydantic import BaseModel, ConfigDict
 
-from checked_line.line import LineRefusal
 from contracts.ids import StoryId
-from models.port import ModelError
-from primitives.result import Result
+from contracts.internal.events import ItemEvidence
+from models.port import ModelError, Vector
+from primitives.result import Err, Ok, Result
+from story_desk.domain.versions import Version, told_apart
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class Sighting:
-    """The item's link is already held by a story: no model."""
+class Near:
+    """A story an item could belong to."""
 
     story_id: StoryId
+    vector: Vector
+    """What it is compared by: its lead's meaning."""
+    versions: tuple[frozenset[Version], ...]
+    """The versions each title in it names, its sources' and its pages': a set per title, never one set of them all."""
+    held_at: int | None = None
+    """The revision at which it holds the item in question, when it is the story that holds the item's last text."""
+
+    def told_apart(self, arrived: ItemEvidence) -> bool:
+        return told_apart(self.versions, arrived, held_at=self.held_at)
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class NewStory:
-    """Nothing it could be is held, or the judge said it is news."""
-
-    follows: StoryId | None = None
-    """The story it moves on from: the judge's, or for another text of a held address the story holding the last one."""
+    """Nothing it could be is held."""
 
 
 @final
@@ -35,16 +43,17 @@ class AskJudge:
     offered: tuple[StoryId, ...]
 
 
-type PlacementStep = Sighting | NewStory | AskJudge
-
-
 class Same(BaseModel):
+    """The item tells the story's own news."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     verdict: Literal["same"] = "same"
     story_id: StoryId
 
 
 class Development(BaseModel):
+    """News that moves on from a story: the next release, the confirmed rumour."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
     verdict: Literal["development"] = "development"
     follows: StoryId
@@ -56,7 +65,7 @@ class New(BaseModel):
 
 
 class SameStoryAnswer(BaseModel):
-    """The same-story judge's structured output (S2). Holds ids only: no text field."""
+    """The same-story judge's structured output. Holds ids only: no text field."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     answer: Same | Development | New
@@ -71,21 +80,13 @@ class ModelFailed:
 @final
 @dataclass(frozen=True, slots=True)
 class NotOffered:
-    """Counted as ``malformed``."""
+    """The judge named a story it was not offered."""
 
     story_id: StoryId
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class LineRefused:
-    """The headline judge is asked again on resume."""
-
-    reason: LineRefusal
-
-
-type PlacementError = ModelFailed | NotOffered | LineRefused
-"""Each parks as waiting work, trigger: the next item event of any item."""
+type PlacementError = ModelFailed | NotOffered
+"""Each leaves the item waiting, trigger: the next item event of any item."""
 
 
 def reason_of(error: PlacementError) -> str:
@@ -95,24 +96,33 @@ def reason_of(error: PlacementError) -> str:
             return f"model-{kind}"
         case NotOffered():
             return "not-offered"
-        case LineRefused(reason=refusal):
-            return f"line-refused-{refusal}"
         case _:
             assert_never(error)
 
 
-def first_step(
-    held_story: StoryId | None, nearest: Sequence[tuple[StoryId, float]], *, max_distance: float, offer: int
-) -> PlacementStep:
-    """A held link wins; else the ``offer`` nearest within ``max_distance`` go to the judge; else a new story.
-    S1 calls it with no neighbours."""
-    if held_story is not None:
-        return Sighting(held_story)
-    if nearest:
-        raise NotImplementedError  # S2: what is near goes to the judge
-    return NewStory()
+def is_attempt(error: PlacementError) -> bool:
+    """Whether the failure says something about the item, so that it counts against its bound. An endpoint that is not
+    there says nothing: no item is lost to an outage, however long."""
+    return error != ModelFailed("unavailable")
 
 
-def accept(answer: SameStoryAnswer, offered: Sequence[StoryId]) -> Result[Same | Development | New, NotOffered]:
-    """Refuse an answer naming a story it was not offered."""
-    raise NotImplementedError
+def first_step(near: Sequence[Near]) -> NewStory | AskJudge:
+    """With nothing near there is nothing to ask. ``MeaningIndex.nearest`` has applied the distance and the number."""
+    return AskJudge(tuple(each.story_id for each in near)) if near else NewStory()
+
+
+def accept(
+    answer: SameStoryAnswer, offered: Sequence[Near], arrived: ItemEvidence
+) -> Result[Same | Development | New, NotOffered]:
+    """Refuse an answer naming a story it was not offered; take ``Same`` as a story the item is told apart from for a
+    development of it."""
+    given = answer.answer
+    if isinstance(given, New):
+        return Ok(given)
+    named = given.story_id if isinstance(given, Same) else given.follows
+    story = next((each for each in offered if each.story_id == named), None)
+    if story is None:
+        return Err(NotOffered(named))
+    if isinstance(given, Same) and story.told_apart(arrived):
+        return Ok(Development(follows=named))
+    return Ok(given)

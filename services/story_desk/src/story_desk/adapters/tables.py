@@ -1,13 +1,14 @@
 """Story desk's tables (``story_desk/migrations``), all with audit columns: ``held_sightings`` ((item_id, read_id)
 pk) · ``held_evidence`` (item_id pk, version: the evidence's revision, source_titles, title, title_since, text,
-readable) · ``stories`` (story_id pk, version, headline, lead, first/last seen) · ``members`` ((story_id, item_id) pk,
-(item_id, revision) unique, readable, link) · ``story_vectors`` (story_id pk, vector, model, versions: a list per title;
-S2) · the shared tables."""
+readable) · ``stories`` (story_id pk, version, headline, summary, lead, first/last seen) · ``members`` ((story_id,
+item_id) pk, (item_id, revision) unique, readable, link) · ``story_vectors`` (story_id pk, vector, model, versions: a
+list per title) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
 from uuid import UUID
 
+from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import BigInteger, DateTime, ForeignKey, MetaData, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -77,6 +78,7 @@ class StoryRow(StoryDeskBase, AuditMixin):
     version: Mapped[int] = mapped_column(BigInteger)
     follows: Mapped[UUID | None]
     headline: Mapped[str]
+    summary: Mapped[list[str]] = mapped_column(JSONB)
     lead: Mapped[dict[str, Any]] = mapped_column(JSONB)
     lead_item_id: Mapped[str]
     first_seen: Mapped[datetime]
@@ -84,3 +86,16 @@ class StoryRow(StoryDeskBase, AuditMixin):
     members: Mapped[list[MemberRow]] = relationship(
         lazy="selectin", order_by=lambda: (MemberRow.created_at, MemberRow.item_id)
     )
+
+
+class StoryVectorRow(StoryDeskBase, AuditMixin):
+    """What a story is compared by. Only vectors of one model can be compared, so each names its own; their length is
+    the model's, so the column has none."""
+
+    __tablename__ = "story_vectors"
+
+    story_id: Mapped[UUID] = mapped_column(ForeignKey("stories.story_id"), primary_key=True)
+    vector: Mapped[list[float]] = mapped_column(VECTOR())
+    model: Mapped[str]
+    versions: Mapped[list[list[str]]] = mapped_column(JSONB)
+    """``story_desk.domain.versions``: a list for each title, never one merged list."""

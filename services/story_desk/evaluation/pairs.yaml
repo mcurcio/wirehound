@@ -1,0 +1,578 @@
+# Labelled pairs for `evaluate-placement`: what the second item is to the story of the first.
+#   same         it reports the same news: it joins the story
+#   development  it reports what came next: another story, which follows the first
+#   new          it is other news
+# All names are invented and all texts our own. Each pair is about something no other pair is about, because every second
+# item is compared with the stories of all the first ones.
+
+# The hard ones: two versions of one program, one release told by two sites, one company twice in a day, a rumour and
+# its confirmation, an outage and its report.
+- id: tidewater-release
+  label: same
+  first:
+    title: "Tidewater 4.2.0 released"
+    text: >-
+      Tidewater 4.2.0 is available. The database now compresses its write-ahead log and starts twice as fast
+      after a crash. Upgrading from 4.1 needs no dump.
+    link: https://example.com/tidewater-release
+  second:
+    title: "Tidewater 4.2 lands with a compressed log"
+    text: >-
+      The open-source database Tidewater has shipped version 4.2. Its log is now compressed on disk, and
+      recovery after a crash takes half the time, the team writes.
+    link: https://example.org/tidewater-release
+- id: larkspur-next
+  label: development
+  first:
+    title: "Larkspur 3.14 is out"
+    text: >-
+      Larkspur 3.14, the language's yearly release, brings lazy imports and clearer error messages. Support for
+      3.9 ends.
+    link: https://example.com/larkspur-next
+  second:
+    title: "Larkspur 3.15 is out"
+    text: >-
+      Larkspur 3.15 adds a faster interpreter loop and removes the modules that 3.13 had marked as outdated.
+    link: https://example.org/larkspur-next
+- id: heron-patch
+  label: development
+  first:
+    title: "Heron 1.8.3 released"
+    text: >-
+      A maintenance release of the Heron web server. It fixes a leak when a client hangs up early.
+    link: https://example.com/heron-patch
+  second:
+    title: "Heron 1.8.4 released"
+    text: >-
+      A maintenance release of the Heron web server. It fixes a crash at reload that came with 1.8.3.
+    link: https://example.org/heron-patch
+- id: quillon-browser
+  label: development
+  first:
+    title: "Quillon 145 arrives with vertical tabs"
+    text: >-
+      The browser Quillon 145 is rolling out. Tabs can now be shown in a column at the side.
+    link: https://example.com/quillon-browser
+  second:
+    title: "Quillon 146 arrives with a reading list"
+    text: >-
+      The browser Quillon 146 is rolling out this week. Pages can be put on a list and read without a
+      connection.
+    link: https://example.org/quillon-browser
+- id: mossback-rc
+  label: development
+  first:
+    title: "Mossback 7.0 release candidate is ready for testing"
+    text: >-
+      The first candidate of Mossback 7.0 can be tried. The team asks for reports on the new package format.
+    link: https://example.com/mossback-rc
+  second:
+    title: "Mossback 7.0 is here"
+    text: >-
+      After six weeks of candidates Mossback 7.0 is final. The new package format is on by default.
+    link: https://example.org/mossback-rc
+- id: pebblewick-two-sites
+  label: same
+  first:
+    title: "Pebblewick OS 12 is available for download"
+    text: >-
+      Pebblewick OS 12 can be downloaded from today. It brings a new file manager and drops support for 32-bit
+      machines.
+    link: https://example.com/pebblewick-two-sites
+  second:
+    title: "Pebblewick OS 12 released without 32-bit support"
+    text: >-
+      The desktop system Pebblewick OS is out in version 12. Machines with 32-bit processors stay on 11, and the
+      file manager was rewritten.
+    link: https://example.org/pebblewick-two-sites
+- id: orrery-twice
+  label: new
+  first:
+    title: "Orrery Systems opens an office in Porto"
+    text: >-
+      Orrery Systems will open an engineering office in Porto in March and hire 80 people there.
+    link: https://example.com/orrery-twice
+  second:
+    title: "Orrery Systems raises the price of its storage plan"
+    text: >-
+      From next month Orrery Systems charges 12 euros for its storage plan in place of 9. Contracts that run
+      keep their price.
+    link: https://example.org/orrery-twice
+- id: fennel-twice
+  label: new
+  first:
+    title: "Fennel Motors recalls 40,000 vans over a brake line"
+    text: >-
+      Fennel Motors calls back vans built between 2023 and 2025. A brake line can rub through.
+    link: https://example.com/fennel-twice
+  second:
+    title: "Fennel Motors names a new head of design"
+    text: >-
+      Ines Varga becomes head of design at Fennel Motors. She comes from a maker of trams.
+    link: https://example.org/fennel-twice
+- id: kestrel-rumour
+  label: development
+  first:
+    title: "Kestrel is said to be planning a folding phone"
+    text: >-
+      Two suppliers say that Kestrel has ordered folding displays for a phone next year. The company does not
+      comment.
+    link: https://example.com/kestrel-rumour
+  second:
+    title: "Kestrel confirms its folding phone for May"
+    text: >-
+      Kestrel has shown the Fold One. It opens to 19 centimetres and goes on sale in May for 1,400 euros.
+    link: https://example.org/kestrel-rumour
+- id: brindle-rumour
+  label: development
+  first:
+    title: "Brindle in talks to buy map maker Cartouche, sources say"
+    text: >-
+      Brindle is negotiating to buy Cartouche, three people who know of the talks say. A price is not known.
+    link: https://example.com/brindle-rumour
+  second:
+    title: "Brindle buys Cartouche for 600 million"
+    text: >-
+      Brindle takes over the map maker Cartouche for 600 million dollars in cash. The deal is to close in
+      autumn.
+    link: https://example.org/brindle-rumour
+- id: nimbus-outage
+  label: development
+  first:
+    title: "Nimbus cloud is down in Europe"
+    text: >-
+      Since 9:40 customers of the host Nimbus cannot reach servers in two European regions. The company is
+      looking into it.
+    link: https://example.com/nimbus-outage
+  second:
+    title: "Nimbus explains Tuesday's outage: an expired certificate"
+    text: >-
+      In its report on the outage Nimbus names the cause. An internal certificate had expired, and the alarm for
+      it went to an unread mailbox.
+    link: https://example.org/nimbus-outage
+- id: paylane-outage
+  label: development
+  first:
+    title: "Card payments fail at shops using Paylane"
+    text: >-
+      Shops across the country cannot take cards. The payment processor Paylane speaks of a disruption in its
+      network.
+    link: https://example.com/paylane-outage
+  second:
+    title: "Paylane publishes its report on the card failure"
+    text: >-
+      A wrong routing rule stopped card payments for four hours, writes Paylane in its report. Changes will be
+      rolled out in stages from now on.
+    link: https://example.org/paylane-outage
+- id: copperleaf-breach
+  label: development
+  first:
+    title: "Copperleaf reports a break-in to its customer database"
+    text: >-
+      The shop system Copperleaf says that strangers had access to names and addresses of customers.
+    link: https://example.com/copperleaf-breach
+  second:
+    title: "Copperleaf: card numbers were taken too"
+    text: >-
+      Copperleaf corrects itself. The intruders also copied 90,000 card numbers, the examination by an outside
+      firm shows.
+    link: https://example.org/copperleaf-breach
+- id: harrier-ruling
+  label: development
+  first:
+    title: "Publishers sue Harrier over its training data"
+    text: >-
+      Four publishers have gone to court. Harrier is said to have trained its language model on their books
+      without a licence.
+    link: https://example.com/harrier-ruling
+  second:
+    title: "Court rules against Harrier in the publishers' case"
+    text: >-
+      A judge has found that Harrier needed a licence for the books. How much it has to pay is decided in
+      September.
+    link: https://example.org/harrier-ruling
+- id: gable-two-cves
+  label: new
+  first:
+    title: "Flaw in Gable lets guests read other users' files"
+    text: >-
+      A path check missing in the file server Gable lets anybody with a guest account read foreign files.
+      Version 2.9.1 closes the gap.
+    link: https://example.com/gable-two-cves
+  second:
+    title: "Second hole in Gable: remote code through thumbnails"
+    text: >-
+      Researchers found that Gable runs commands hidden in picture files when it makes thumbnails. An update is
+      being prepared.
+    link: https://example.org/gable-two-cves
+- id: wren-model-sizes
+  label: development
+  first:
+    title: "Wren releases an open model with 7 billion parameters"
+    text: >-
+      The laboratory Wren publishes the weights of Wren-7, a small language model that runs on a laptop.
+    link: https://example.com/wren-model-sizes
+  second:
+    title: "Wren follows up with a 70 billion parameter model"
+    text: >-
+      Wren-70 is the larger sister of the model the laboratory published in spring. Its weights are open as
+      well.
+    link: https://example.org/wren-model-sizes
+- id: sparrow-benchmark
+  label: new
+  first:
+    title: "Sparrow 2 beats older chips in our test"
+    text: >-
+      We measured the processor Sparrow 2. It renders video 40 percent faster than its predecessor.
+    link: https://example.com/sparrow-benchmark
+  second:
+    title: "Ten laptops compared: which one to buy this spring"
+    text: >-
+      Our guide compares ten laptops between 700 and 1,900 euros. Two of them have the Sparrow 2 inside.
+    link: https://example.org/sparrow-benchmark
+- id: juniper-strike
+  label: development
+  first:
+    title: "Train drivers at Juniper Rail announce a strike"
+    text: >-
+      The union calls on the drivers of Juniper Rail to stop work on Thursday and Friday.
+    link: https://example.com/juniper-strike
+  second:
+    title: "Juniper Rail strike called off after a deal"
+    text: >-
+      There will be no strike. Juniper Rail and the union agreed on five percent more pay overnight.
+    link: https://example.org/juniper-strike
+
+# The others.
+- id: mallow-feature
+  label: same
+  first:
+    title: "Mallow lets users edit sent messages"
+    text: >-
+      The messenger Mallow now allows a message to be changed for 15 minutes after it was sent.
+    link: https://example.com/mallow-feature
+  second:
+    title: "You can now correct messages in Mallow"
+    text: >-
+      Typing errors in Mallow can be repaired: for a quarter of an hour a sent message stays open for edits.
+    link: https://example.org/mallow-feature
+- id: basalt-bridge
+  label: same
+  first:
+    title: "Old harbour bridge closes for two years"
+    text: >-
+      The harbour bridge in Basalt will be closed from June. Its steel is worn, and the repair takes two years.
+    link: https://example.com/basalt-bridge
+  second:
+    title: "Basalt shuts its harbour bridge until 2028"
+    text: >-
+      Because of worn steel nobody may cross the harbour bridge of Basalt from June on. Works are to take about
+      two years.
+    link: https://example.org/basalt-bridge
+- id: comet-sighting
+  label: same
+  first:
+    title: "Astronomers find a comet from outside the solar system"
+    text: >-
+      A telescope in Chile has found a comet whose path shows that it came from another star.
+    link: https://example.com/comet-sighting
+  second:
+    title: "Visitor from another star: new comet discovered"
+    text: >-
+      Its speed gives it away. The comet a Chilean telescope spotted last week does not belong to our sun.
+    link: https://example.org/comet-sighting
+- id: penrose-acquires
+  label: same
+  first:
+    title: "Penrose buys note app Inkwell"
+    text: >-
+      The software company Penrose takes over Inkwell. The app is to go on as it is, with its eight employees.
+    link: https://example.com/penrose-acquires
+  second:
+    title: "Inkwell joins Penrose"
+    text: >-
+      The eight people behind the note app Inkwell now work for Penrose. Nothing changes for users, both say.
+    link: https://example.org/penrose-acquires
+- id: lumenry-free
+  label: same
+  first:
+    title: "Lumenry makes its photo editor free"
+    text: >-
+      The photo editor Lumenry Studio costs nothing from today. Lumenry wants to earn money with cloud storage.
+    link: https://example.com/lumenry-free
+  second:
+    title: "Photo editor Lumenry Studio no longer costs anything"
+    text: >-
+      Lumenry gives its editor away. Storage in its cloud stays a paid service.
+    link: https://example.org/lumenry-free
+- id: terrapin-grant
+  label: same
+  first:
+    title: "Terrapin project gets 2 million from a public fund"
+    text: >-
+      The open-source encryption library Terrapin receives two million euros over three years. It will pay for
+      audits.
+    link: https://example.com/terrapin-grant
+  second:
+    title: "Public money for encryption library Terrapin"
+    text: >-
+      Audits and two full-time posts: a state fund supports the library Terrapin with two million euros until
+      2029.
+    link: https://example.org/terrapin-grant
+- id: solstice-battery
+  label: same
+  first:
+    title: "Solstice builds a battery plant in the north"
+    text: >-
+      Solstice has chosen the town of Norrvik for its battery plant. Production starts in 2028 with 900 workers.
+    link: https://example.com/solstice-battery
+  second:
+    title: "Norrvik gets battery factory with 900 jobs"
+    text: >-
+      The maker Solstice will produce battery cells in Norrvik. The first are to leave the plant in 2028.
+    link: https://example.org/solstice-battery
+- id: vesper-encryption
+  label: same
+  first:
+    title: "Vesper mail encrypts by default"
+    text: >-
+      The mail service Vesper now encrypts messages between its users without any setting.
+    link: https://example.com/vesper-encryption
+  second:
+    title: "Mail at Vesper is now encrypted end to end"
+    text: >-
+      Nobody has to switch it on any more: what Vesper users write to each other, only they can read.
+    link: https://example.org/vesper-encryption
+- id: ocelot-language
+  label: same
+  first:
+    title: "Ocelot compiler rewritten in its own language"
+    text: >-
+      The compiler for Ocelot is now written in Ocelot. The old one, in C, is deleted.
+    link: https://example.com/ocelot-language
+  second:
+    title: "Ocelot now compiles itself"
+    text: >-
+      The C code is gone. From this week on the programming language Ocelot is built with its own compiler.
+    link: https://example.org/ocelot-language
+- id: driftwheel-game
+  label: same
+  first:
+    title: "Cult game Driftwheel gets a sequel after 20 years"
+    text: >-
+      The studio Lantern is working on Driftwheel 2. It is to appear next winter.
+    link: https://example.com/driftwheel-game
+  second:
+    title: "Driftwheel 2 announced"
+    text: >-
+      Two decades after the first part Lantern brings back its racing game. Driftwheel 2 is planned for winter.
+    link: https://example.org/driftwheel-game
+- id: saffron-fine
+  label: same
+  first:
+    title: "Saffron has to pay 30 million for tracking children"
+    text: >-
+      The data protection office fines the video app Saffron 30 million euros because it made profiles of
+      minors.
+    link: https://example.com/saffron-fine
+  second:
+    title: "30 million euro fine for video app Saffron"
+    text: >-
+      Profiles of children were not allowed, finds the regulator, and sends Saffron a bill of 30 million.
+    link: https://example.org/saffron-fine
+- id: glacier-lake
+  label: same
+  first:
+    title: "Glacier lake above Altmoos breaks out"
+    text: >-
+      Water from a glacier lake has flooded two roads in Altmoos. Nobody was hurt.
+    link: https://example.com/glacier-lake
+  second:
+    title: "Flood in Altmoos after a glacier lake empties"
+    text: >-
+      Two roads are under water since a lake in the ice above the village emptied overnight. There are no
+      injured.
+    link: https://example.org/glacier-lake
+- id: marrow-vaccine
+  label: development
+  first:
+    title: "Marrow starts trial of malaria vaccine"
+    text: >-
+      The company Marrow gives its vaccine against malaria to 3,000 volunteers in two countries.
+    link: https://example.com/marrow-vaccine
+  second:
+    title: "Marrow's malaria vaccine protects 80 percent"
+    text: >-
+      The trial with 3,000 volunteers is over. Four in five were protected, Marrow reports.
+    link: https://example.org/marrow-vaccine
+- id: zephyrine-launch
+  label: development
+  first:
+    title: "Zephyrine to launch its first rocket on Friday"
+    text: >-
+      The rocket of the start-up Zephyrine stands on the pad. If the weather holds it lifts off on Friday.
+    link: https://example.com/zephyrine-launch
+  second:
+    title: "Zephyrine's first rocket reaches orbit"
+    text: >-
+      At the first try the rocket of Zephyrine has brought a small satellite into orbit.
+    link: https://example.org/zephyrine-launch
+- id: cobalt-layoffs
+  label: development
+  first:
+    title: "Cobalt cuts 1,200 jobs"
+    text: >-
+      The software maker Cobalt lays off one in ten employees, most of them in sales.
+    link: https://example.com/cobalt-layoffs
+  second:
+    title: "Head of Cobalt steps down after job cuts"
+    text: >-
+      Three weeks after the layoffs the chief executive of Cobalt leaves. The finance chief takes over for now.
+    link: https://example.org/cobalt-layoffs
+- id: fathomry-licence
+  label: development
+  first:
+    title: "Fathomry changes to a closed licence"
+    text: >-
+      The search engine Fathomry may no longer be offered as a service by others. Its source stays readable.
+    link: https://example.com/fathomry-licence
+  second:
+    title: "Developers found a free fork of Fathomry"
+    text: >-
+      After the change of licence former contributors continue the last free version of Fathomry under the name
+      Plumb.
+    link: https://example.org/fathomry-licence
+- id: halcyon-shutdown
+  label: development
+  first:
+    title: "Halcyon podcast app will shut down in June"
+    text: >-
+      The makers of Halcyon give up. Subscriptions can be exported until the end of June.
+    link: https://example.com/halcyon-shutdown
+  second:
+    title: "Halcyon podcast app is saved by its users"
+    text: >-
+      Halcyon goes on after all: a co-operative of 4,000 listeners takes over the app and its servers.
+    link: https://example.org/halcyon-shutdown
+- id: thistle-law
+  label: development
+  first:
+    title: "Parliament debates a right to repair"
+    text: >-
+      The bill would make producers sell spare parts for ten years. A vote is planned for spring.
+    link: https://example.com/thistle-law
+  second:
+    title: "Right to repair passes"
+    text: >-
+      With a clear majority parliament has passed the law. From 2027 spare parts must be available for ten
+      years.
+    link: https://example.org/thistle-law
+- id: orchard-quake
+  label: new
+  first:
+    title: "Earthquake shakes the coast at Orchard Bay"
+    text: >-
+      A quake of magnitude 5.8 was felt along the coast this morning. Some windows broke.
+    link: https://example.com/orchard-quake
+  second:
+    title: "Orchard Bay opens its new sea pool"
+    text: >-
+      After a year of work the sea pool of Orchard Bay opens on Saturday. Entry is free.
+    link: https://example.org/orchard-quake
+- id: cinder-kernel
+  label: new
+  first:
+    title: "Cinder kernel drops support for old network cards"
+    text: >-
+      With the next version the Cinder kernel removes drivers for cards from the nineties.
+    link: https://example.com/cinder-kernel
+  second:
+    title: "A tour of the scheduler in the Cinder kernel"
+    text: >-
+      This article explains with many drawings how the Cinder kernel decides which program runs next.
+    link: https://example.org/cinder-kernel
+- id: pangolette-tool
+  label: new
+  first:
+    title: "Pangolette finds unused feature flags in code"
+    text: >-
+      The command-line tool Pangolette lists flags that no program asks for any more.
+    link: https://example.com/pangolette-tool
+  second:
+    title: "Show: a terminal program to tidy up git branches"
+    text: >-
+      Twig lists merged branches and deletes the ones you pick. Written in a weekend, says its author.
+    link: https://example.org/pangolette-tool
+- id: vireo-chess
+  label: new
+  first:
+    title: "Sixteen-year-old wins the Vireo chess open"
+    text: >-
+      Mira Tan won the last game and the tournament. She is the youngest winner so far.
+    link: https://example.com/vireo-chess
+  second:
+    title: "Programme beats masters with half a second per move"
+    text: >-
+      A small neural network plays chess at master level and needs half a second per move on a phone.
+    link: https://example.org/vireo-chess
+- id: lichen-study
+  label: new
+  first:
+    title: "Study: lichens clean the air in cities"
+    text: >-
+      Walls with lichens hold back a fifth of the fine dust, researchers measured in three cities.
+    link: https://example.com/lichen-study
+  second:
+    title: "Cities plant trees against the heat"
+    text: >-
+      Five cities report on how many trees they planted last year, and how many of them are still alive.
+    link: https://example.org/lichen-study
+- id: amber-keyboard
+  label: new
+  first:
+    title: "Amber sells a keyboard without letters"
+    text: >-
+      The keys of the Amber Blank are empty. It is for people who type blind, and costs 160 euros.
+    link: https://example.com/amber-keyboard
+  second:
+    title: "How to clean a mechanical keyboard"
+    text: >-
+      Pull the caps, use a brush, and let everything dry for a day: a guide in six steps.
+    link: https://example.org/amber-keyboard
+- id: delta-ferry
+  label: new
+  first:
+    title: "Ferry line connects Delta and Skerry again"
+    text: >-
+      After eleven years there is a ship between Delta and Skerry again, twice a day in summer.
+    link: https://example.com/delta-ferry
+  second:
+    title: "Electric ferry sets a distance record"
+    text: >-
+      A ferry with batteries has covered 180 kilometres without charging, its shipyard says.
+    link: https://example.org/delta-ferry
+- id: ospreya-funding
+  label: new
+  first:
+    title: "Ospreya collects 25 million for its database"
+    text: >-
+      The start-up Ospreya gets 25 million dollars. It sells a database for time series.
+    link: https://example.com/ospreya-funding
+  second:
+    title: "Why we moved from Ospreya to plain files"
+    text: >-
+      A developer tells how his team replaced a time series database with files in object storage and saves
+      money.
+    link: https://example.org/ospreya-funding
+- id: tansy-podcast
+  label: new
+  first:
+    title: "Tansy turns articles into podcasts"
+    text: >-
+      The service Tansy reads out articles with two voices that talk to each other.
+    link: https://example.com/tansy-podcast
+  second:
+    title: "Radio play from 1931 found in an attic"
+    text: >-
+      A recording believed lost has turned up in an attic. The archive will broadcast it in autumn.
+    link: https://example.org/tansy-podcast

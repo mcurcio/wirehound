@@ -1,6 +1,11 @@
 """The command line, as an operator runs it."""
 
+import re
+import runpy
+from collections.abc import Iterator
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 import psycopg
@@ -10,7 +15,14 @@ from fastapi.testclient import TestClient
 import launcher
 from persistence.testing.postgres import fresh_database
 
-EXAMPLES = Path(__file__).parents[1] / "examples"
+ROOT = Path(__file__).parents[1]
+EXAMPLES = ROOT / "examples"
+MODEL_SETTINGS = {
+    "STORY_DESK_MODEL_BASE_URL": "http://127.0.0.1:9/v1",  # nobody is there
+    "STORY_DESK_MODEL_API_KEY": "a key",
+    "STORY_DESK_JUDGE_MODEL": "judge-1",
+    "STORY_DESK_EMBED_MODEL": "embed-1",
+}
 
 
 @pytest.fixture
@@ -32,6 +44,8 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SOURCING_FETCHER_URL", "http://fetcher.example")
     monkeypatch.setenv("SOURCING_SOURCE_LIST", str(EXAMPLES / "sources.yaml"))
     monkeypatch.setenv("FETCHER_USER_AGENT", "a test")
+    for setting, value in MODEL_SETTINGS.items():
+        monkeypatch.setenv(setting, value)
     monkeypatch.setenv("CONSUMER_API_CONSUMERS_FILE", str(consumers))
     monkeypatch.setenv("CONSUMER_API_FEED_ID", "urn:example:news")
     monkeypatch.setenv("CONSUMER_API_PUBLIC_URL", "http://news.example")
@@ -183,3 +197,53 @@ def test_a_bad_entry_is_told_with_its_line(tmp_path: Path, capsys: pytest.Captur
     assert launcher.main(["check-sources", str(listed)]) == 1
 
     assert capsys.readouterr().err.startswith(f"{listed}:2: ")
+
+
+@pytest.fixture
+def model_stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The model's stand-in of the example stack, and Story desk's settings for it."""
+    stub = runpy.run_path(str(EXAMPLES / "model-stub/server.py"))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), stub["Model"])
+    Thread(target=server.serve_forever, daemon=True).start()
+    for setting, value in MODEL_SETTINGS.items():
+        monkeypatch.setenv(setting, value)
+    monkeypatch.setenv("STORY_DESK_MODEL_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    yield
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.usefixtures("model_stub")
+def test_evaluate_placement_prints_what_the_judge_gets_wrong(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no database, and with the pairs of this checkout."""
+    monkeypatch.chdir(ROOT)
+    assert launcher.main(["evaluate-placement"]) == 0
+    said = capsys.readouterr().out
+    assert said.startswith("judge judge-1, embeddings embed-1, nearest_k 5, max_distance 0.35, 45 pairs\n")
+    assert re.search(r"^wrong split  tidewater-release: same, judged new$", said, re.MULTILINE), "it compares words"
+    assert re.search(r"^[0-9]+ wrong joins \(news lost\), [0-9]+ wrong splits \(news repeated\)$", said, re.MULTILINE)
+
+
+def test_evaluate_placement_says_why_it_cannot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert launcher.main(["evaluate-placement"]) == 1
+    said = capsys.readouterr().err
+    assert all(f"  {setting}: " in said for setting in MODEL_SETTINGS)
+    assert "DATABASE" not in said
+
+    for setting, value in MODEL_SETTINGS.items():
+        monkeypatch.setenv(setting, value)
+    assert launcher.main(["evaluate-placement", "--pairs", str(tmp_path / "none.yaml")]) == 1
+    assert capsys.readouterr().err.startswith(f"{tmp_path / 'none.yaml'}: cannot be read: ")
+
+    assert (
+        launcher.main(["evaluate-placement", "--pairs", str(ROOT / "services/story_desk/evaluation/pairs.yaml")]) == 1
+    )
+    assert capsys.readouterr().err.endswith("the model endpoint is unavailable\n")
+
+    monkeypatch.setenv("STORY_DESK_TRACING", "langfuse")
+    assert launcher.main(["evaluate-placement"]) == 1
+    assert "\n  Value error, STORY_DESK_TRACING=langfuse needs STORY_DESK_LANGFUSE_HOST" in capsys.readouterr().err

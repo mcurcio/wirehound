@@ -38,20 +38,22 @@ def titles_of(evidence: ItemEvidence) -> tuple[frozenset[Version], ...]:
     return tuple(versions_named(title) for _, title in titles_since(evidence))
 
 
-def told_apart(story: Sequence[Set[Version]], arrived: ItemEvidence) -> bool:
+def told_apart(story: Sequence[Set[Version]], arrived: ItemEvidence, *, held_at: int | None = None) -> bool:
     """Whether what has arrived cannot be ``story``'s news, the story given by the versions each title in it names: a
     title that arrived names versions that no title of the story does, and shares none with one of them.
 
     Title by title, never the versions of several titles in one set, and one such title of the story is enough. A story
     of ``1.2.304`` that a title naming both ``1.2.304`` and ``1.2.305`` has joined is still not ``1.2.305``'s.
 
-    Of an item's titles only the newest that name a version speak for it. The others lag behind: a page its source has
-    moved on from, or a source that no longer lists the address. And versions the story has a title of already are no
-    news to it, so an item is never told apart from the story it is in, even when its own titles disagree."""
+    Not all of an item's titles speak for it: some lag behind, like a page its source has moved on from, or a source
+    that no longer lists the address. To a story of others the newest that name a version speak. To the one that holds
+    the item's last text, at the revision ``held_at``, every title newer than that speaks: a revision that was never
+    handled can have brought the news. And versions the story has a title of already are no news to it, so an item is
+    never told apart from the story it is in, even when its own titles disagree."""
     named = [(since, versions) for since, title in titles_since(arrived) if (versions := versions_named(title))]
-    newest = max((since for since, _ in named), default=0)
+    first = held_at + 1 if held_at is not None else max((since for since, _ in named), default=0)
     return any(
         versions not in story and any(held and held.isdisjoint(versions) for held in story)
         for since, versions in named
-        if since == newest
+        if since >= first
     )

@@ -4,6 +4,7 @@
 ``<cli> migrate <service>``                      apply the service's Alembic revisions, then exit
 ``<cli> prune-replies <service> --older-than-days D``  forget the replies stored longer ago than that, then exit
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
+``<cli> evaluate-placement [--pairs FILE]``      measure Story desk's judgement on labelled pairs, then exit
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``; the Fetcher has no database, so
 ``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never its value. So does a
@@ -23,7 +24,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from primitives.errors import UnusableFile
+from primitives.errors import Unavailable, UnusableFile
 
 type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api"]
 type _MigratedService = Literal["sourcing", "story-desk", "consumer-api"]
@@ -38,13 +39,17 @@ _SETTINGS: Final[dict[ServiceArg, str]] = {
 
 _PORT: Final = 8000
 
+_PAIRS: Final = Path("services/story_desk/evaluation/pairs.yaml")
+"""In a checkout of the project; the image does not hold it."""
+
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse ``argv`` (``sys.argv[1:]`` when ``None``) and run the command; the exit status."""
     arguments = _parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    # It logs every request's URL, and a private feed's URL is a credential.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # They log every request's URL, and a private feed's URL is a credential. The model client brings the second.
+    for client in ("httpx", "httpx2"):
+        logging.getLogger(client).setLevel(logging.WARNING)
     match arguments.command:
         case "serve":
             return _serve(arguments.service, host=arguments.host, port=arguments.port)
@@ -52,6 +57,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _migrate(arguments.service)
         case "prune-replies":
             return _prune_replies(arguments.service, older_than=timedelta(days=arguments.older_than_days))
+        case "evaluate-placement":
+            return _evaluate_placement(arguments.pairs)
         case _:
             return _check_sources(arguments.file)
 
@@ -80,6 +87,13 @@ def _parser() -> argparse.ArgumentParser:
 
     check = commands.add_parser("check-sources", help="check a source list, then exit")
     check.add_argument("file", type=Path)
+
+    evaluate = commands.add_parser(
+        "evaluate-placement",
+        help="ask the configured models about labelled pairs of items and print what they get wrong, then exit "
+        "(Story desk's model settings from the environment; every pair costs a few model calls)",
+    )
+    evaluate.add_argument("--pairs", type=Path, default=_PAIRS, help="the file of pairs (default: %(default)s)")
     return parser
 
 
@@ -158,6 +172,17 @@ def _check_sources(file: Path) -> int:
     return 0
 
 
+def _evaluate_placement(pairs: Path) -> int:
+    main_module = import_module("story_desk.main")
+    try:
+        print(main_module.evaluate_placement(main_module.JudgementSettings(), pairs))
+    except ValidationError as error:
+        return _fail(_unusable("story-desk", error))
+    except (UnusableFile, Unavailable) as error:
+        return _fail(str(error))
+    return 0
+
+
 def _package(service: ServiceArg) -> str:
     return service.replace("-", "_")
 
@@ -173,5 +198,6 @@ def _unusable(service: ServiceArg, error: ValidationError) -> str:
     lines = [f"{service} cannot start:"]
     for problem in problems:
         name = "_".join(map(str, problem["loc"])).upper()
-        lines.append(f"  {_env_prefix(service)}{name}: {problem['msg']}")
+        # A rule about several settings is nobody's own; its message names them.
+        lines.append(f"  {_env_prefix(service)}{name}: {problem['msg']}" if name else f"  {problem['msg']}")
     return "\n".join(lines)

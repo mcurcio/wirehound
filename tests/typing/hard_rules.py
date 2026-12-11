@@ -14,7 +14,7 @@ from contracts.internal.events import Member
 from contracts.published import Lead
 from models.port import JudgeTask, ModelPort, PromptRef
 from primitives.result import Err, Ok
-from story_desk.domain.headline import HeadlineAnswer
+from story_desk.domain.headline import HeadlineAnswer, StoryWords
 
 
 def rule_checked_line_only_from_check_line(raw: UntrustedText) -> None:
@@ -48,8 +48,9 @@ def rule_unchecked_text_never_reaches_a_published_field(raw: UntrustedText, text
     """Contract fields typed CheckedLine/CheckedLink refuse plain and untrusted strings at construction."""
     Lead(url=text, publisher=Host("example.com"), readable=True)  # type: ignore[arg-type]
     Lead(url=raw, publisher=Host("example.com"), readable=True)  # type: ignore[arg-type]
-    HeadlineAnswer(headline=text)  # type: ignore[arg-type]
-    HeadlineAnswer(headline=raw)
+    HeadlineAnswer(headline=text, summary=())  # type: ignore[arg-type]
+    HeadlineAnswer(headline=raw, summary=(raw,))
+    StoryWords(headline=raw, summary=())  # type: ignore[arg-type]
 
 
 async def rule_judge_has_no_tools(port: ModelPort, data: UntrustedText) -> None:
