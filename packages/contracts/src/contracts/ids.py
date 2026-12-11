@@ -12,8 +12,9 @@ EventId = NewType("EventId", UUID)
 """An envelope's id: UUIDv7, the key of the stored reply (interfaces §2 rule 2). Never an effect's key."""
 
 StoryId = NewType("StoryId", UUID)
-"""UUIDv5 made by Story desk from what founded the story (``story_desk.domain.identity``), so founding it again from the
-same events gives the same id; stable for good."""
+"""UUIDv5 made by Story desk from the item that founded the story (``story_desk.domain.identity``); stable for good.
+Which of two items founds a story they share depends on which was handled first, so a desk that has lost its stories
+reads them back from ``stories``: it cannot make them again."""
 
 ItemId = NewType("ItemId", str)
 """Lower-case hex SHA-256 of the item's checked (normalised) link: the address, for good. What the address says can

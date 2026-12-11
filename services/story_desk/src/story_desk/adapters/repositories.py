@@ -14,6 +14,7 @@ from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, Member
 from contracts.published import Lead
+from contracts.versions import Version
 from models.port import Vector
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
@@ -21,7 +22,6 @@ from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 from story_desk.adapters.tables import SHARED, HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow
 from story_desk.domain.story import Story
-from story_desk.domain.versions import Version
 from story_desk.ports import Near, ReadyItem
 
 _LINE: Final = TypeAdapter(CheckedLine)
@@ -137,6 +137,7 @@ def _story(row: StoryRow) -> Story:
             Member(
                 item_id=ItemId(member.item_id),
                 revision=member.revision,
+                readable=member.readable,
                 source_id=SourceId(member.source_id),
                 publisher=Host(member.publisher),
                 link=_LINK.validate_python(member.link),
@@ -179,6 +180,7 @@ class SqlStories:
                         story_id=story.story_id,
                         item_id=member.item_id,
                         revision=member.revision,
+                        readable=member.readable,
                         source_id=member.source_id,
                         publisher=member.publisher,
                         link=member.link,
@@ -201,7 +203,7 @@ class PgVectorIndex:
     async def get(self, story_id: StoryId) -> Near | None:
         raise NotImplementedError
 
-    async def put(self, story_id: StoryId, vector: Vector, versions: frozenset[Version]) -> None:
+    async def put(self, story_id: StoryId, vector: Vector, versions: tuple[frozenset[Version], ...]) -> None:
         raise NotImplementedError
 
     async def one_at_a_time(self) -> None:

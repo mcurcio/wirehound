@@ -14,6 +14,7 @@ from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, Url
 from contracts.internal.events import ArticleTarget, ReadmeTarget
 from contracts.internal.fetch import Entry, GitHubRepo
+from contracts.versions import told_apart, versions_named
 from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
@@ -131,21 +132,25 @@ def kept_text(text: UntrustedText, *, max_bytes: int) -> UntrustedText:
 
 @final
 @dataclass(frozen=True, slots=True)
-class HeldText:
+class HeldEvidence:
     """What is held of an item's evidence, as far as the next revision depends on it."""
 
     revision: int
+    title: UntrustedText
     text: UntrustedText
+    readable: bool
 
 
-def revision_of(text: UntrustedText, *, readable: bool, held: HeldText | None) -> int | None:
-    """The ``ItemEvidence.revision`` of what a fetch found, or ``None`` when it says nothing new.
+def revision_of(title: UntrustedText, text: UntrustedText, *, readable: bool, held: HeldEvidence | None) -> int | None:
+    """The ``ItemEvidence.revision`` of what a fetch found, or ``None`` when the address says nothing new.
 
-    A page that could not be read is revision 0, and only when nothing is held: one that could be read before keeps its
-    text. The first text is 1 whatever came before it; another text than the held one is one more. Whether that other
-    text is news is not decided here."""
-    if not readable:
-        return 0 if held is None else None
-    if held is None or held.revision == 0:
+    The first of an address is 1, read or not. After that a page that was read is compared whole, title and text. One
+    that could not be read changes nothing, unless its title names another version: an unreadable page's title is often
+    its sign-in wall's, and only a version says by itself that something new is there."""
+    if held is None:
         return 1
-    return None if text == held.text else held.revision + 1
+    if readable:
+        new = not held.readable or (title, text) != (held.title, held.text)
+    else:
+        new = told_apart(versions_named(title), versions_named(held.title))
+    return held.revision + 1 if new else None

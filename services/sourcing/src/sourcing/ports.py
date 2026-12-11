@@ -65,7 +65,7 @@ class StoredItem:
     source_id: SourceId
     publisher: Host
     evidence_revision: int | None
-    """``None`` before any fetch was answered; 0 while the page could not be read."""
+    """``None`` before any fetch was answered."""
 
 
 @final

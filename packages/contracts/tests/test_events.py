@@ -87,7 +87,9 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
             summary=(_line("What happened"), _line("Why it matters")),
             lead=Lead(url=LINK, publisher=PUBLISHER, readable=True),
             lead_item_id=ITEM,
-            members=(Member(item_id=ITEM, revision=1, source_id=SOURCE, publisher=PUBLISHER, link=LINK),),
+            members=(
+                Member(item_id=ITEM, revision=1, readable=True, source_id=SOURCE, publisher=PUBLISHER, link=LINK),
+            ),
             first_seen=NOW,
             last_seen=NOW,
         ),
@@ -177,7 +179,7 @@ FIRST_RELEASE: tuple[tuple[EventType, dict[str, Any]], ...] = (
     ),
     (
         "news.item.evidence.v1",
-        {"itemId": ITEM, "revision": 0, "title": "A title", "text": "", "readable": False, "fetchedAt": AT},
+        {"itemId": ITEM, "revision": 1, "title": "A title", "text": "", "readable": False, "fetchedAt": AT},
     ),
     (
         "news.story.changed.v1",
@@ -187,7 +189,10 @@ FIRST_RELEASE: tuple[tuple[EventType, dict[str, Any]], ...] = (
             "headline": "A headline",
             "lead": {"url": LINK, "publisher": PUBLISHER, "readable": True},
             "leadItemId": ITEM,
-            "members": [{"itemId": ITEM, "revision": 1, "sourceId": SOURCE, "publisher": PUBLISHER, "link": LINK}],
+            "members": [
+                {"itemId": ITEM, "revision": 1, "readable": True}
+                | {"sourceId": SOURCE, "publisher": PUBLISHER, "link": LINK}
+            ],
             "firstSeen": AT,
             "lastSeen": AT,
         },
@@ -225,9 +230,9 @@ def test_a_newer_senders_event_is_understood(event_type: EventType, data: dict[s
     assert model.model_validate_json(json.dumps(_with_more(data))) == model.model_validate_json(json.dumps(data))
 
 
-@pytest.mark.parametrize(("revision", "readable"), [(0, True), (1, False), (-1, False)])
-def test_a_revision_counts_texts_and_nothing_else(revision: int, readable: bool) -> None:
-    fields = {"itemId": ITEM, "revision": revision, "title": "", "text": "", "readable": readable, "fetchedAt": AT}
+@pytest.mark.parametrize(("revision", "text", "readable"), [(0, "", True), (-1, "", False), (1, "a text", False)])
+def test_evidence_that_cannot_be_is_refused(revision: int, text: str, readable: bool) -> None:
+    fields = {"itemId": ITEM, "revision": revision, "title": "", "text": text, "readable": readable, "fetchedAt": AT}
     with pytest.raises(ValidationError):
         ItemEvidence.model_validate_json(json.dumps(fields))
 

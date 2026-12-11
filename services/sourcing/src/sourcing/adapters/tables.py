@@ -63,7 +63,7 @@ class SightingRow(SourcingBase, AuditMixin):
 
 
 class EvidenceRow(SourcingBase, AuditMixin):
-    """An item's current text; ``revision`` as ``ItemEvidence`` counts it."""
+    """What an item's address says now; ``revision`` as ``ItemEvidence`` counts it."""
 
     __tablename__ = "evidence"
 

@@ -75,5 +75,6 @@ def rule_tracer_refuses_untrusted_text(tracer: Tracer, raw: UntrustedText, line:
 
 def rule_ids_do_not_mix(source: SourceId, item: ItemId, link: CheckedLink) -> None:
     """One string-backed id is never accepted where another is expected."""
-    Member(item_id=source, revision=1, source_id=source, publisher=Host("example.com"), link=link)  # type: ignore[arg-type]
-    Member(item_id=item, revision=1, source_id=source, publisher=Host("example.com"), link=link)
+    publisher = Host("example.com")
+    Member(item_id=source, revision=1, readable=True, source_id=source, publisher=publisher, link=link)  # type: ignore[arg-type]
+    Member(item_id=item, revision=1, readable=True, source_id=source, publisher=publisher, link=link)

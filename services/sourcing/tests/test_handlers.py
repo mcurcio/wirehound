@@ -59,7 +59,7 @@ from sourcing.adapters.repositories import SqlSourcingScope
 from sourcing.adapters.source_file import FileSourceList
 from sourcing.adapters.tables import ItemRow, ReadRow, SightingRow
 from sourcing.app.handlers import FetchDueHandler, ReadDueHandler, TickHandler
-from sourcing.domain.items import MAX_TEXT_BYTES, HeldText, revision_of
+from sourcing.domain.items import MAX_TEXT_BYTES, HeldEvidence, revision_of
 from sourcing.domain.sources import SourceConfig, next_read_of
 from sourcing.ports import EvidenceChanged, EvidenceSame, ReadFailed, ReadSucceeded, SourcingScope, StoredItem
 
@@ -84,7 +84,7 @@ OTHERS: Final = REPOS.model_copy(update={"id": SourceId("others"), "every_minute
 READS: Final = Table[ReadId, ReadSucceeded | ReadFailed]("reads")
 ITEMS: Final = Table[ItemId, StoredItem]("items")
 SIGHTINGS: Final = Table[tuple[ItemId, ReadId], ItemSeen]("sightings")
-EVIDENCE: Final = Table[ItemId, HeldText]("evidence")
+EVIDENCE: Final = Table[ItemId, HeldEvidence]("evidence")
 
 
 class MemoryReads:
@@ -131,10 +131,10 @@ class MemoryItems:
     async def save_evidence(
         self, item_id: ItemId, *, title: UntrustedText, text: UntrustedText, readable: bool, fetched_at: datetime
     ) -> EvidenceChanged | EvidenceSame:
-        revision = revision_of(text, readable=readable, held=self._evidence.get(item_id))
+        revision = revision_of(title, text, readable=readable, held=self._evidence.get(item_id))
         if revision is None:
             return EvidenceSame()
-        self._evidence.put(item_id, HeldText(revision, text))
+        self._evidence.put(item_id, HeldEvidence(revision, title, text, readable))
         return EvidenceChanged(revision)
 
 
@@ -186,12 +186,12 @@ def entries(*links: str | None) -> Ok[FetchResult]:
     return Ok(EntriesResult(kind="listing", final_url=REPOS.url, entries=found))
 
 
-def page(text: str, *, readable: bool = True) -> Ok[FetchResult]:
+def page(text: str, *, title: str = "owner/a: A thing", readable: bool = True) -> Ok[FetchResult]:
     return Ok(
         PageResult(
             kind="readme",
             final_url=Url(A),
-            title=UntrustedText("owner/a: A thing"),
+            title=UntrustedText(title),
             text=UntrustedText(text),
             readable=readable,
         )
@@ -374,7 +374,7 @@ async def test_a_fetched_readme_becomes_evidence_and_a_changed_one_a_revision(ap
     assert (held.link, held.evidence_revision) == (A, 2)
 
 
-async def test_a_page_that_becomes_readable_is_the_first_text_not_another_one(app: App) -> None:
+async def test_an_address_is_told_again_only_when_it_says_something_else(app: App) -> None:
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
     told: list[tuple[int, bool, str]] = []
@@ -392,11 +392,33 @@ async def test_a_page_that_becomes_readable_is_the_first_text_not_another_one(ap
             assert isinstance(evidence, ItemEvidence)
             told.append((evidence.revision, evidence.readable, evidence.text.untrusted_str()))
     assert told == [
-        (0, False, ""),
-        (1, True, "the article"),
-        (2, True, "the article, with a new release"),
-        (3, True, "the article"),
+        (1, False, ""),
+        (2, True, "the article"),
+        (3, True, "the article, with a new release"),
+        (4, True, "the article"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (page("the same text", title="Tool 1.2.304"), page("the same text", title="Tool 1.2.305")),
+        (page("", title="Tool 1.2.304", readable=False), page("", title="Tool 1.2.305", readable=False)),
+        (page("", title="Tool 1.2.304", readable=False), page("a text", title="Tool 1.2.305")),
+        (page("a text", title="Tool 1.2.304"), page("", title="Tool 1.2.305", readable=False)),
+    ],
+    ids=["the-title-alone", "never-readable", "readable-since", "no-longer-readable"],
+)
+async def test_a_new_version_in_the_title_is_told(app: App, before: Ok[FetchResult], after: Ok[FetchResult]) -> None:
+    app.fetcher.listing = entries(A)
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    told: list[tuple[int, str]] = []
+    for answer in (before, before, after, after):
+        app.fetcher.page = answer
+        for evidence in await app.deliver(fetch):
+            assert isinstance(evidence, ItemEvidence)
+            told.append((evidence.revision, evidence.title.untrusted_str()))
+    assert told == [(1, "Tool 1.2.304"), (2, "Tool 1.2.305")]
 
 
 async def test_evidence_is_cut_to_its_cap_and_holds_no_control_characters(app: App) -> None:

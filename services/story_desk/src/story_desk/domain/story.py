@@ -42,12 +42,19 @@ def next_version(held: int | None, now: datetime) -> int:
 
 
 def found(
-    item: Member, lead: Lead, headline: CheckedLine, seen: datetime, follows: StoryId | None, *, now: datetime
+    item: Member,
+    lead: Lead,
+    headline: CheckedLine,
+    seen: datetime,
+    follows: StoryId | None,
+    *,
+    held: bool,
+    now: datetime,
 ) -> Story:
-    """A new story with one member, its lead. Its id comes from that member (``identity.story_id_of``) and nowhere
-    else."""
+    """A new story with one member, its lead. ``held``: another story holds that item already. It decides the id
+    (``identity.story_id_of``); ``follows`` does not say it, because an item's first story can follow another item's."""
     return Story(
-        story_id=story_id_of(item.item_id, item.revision),
+        story_id=story_id_of(item.item_id, item.revision, held=held),
         version=next_version(None, now),
         follows=follows,
         headline=headline,

@@ -45,6 +45,7 @@ from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler
 from story_desk.app.placers import LinkPlacer
 from story_desk.domain.headline import ANY_ITEM_EVENT
 from story_desk.domain.identity import story_id_of
+from story_desk.domain.placement import NewStory
 from story_desk.domain.story import Story, as_event, next_version
 from story_desk.ports import Placement, Placer, ReadyItem, StoryDeskScope
 
@@ -250,13 +251,15 @@ def seen(name: str = "a", *, read: int = 0, source: str = "a-source") -> ItemSee
     )
 
 
-def evidence(name: str = "a", title: str = "A title | Site", *, revision: int = 1, text: str = "text") -> ItemEvidence:
+def evidence(
+    name: str = "a", title: str = "A title | Site", *, revision: int = 1, text: str = "text", readable: bool = True
+) -> ItemEvidence:
     return ItemEvidence(
         item_id=seen(name).item_id,
         revision=revision,
         title=UntrustedText(title),
-        text=UntrustedText(text),
-        readable=revision > 0,
+        text=UntrustedText(text if readable else ""),
+        readable=readable,
         fetched_at=NOW,
     )
 
@@ -271,12 +274,13 @@ async def test_an_item_becomes_a_story_once_both_halves_are_held(
     assert await desk.take(first) == []
     (story,) = await desk.take(second)
 
-    assert (story.story_id, story.version) == (story_id_of(seen().item_id, 1), FIRST)
+    assert (story.story_id, story.version) == (story_id_of(seen().item_id, 1, held=False), FIRST)
     assert (story.headline, story.summary, story.follows) == ("A title", (), None)
     assert (story.lead.url, story.lead.publisher, story.lead.readable) == ("https://example.com/a", "example.com", True)
     assert story.lead_item_id == seen().item_id
     (member,) = story.members
-    assert (member.item_id, member.revision, member.source_id) == (seen().item_id, 1, "a-source")
+    assert (member.item_id, member.source_id) == (seen().item_id, "a-source")
+    assert (member.revision, member.readable) == (1, True)
     assert member.link == "https://example.com/a"
     assert story.first_seen == story.last_seen == NOW
     held = await desk.story_of(seen().item_id)
@@ -315,6 +319,57 @@ async def test_the_same_events_make_the_same_story_in_an_empty_desk() -> None:
     assert made[0] == made[1]
 
 
+@pytest.mark.parametrize(
+    "events",
+    [
+        (seen(), evidence(), evidence(revision=2)),
+        (seen(), evidence(revision=2), evidence()),
+        (evidence(), evidence(revision=2), seen()),
+        (seen(), evidence(title="Ask @someone"), evidence(revision=2)),
+    ],
+    ids=["in-order", "newer-first", "sighting-last", "waited-until-the-newer-one"],
+)
+async def test_an_items_first_story_has_one_id_whichever_text_founded_it(
+    desk: Desk, events: tuple[ItemSeen | ItemEvidence, ...]
+) -> None:
+    """The order is the timing's: the hop has several events of a partition handled at once, and an item can wait."""
+    told = [story for event in events for story in await desk.take(event)]
+    assert [story.story_id for story in told] == [story_id_of(seen().item_id, 1, held=False)]
+
+
+async def test_a_page_that_could_not_be_read_founds_a_story_by_its_title(desk: Desk) -> None:
+    await desk.take(seen())
+    (story,) = await desk.take(evidence(readable=False))
+    (member,) = story.members
+    assert (member.revision, member.readable, story.lead.readable) == (1, False, False)
+    assert story.story_id == story_id_of(seen().item_id, 1, held=False)
+    held = await desk.story_of(seen().item_id)
+    assert held is not None
+    assert held.members == story.members, "what tells a first text from another one is kept"
+
+
+class Follower:
+    """Founds a story that follows another item's, as a judge that calls it a development would."""
+
+    def __init__(self, follows: StoryId) -> None:
+        self._follows = follows
+
+    async def place(self, item: ReadyItem, held_story: StoryId | None, attempt: int) -> Placement:
+        placed = await LinkPlacer().place(item, held_story, attempt)
+        return replace(placed, outcome=NewStory(follows=self._follows))
+
+
+async def test_an_items_first_story_can_follow_another_items(units: UnitOfWork[StoryDeskScope]) -> None:
+    followed = story_id_of(seen("b").item_id, 1, held=False)
+    desk = Desk(units, Follower(followed))
+    await desk.take(seen())
+    (story,) = await desk.take(evidence(revision=2))
+    assert (story.follows, story.story_id) == (followed, story_id_of(seen().item_id, 1, held=False))
+    held = await desk.story_of(seen().item_id)
+    assert held is not None
+    assert held.follows == followed
+
+
 async def test_an_item_with_two_texts_is_in_two_stories_and_the_newest_is_its_own(desk: Desk) -> None:
     """The stories a changed page makes; that they are made is S2's."""
     await desk.take(seen())
@@ -326,7 +381,7 @@ async def test_an_item_with_two_texts_is_in_two_stories_and_the_newest_is_its_ow
         assert held is not None
         newer = member.model_copy(update={"revision": 2})
         await scope.stories.save(
-            replace(held, story_id=story_id_of(member.item_id, 2), follows=held.story_id, members=(newer,))
+            replace(held, story_id=story_id_of(member.item_id, 2, held=True), follows=held.story_id, members=(newer,))
         )
 
     await desk.look(follow)
@@ -337,9 +392,9 @@ async def test_an_item_with_two_texts_is_in_two_stories_and_the_newest_is_its_ow
 
 async def test_what_the_source_says_is_held_with_the_sighting(desk: Desk) -> None:
     await desk.take(seen())
-    ready = await desk.look(lambda scope: scope.held.ready(seen().item_id, arriving=evidence(revision=0, text="")))
+    ready = await desk.look(lambda scope: scope.held.ready(seen().item_id, arriving=evidence(readable=False)))
     assert ready is not None
-    assert (ready.revision, ready.readable) == (0, False)
+    assert (ready.revision, ready.readable) == (1, False)
     said = ready.sighting
     assert said.title.untrusted_str() == "a <b>as listed</b>"
     assert said.excerpt is not None

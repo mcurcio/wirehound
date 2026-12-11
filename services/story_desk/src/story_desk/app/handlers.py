@@ -132,7 +132,8 @@ class _Desk:
             case NewStory(follows=follows):
                 if placement.headline is None:
                     raise ValueError("a new story needs a headline")
-                story = self._found(item, placement.headline, follows)
+                held = await scope.stories.story_of_item(item_id) is not None
+                story = self._found(item, placement.headline, follows, held=held)
                 await scope.stories.save(story)
                 await scope.waiting.done(item_id)
                 return [story]
@@ -144,12 +145,13 @@ class _Desk:
             case _:
                 assert_never(placement.outcome)
 
-    def _found(self, item: ReadyItem, headline: CheckedLine, follows: StoryId | None) -> Story:
+    def _found(self, item: ReadyItem, headline: CheckedLine, follows: StoryId | None, *, held: bool) -> Story:
         first, now = item.sighting, self._clock.now()
         story = found(
             Member(
                 item_id=first.item_id,
                 revision=item.revision,
+                readable=item.readable,
                 source_id=first.source_id,
                 publisher=first.publisher,
                 link=first.link,
@@ -158,6 +160,7 @@ class _Desk:
             headline,
             first.sighted_at,
             follows,
+            held=held,
             now=now,
         )
         return sighted(story, item.last_sighted_at, now=now)

@@ -99,22 +99,23 @@ class ItemEvidence(EventPayload):
     event_type: ClassVar[EventType] = "news.item.evidence.v1"
     event_topic: ClassVar[LogicalTopic] = "items"
     item_id: ItemId
-    revision: int = Field(ge=0)
-    """Counts the texts read at the address: 0 while none could be read, 1 for the first one, +1 each time a re-fetch
-    finds another. So "the first text arrived" (0 to 1) and "the text changed" (1 to 2) are told apart by the number
-    alone, whichever of the events a reader gets and in whatever order. A page that cannot be read any more changes
-    nothing: no event."""
+    revision: int = Field(ge=1)
+    """Counts what the address has said, from 1: one more each time a fetch finds that it says something else
+    (``sourcing.domain.items.revision_of``). A page that was read says its title and its text, so another one of either
+    is something else. Of a page that could not be read only a title is known: it is something else when it names
+    another version (``contracts.versions.told_apart``), and nothing new otherwise, so a page that can no longer be read
+    sends no event. Whether something else is news is Story desk's to decide."""
     title: UntrustedText
     text: UntrustedText
-    """Capped (placeholder 256 KiB) below the broker's message limit; empty at revision 0."""
+    """Capped (placeholder 256 KiB) below the broker's message limit; empty when the page could not be read."""
     readable: bool
-    """Whether ``text`` was read: ``False`` at revision 0, and only there."""
+    """Whether ``text`` was read. With :attr:`Member.readable` it tells the first text of an address from another."""
     fetched_at: Instant
 
     @model_validator(mode="after")
-    def _a_revision_is_a_text(self) -> Self:
-        if self.readable != (self.revision > 0):
-            raise ValueError("revision 0 is the unreadable page, and only that")
+    def _a_text_was_read(self) -> Self:
+        if not self.readable and self.text.untrusted_str():
+            raise ValueError("a page that could not be read has no text")
         return self
 
     def subject(self) -> str:
@@ -126,12 +127,14 @@ MAX_SUMMARY_LINES: Final = 3
 
 @final
 class Member(WireModel):
-    """One item in a story. ``(item_id, revision)`` names what of it is there: an address whose text changed for good is
-    in two stories, the old text in one and the new in the one that follows it."""
+    """One item in a story. ``(item_id, revision)`` names what of it is there: an address that changed for good is in
+    two stories, what it said before in one and what it says now in the one that follows it."""
 
     item_id: ItemId
-    revision: int = Field(ge=0)
-    """``ItemEvidence.revision`` of the item's newest text this story holds."""
+    revision: int = Field(ge=1)
+    """``ItemEvidence.revision`` of the newest of the item this story holds."""
+    readable: bool
+    """Whether that was a text. ``False``: the item is here by its title alone, so a text that arrives is its first."""
     source_id: SourceId
     publisher: Host
     link: CheckedLink

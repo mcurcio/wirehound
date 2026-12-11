@@ -17,7 +17,7 @@ from sourcing.domain.items import (
     MAX_EXCERPT_BYTES,
     MAX_TITLE_BYTES,
     EntryRefusal,
-    HeldText,
+    HeldEvidence,
     evidence_target,
     item_id_of,
     kept_text,
@@ -173,22 +173,31 @@ def test_what_a_source_says_of_an_entry_is_kept_to_a_bound() -> None:
     assert (second.title, second.excerpt) == (UntrustedText(""), None)
 
 
+def held(revision: int, title: str, text: str | None) -> HeldEvidence:
+    return HeldEvidence(revision, UntrustedText(title), UntrustedText(text or ""), readable=text is not None)
+
+
 @pytest.mark.parametrize(
-    ("held", "readable", "revision"),
+    ("before", "title", "text", "revision"),
     [
-        (None, False, 0),
-        (None, True, 1),
-        (HeldText(0, UntrustedText("")), False, None),
-        (HeldText(0, UntrustedText("")), True, 1),
-        (HeldText(1, UntrustedText("a text")), True, None),
-        (HeldText(1, UntrustedText("another")), True, 2),
-        (HeldText(7, UntrustedText("another")), True, 8),
-        (HeldText(7, UntrustedText("another")), False, None),
+        (None, "Tool 1.2.304", None, 1),
+        (None, "Tool 1.2.304", "a text", 1),
+        (held(1, "Tool 1.2.304", "a text"), "Tool 1.2.304", "a text", None),
+        (held(1, "Tool 1.2.304", "a text"), "Tool 1.2.304", "another", 2),
+        (held(7, "Tool 1.2.304", "a text"), "Tool 1.2.305", "a text", 8),
+        (held(1, "A title", "a text"), "Another title", "a text", 2),
+        (held(1, "Tool 1.2.304", None), "Tool 1.2.304", "a text", 2),
+        (held(1, "Tool 1.2.304", None), "Tool 1.2.304", "", 2),
+        (held(1, "Tool 1.2.304", None), "Tool 1.2.305", None, 2),
+        (held(1, "Sign in", None), "Sign in, please", None, None),
+        (held(1, "Tool 1.2.304", None), "Sign in", None, None),
+        (held(1, "Tool 1.2.304", "a text"), "Sign in", None, None),
+        (held(1, "Tool 1.2.304", "a text"), "Tool 1.2.305", None, 2),
     ],
 )
-def test_a_revision_counts_the_texts_read(held: HeldText | None, readable: bool, revision: int | None) -> None:
-    assert revision_of(UntrustedText("a text"), readable=readable, held=held) == revision
-
-
-def test_an_empty_page_that_was_read_is_a_text() -> None:
-    assert revision_of(UntrustedText(""), readable=True, held=HeldText(0, UntrustedText(""))) == 1
+def test_a_revision_counts_what_an_address_has_said(
+    before: HeldEvidence | None, title: str, text: str | None, revision: int | None
+) -> None:
+    """``text`` is ``None`` for a page that could not be read."""
+    given = UntrustedText(title), UntrustedText(text or "")
+    assert revision_of(*given, readable=text is not None, held=before) == revision

@@ -1,7 +1,7 @@
 """Story desk's tables (``story_desk/migrations``), all with audit columns: ``held_sightings`` ((item_id, read_id)
 pk) · ``held_evidence`` (item_id pk, version: the evidence's revision) · ``stories`` (story_id pk, version, headline,
-lead, first/last seen) · ``members`` ((story_id, item_id) pk, (item_id, revision) unique, link) · ``story_vectors``
-(story_id pk, vector, model, versions; S2) · the shared tables."""
+lead, first/last seen) · ``members`` ((story_id, item_id) pk, (item_id, revision) unique, readable, link) ·
+``story_vectors`` (story_id pk, vector, model, versions: a list per title; S2) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
@@ -51,8 +51,8 @@ class HeldEvidenceRow(StoryDeskBase, AuditMixin, VersionedMixin):
 
 
 class MemberRow(StoryDeskBase, AuditMixin):
-    """An item's place in a story. A text (``item_id``, ``revision``) belongs to one story, so no text is placed
-    twice; an item whose text changed for good has a row in the story that follows too."""
+    """An item's place in a story. What its address said (``item_id``, ``revision``) belongs to one story, so nothing
+    is placed twice; an item whose address changed for good has a row in the story that follows too."""
 
     __tablename__ = "members"
     __table_args__ = (UniqueConstraint("item_id", "revision", name="uq_members_item_id_revision"),)
@@ -60,7 +60,8 @@ class MemberRow(StoryDeskBase, AuditMixin):
     story_id: Mapped[UUID] = mapped_column(ForeignKey("stories.story_id"), primary_key=True)
     item_id: Mapped[str] = mapped_column(primary_key=True)
     revision: Mapped[int]
-    """Of the item's newest text this story holds."""
+    """The newest of the item this story holds; ``readable``: whether that was a text."""
+    readable: Mapped[bool]
     source_id: Mapped[str]
     publisher: Mapped[str]
     link: Mapped[str]

@@ -1,7 +1,7 @@
 """Story desk's ports (interfaces §8), and ``HeldItemRepository``: an item's sighting and its evidence are two events,
 so the first to come has to be kept until the other does."""
 
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol, final
@@ -10,11 +10,11 @@ from checked_line.line import CheckedLine
 from checked_line.untrusted import UntrustedText
 from contracts.ids import ItemId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen
+from contracts.versions import Version, told_apart
 from models.port import Vector
 from persistence.ports import TransactionScope, WaitingWork
 from story_desk.domain.placement import PlacementError, PlacementStep
 from story_desk.domain.story import Story
-from story_desk.domain.versions import Version
 
 
 @final
@@ -25,7 +25,7 @@ class ReadyItem:
     sighting: ItemSeen
     """The first one, by the time of the sighting."""
     revision: int
-    """The evidence's: which text of the item this is, 0 for none."""
+    """The evidence's: which of the things its address has said this is."""
     title: UntrustedText
     text: UntrustedText
     readable: bool
@@ -87,12 +87,17 @@ class Near:
     """A story an item could belong to."""
 
     story_id: StoryId
-    versions: frozenset[Version]
-    """Every version named in a title of its members: what ``domain.versions.told_apart`` asks about."""
+    versions: tuple[frozenset[Version], ...]
+    """The versions each title in it names, a set per title and never one set of them all: see :meth:`told_apart`."""
+
+    def told_apart(self, named: Set[Version]) -> bool:
+        """Whether a title naming ``named`` cannot be this story's news: one of its titles is about another version. One
+        is enough. A story of ``1.2.304`` that a looser title (``1.2``) has joined is still not ``1.2.305``'s."""
+        return any(told_apart(named, title) for title in self.versions)
 
 
 class MeaningIndex(Protocol):
-    """What an item is compared with: one vector and the named versions per story (S2). Its only owner."""
+    """What an item is compared with: one vector and its titles' versions per story (S2). Its only owner."""
 
     async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[Near, ...]:
         """The ``k`` stories nearest to ``vector``, the nearest first, none farther than ``max_distance``."""
@@ -102,7 +107,7 @@ class MeaningIndex(Protocol):
         """``None`` for a story with no vector: one placed before there was an index, or without a model."""
         ...
 
-    async def put(self, story_id: StoryId, vector: Vector, versions: frozenset[Version]) -> None:
+    async def put(self, story_id: StoryId, vector: Vector, versions: tuple[frozenset[Version], ...]) -> None:
         """Insert or replace."""
         ...
 

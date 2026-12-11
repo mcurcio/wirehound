@@ -84,6 +84,7 @@ def upgrade() -> None:
         sa.Column("story_id", sa.Uuid(), nullable=False),
         sa.Column("item_id", sa.String(), nullable=False),
         sa.Column("revision", sa.Integer(), nullable=False),
+        sa.Column("readable", sa.Boolean(), nullable=False),
         sa.Column("source_id", sa.String(), nullable=False),
         sa.Column("publisher", sa.String(), nullable=False),
         sa.Column("link", sa.String(), nullable=False),

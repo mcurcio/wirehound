@@ -16,7 +16,7 @@ from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
 from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
-from sourcing.domain.items import HeldText, revision_of
+from sourcing.domain.items import HeldEvidence, revision_of
 from sourcing.ports import EvidenceChanged, EvidenceSame, ReadFailed, ReadSucceeded, StoredItem
 
 _LINK: TypeAdapter[CheckedLink] = TypeAdapter(CheckedLink)
@@ -114,8 +114,12 @@ class SqlItemRepository:
         self, item_id: ItemId, *, title: UntrustedText, text: UntrustedText, readable: bool, fetched_at: datetime
     ) -> EvidenceChanged | EvidenceSame:
         held = await self._session.get(EvidenceRow, item_id)
-        kept = None if held is None else HeldText(held.revision, UntrustedText(held.text))
-        revision = revision_of(text, readable=readable, held=kept)
+        kept = (
+            None
+            if held is None
+            else HeldEvidence(held.revision, UntrustedText(held.title), UntrustedText(held.text), held.readable)
+        )
+        revision = revision_of(title, text, readable=readable, held=kept)
         if revision is None:
             return EvidenceSame()
         if held is None:

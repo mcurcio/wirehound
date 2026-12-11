@@ -44,7 +44,7 @@ async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
         "title": "Ask @someone",
         "sightedAt": "2026-01-02T03:04:00Z",
     }
-    evidence = {"itemId": item, "revision": 0, "title": "Ask @someone", "text": "", "readable": False}
+    evidence = {"itemId": item, "revision": 1, "title": "Ask @someone", "text": "", "readable": False}
     evidence |= {"fetchedAt": "2026-01-02T03:04:00Z"}
     with fresh_database() as url:
         upgrade_to_head(url, MIGRATIONS)
