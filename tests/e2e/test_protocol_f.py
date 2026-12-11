@@ -8,7 +8,7 @@ import pytest
 from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, ReadId, SourceId
-from contracts.internal.events import ItemEvidence, ItemSeen
+from contracts.internal.events import ItemEvidence, ItemSeen, SourceTitle
 from primitives.result import Ok
 
 if TYPE_CHECKING:
@@ -47,12 +47,11 @@ def test_an_invalid_payload_is_dead_lettered_and_the_partition_moves_on(stack: "
         ItemEvidence(
             item_id=item_id,
             revision=1,
-            source_title=valid.title,
-            source_title_since=1,
+            source_titles=(SourceTitle(source_id=valid.source_id, title=valid.title, since=1),),
             title=UntrustedText("protocol-f/valid: a title"),
+            title_since=1,
             text=UntrustedText("a text"),
             readable=True,
-            fetched_at=NOW,
         )
     )
 

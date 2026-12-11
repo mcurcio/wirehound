@@ -20,6 +20,7 @@ from contracts.internal.events import (
     Member,
     ReadDue,
     ReadmeTarget,
+    SourceTitle,
     StoryChanged,
     Tick,
 )
@@ -72,12 +73,11 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
         ItemEvidence(
             item_id=ITEM,
             revision=2,
-            source_title=UntrustedText("The title a source gives"),
-            source_title_since=1,
+            source_titles=(SourceTitle(source_id=SOURCE, title=UntrustedText("The title a source gives"), since=2),),
             title=UntrustedText("A <b>title</b>"),
+            title_since=1,
             text=UntrustedText("line one\nline two é"),
             readable=True,
-            fetched_at=NOW,
         ),
         ITEM,
     ),
@@ -181,8 +181,8 @@ FIRST_RELEASE: tuple[tuple[EventType, dict[str, Any]], ...] = (
     ),
     (
         "news.item.evidence.v1",
-        {"itemId": ITEM, "revision": 1, "sourceTitle": "A title", "sourceTitleSince": 1}
-        | {"title": "", "text": "", "readable": False, "fetchedAt": AT},
+        {"itemId": ITEM, "revision": 1, "sourceTitles": [{"sourceId": SOURCE, "title": "A title", "since": 1}]}
+        | {"title": "", "titleSince": 1, "text": "", "readable": False},
     ),
     (
         "news.story.changed.v1",
@@ -233,13 +233,27 @@ def test_a_newer_senders_event_is_understood(event_type: EventType, data: dict[s
     assert model.model_validate_json(json.dumps(_with_more(data))) == model.model_validate_json(json.dumps(data))
 
 
+def _called(since: int) -> dict[str, Any]:
+    return {"sourceId": SOURCE, "title": "A title", "since": since}
+
+
 @pytest.mark.parametrize(
-    "wrong", [{"revision": 0}, {"readable": False}, {"sourceTitleSince": 0}, {"sourceTitleSince": 3}], ids=str
+    "wrong",
+    [
+        {"revision": 0},
+        {"readable": False},
+        {"titleSince": 0},
+        {"titleSince": 3},
+        {"sourceTitles": [_called(0)]},
+        {"sourceTitles": [_called(1), _called(3)]},
+    ],
+    ids=str,
 )
 def test_evidence_that_cannot_be_is_refused(wrong: dict[str, Any]) -> None:
-    fields = {"itemId": ITEM, "revision": 2, "sourceTitle": "", "sourceTitleSince": 2}
-    fields |= {"title": "", "text": "a text", "readable": True, "fetchedAt": AT}
-    ItemEvidence.model_validate_json(json.dumps(fields))
+    fields = {"itemId": ITEM, "revision": 2, "sourceTitles": [_called(2)]}
+    fields |= {"title": "", "titleSince": 2, "text": "a text", "readable": True}
+    for right in (fields, fields | {"sourceTitles": []}):
+        ItemEvidence.model_validate_json(json.dumps(right))
     with pytest.raises(ValidationError):
         ItemEvidence.model_validate_json(json.dumps(fields | wrong))
 

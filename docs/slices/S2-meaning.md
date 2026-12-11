@@ -33,38 +33,50 @@ Pinned exactly, like the others. The import rules in the root `pyproject.toml` t
 ## The rules
 
 **Which text it is.** `identity.text_arrival(member, evidence, told_apart=...)` decides, for an item a story holds, with
-`told_apart` from `versions.told_apart(near.versions, titles_of(evidence))`:
+`told_apart` from `versions.told_apart(near.versions, evidence)`:
 
 | Answer | What happens |
 |---|---|
 | `held` | nothing |
 | `first-text` | the same story improves: headline, summary and `lead.readable` are written from the text. No judge is asked whether it is news |
-| `another-text` | it is judged like a new item's, with the holding story always among the offered ones. Also when only the title its source gives is new, when the source has renamed the item before its first text came, and when that text is another version's than the story |
+| `another-text` | it is judged like a new item's, with the holding story always among the offered ones. Also when only a title a source gives is new, when one changed before or with the item's first text, and when that text is another version's than the story |
 
 **Two versions are never one story.** Plain code, whatever a model says: `versions.told_apart`. It covers only what
 cannot be anything but a version: three or more numbers joined by dots, or a `v` directly before two or more, each with
-its suffix (`3.15.0rc2`, `1.1.1w`), compared exactly. Both titles of an item count, its source's and its page's. The
-index keeps the versions of each title in a story apart, and one title about another version is enough. A story told
-apart can be followed, never joined: an answer `Same` naming one is taken as `Development` of it.
+the suffix joined to it (`3.15.0rc2`, `1.1.1w`), compared exactly. Titles are compared one by one, the page's and
+each source's, so the index keeps the versions of each title in a story apart (`titles_of`).
 
-Every other number is the judge's: `Python 3.14` and `3.15`, `Firefox 145` and `146`, a magnitude, a score, a price. The
-same-story prompt says that another release of a program is a development, and gets every title: the source's
-(`source_title`) and the page's. An address renamed over an unchanged page brings a text that does not mention what is
-new, so the prompt puts the source's title first.
+- An arriving item is told apart when a title of it names versions that no title of the story does, and shares none with
+  one of them. One title of the story about another version is enough.
+- The newest titles that name a version speak for the item. An older one lags behind: the page its source has moved on
+  from, or a source that no longer lists the address.
+- So an item is never told apart from the story it is in, whatever its own titles say, until a title names a version
+  that is new to that story.
+
+A story told apart can be followed, never joined: an answer `Same` naming one is taken as `Development` of it.
+
+Every other number is the judge's: `Python 3.14` and `3.15`, `Firefox 145` and `146`, a magnitude, a score, a price. So
+is a version that other letters run into (`go1.24.1`, `n7.1.1`) and a suffix after a space (`10.11.0 RC8`). The
+same-story prompt says that another release of a program is a development, and gets every title, the newest first
+(`titles.titles_since`): an address renamed over an unchanged page brings a text that does not mention what is new.
 
 That takes away one answer and no question. Another text told apart from the story that holds its address still goes
 through `nearest` and the judge: another source may have told the new version already, and then the text joins that
 story. Only when the answer is `New` does it found a story that follows the holder.
 
 **An item without a text is judged by its title and its source's excerpt** (`ItemSeen.excerpt`): both are embedded, and
-both are the judge's data. It still gets no summary.
+both are the judge's data. The excerpt is the one that came with the title: of the sightings by the source of the newest
+source title (`source_titles[0]`) that show this title, the latest read's. An excerpt from before a renaming tells of
+the last release. It still gets no summary.
 
 **Ready** (`HeldItemRepository.ready`) comes to mean: a sighting and evidence are held, and the newest evidence is in no
 story. So another text of a placed item is ready like a new item's, waits through an outage like one, and is resumed
 like one. Today's `ready` answers `None` as soon as the item has a story, and `_resume` would then drop the text.
 
-**What an answer does.** For another text of a held address, "same" with the holding story only moves the member's
-revision. Every title that comes into a story, by a join or a newer text, adds its versions to the index.
+**What an answer does.** For another text of a held address, "same" with the holding story moves the member's
+revision, and nothing else when the story had a text of it. When it had none and this one is readable, the story improves
+as with a `first-text`: the title was edited while the page became readable, and the summary is not lost for it. Every
+title that comes into a story, by a join or a newer text, adds its versions to the index.
 
 | Answer | Story |
 |---|---|
@@ -95,8 +107,7 @@ was read at; a story that moved is `Stale` too.
 **One headline function**, `headline_of`, and it always has an answer. First that passes `check_line`:
 
 1. the model's line; 2. the same with what was refused made harmless; 3. the item's title (`ReadyItem.title`: the
-page's, or its source's when the page has none); 4. the same made harmless;
-5. `Untitled story`.
+one that changed last, the page's before a source's); 4. the same made harmless; 5. `Untitled story`.
 
 Every candidate is first pruned of what cannot be seen and has its HTML entities decoded once. Made harmless: a URL is
 dropped, a host name loses its dots (`Example.com` becomes `Example com`), a mention its `@`, markup its signs, and a
@@ -144,9 +155,10 @@ def words_of(answer: HeadlineAnswer | None, title: UntrustedText, *, readable: b
 # story_desk.domain.placement
 type PlacementError = ModelFailed | NotOffered                                      # LineRefused deleted
 def first_step(near: Sequence[Near]) -> NewStory | AskJudge     # `nearest` applies the distance and the number
-def accept(answer: SameStoryAnswer, offered: Sequence[Near], titles: tuple[frozenset[Version], ...])
+def accept(answer: SameStoryAnswer, offered: Sequence[Near], arrived: ItemEvidence)
     -> Result[Same | Development | New, NotOffered]             # `Same` as a story told apart becomes `Development`
 # story_desk.domain.versions: versions_named, titles_of, told_apart (committed, done)
+# story_desk.domain.titles: titles_since, newest_title (committed, done)
 # story_desk.domain.story
 Story.summary: tuple[CheckedLine, ...]                                              # added, and to `found`, `as_event`
 def joined(story: Story, item: Member, seen: datetime, *, now: datetime) -> Story
@@ -156,6 +168,7 @@ def worth_telling(before: Story | None, after: Story) -> bool                   
 # story_desk.ports: Near, MeaningIndex (nearest, get, put, one_at_a_time, embedding_models) (committed)
 HeldItemRepository.ready(self, item_id, *, arriving=None) -> ReadyItem | None   # same signature, new meaning: above
     # `None` while a half is missing, or once a story holds the item at the newest evidence's revision or a later one
+ReadyItem.excerpt: UntrustedText | None                         # added: the one that came with the newest source title
 StoryRepository.save(self, story: Story, *, over: int | None) -> Literal["saved", "moved"]       # was: -> None
 StoryDeskScope.index: MeaningIndex (property)                                       # added
 @final @dataclass(frozen=True, slots=True) class Placement:                         # replaces the one of S1
@@ -222,9 +235,15 @@ and its answer moves.
    founds a second story that follows the first. `Tool 1.2.304` and `Tool 1.2.305` are never one story, whatever the
    model answers (the stub answers `same`): as two items; as one address whose title alone changed; as a title-only
    story whose first text is the next version's; and as a third item, after `Tool 1.2.304 and 1.2.305` has joined the
-   story of `1.2.304`. An address that changes to `1.2.305` when another source has told it joins that story and founds
-   none. A title-only item's excerpt is in what is embedded and in the judge's data. `Firefox 145` renamed `Firefox 146` at one
-   address is asked of the judge, also when the page's first text comes with the new title.
+   story of `1.2.304`. One address whose source renames it to `1.2.305`, whose page then has a typo corrected and then
+   takes the new title too, gives exactly one story of `1.2.305` when the judge answers `same` from then on; so does an
+   item whose two titles name different versions from the start, however often its text is edited. When one source renames
+   an item to `1.2.305` and another edits its own title, in one revision or in two of which only the second is handled,
+   `1.2.305` is told. An address that changes to `1.2.305` when another source has told it joins that story and founds
+   none. A title-only item's excerpt is in what is embedded and in the judge's data, and after a renaming it is the new
+   one. A first text that comes with an edited title gives its story the summary when the judge says `same`.
+   `Firefox 145` renamed `Firefox 146` at one address is asked of the judge, also when the page's first text comes with
+   the new title.
 4. `headline_of` gives a line that passes `check_line` for every title (Hypothesis, and a list of real ones: host names,
    entities, markup, nothing at all, only invisible characters).
 5. Protocol test (d), end to end with the model stub, its events sent straight to `items`: the same event twice at once,
@@ -247,12 +266,17 @@ found an address's second story with `held=False` in `_place` (3: it takes the f
   would not help: which of two items founds the story they share, and so its id, depends on which is handled first, and
   Kafka orders nothing across partitions. What was told is read back from `stories` instead (S4).
 - Every title edit at a known address is one more judge call, a corrected typo too.
-- Versions of two parts or one (`Python 3.14`, `Firefox 146`) are told apart by the model, and it can be wrong.
+- Versions of two parts or one (`Python 3.14`, `Firefox 146`), and those run into other letters (`go1.24.1`), are told
+  apart by the model, and it can be wrong.
 - Exact comparison takes two spellings of one version for two (`v5.1` and `5.1.0`, `1.2.0-rc1` and `1.2.0rc1`), and a date
   or a network address with dots for a version. The news is then told twice, the second time as a development. None is
   lost.
-- An address one of whose titles lags behind (the page still says `1.2.304`, its source `1.2.305`) is told apart from
-  another source's story of `1.2.305` too, and founds one that follows it.
+- An item whose titles name two versions from the start (the page still says `1.2.304`, its source `1.2.305`) is told
+  apart from another source's story of `1.2.305` too, and founds one that follows it.
+- A story made from titles that name two versions, as of any item renamed over an unchanged page, holds both. Whether
+  another item of the older one joins it is left to the judge.
+- A source that shows a known address for the first time is asked nothing about its title, also when it names a new
+  version: it is a sighting. The title reaches the judge with the next revision (S3 says when that is).
 - Placing is one transaction at a time. Each is a query and a few writes; the model calls run side by side.
 - With tracing on, the sources' texts are stored in the operator's Langfuse.
 - Stories placed before this slice have no vector, so nothing joins them.

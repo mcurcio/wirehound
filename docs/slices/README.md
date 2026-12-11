@@ -12,7 +12,7 @@ out wrong or impossible, stop and say so in an issue or on the pull request: the
 |---|---|
 | item | one web address a source has shown; its id is a hash of the address |
 | sighting | one item in one read of one source (`ItemSeen`) |
-| evidence | what an item's address says: the title its source gives it and the page's own title and text, as far as they can be read (`ItemEvidence`) |
+| evidence | what an item's address says: the title each source gives it and the page's own title and text, as far as they can be read (`ItemEvidence`) |
 | revision | counts what an address has said, from 1; one more each time anything it says is different, whatever that means |
 | story | one piece of news: the items that tell it (its members), and the headline and link a reader sees |
 | lead | the member whose link a story shows |
@@ -42,7 +42,7 @@ protocol.
 
 **Why S2 and S3 can start side by side:** no file belongs to both, and all that one needs from the other is in the
 contracts already: the source's title and excerpt on a sighting, the revision that says an address says something
-different, the title that changed with it, a member's link, a story's summary. S2 alone changes dependencies
+different, every title with the revision that brought it, a member's link, a story's summary. S2 alone changes dependencies
 (`pyproject.toml`, `uv.lock`) and the compose files; S3 alone changes the end-to-end tests' recorded web and source list. `README.md` is
 D1's: a slice that makes a line of it untrue says so on its pull request.
 

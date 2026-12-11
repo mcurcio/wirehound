@@ -48,6 +48,7 @@ article it cannot read, because that is often its sign-in wall's; for a fetch er
 
 - no source's last good read before this one held the item (it was gone, and is back), or
 - this source's title for it is not the one it gave last time (`Tool 1.2.304`, then `Tool 1.2.305`, at one address).
+  "Last" goes by the time a read is for, not by when it was answered, and a read that gives no title does not count.
 
 `revision_of` (done in S1) notices that the address says something different: its page, or the title the same source gave
 it before. It never asks what the difference means, so any renaming is a revision, and Story desk decides whether it is
@@ -58,6 +59,10 @@ goes through `save_evidence` too, as a page with no title and no text. An addres
 names no release. A repository that trends again because of a new release, with both unchanged, says nothing new, and no
 story is made. The project's release feed has them (`https://github.com/<owner>/<name>/releases.atom`, `link: entry`),
 and the source-list reference says so; the example list has one.
+
+**One read, one address, one entry.** A change log or a release feed can give all its entries one link. They are one item,
+under the first entry's title; the others are refused `repeated`, and counted. Such a feed is not a source for this
+version, and the source-list reference says so, with how to see it: `repeated` near the number of entries.
 
 **Waiting work follows the item.** When an item's source has left the list, the source that shows it now takes the item
 over, and its parked fetch is resumed in that read.
@@ -81,13 +86,15 @@ SourceConfig.max_age_days: PositiveInt = 7                                      
 def period_of(source: SourceConfig, now: datetime) -> datetime                      # replaces is_due
 def read_id_of(source_id: SourceId, period: datetime) -> ReadId                     # unchanged but for what it is given
 # sourcing.domain.items
-type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "too-old"]
+type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "repeated",
+                            "too-old"]
 def plan_sightings(source: SourceConfig, entries: Sequence[Entry], *, now: datetime) -> SightingPlan   # `now` added
 # sourcing.ports
 SourceList.all(self) -> Sequence[SourceConfig]                                      # replaces `due(slot)`
 ItemRepository.add_sighting(self, sighting: ItemSeen) -> Literal["first", "returned", "again", "held"]   # "returned"
 ItemRepository.take_over(self, item_id: ItemId, source_id: SourceId) -> None        # added
 # sourcing.app.handlers.TickHandler(sources, emitter, clock)                        # `clock` added
+#   `Tick.slot` stays what it is, the minute the clock fired for; no rule reads it any more
 # fetcher.adapters.parsers.FeedparserFeeds, TrafilaturaArticles                     # implemented
 #   an entry's title and excerpt are plain text: markup removed, HTML entities decoded once
 ```
@@ -139,6 +146,12 @@ read rather than the last good one (1); send no evidence on a `FetchError` (4).
 - A repository that trends again for a release its README and title do not mention is missed, unless its release feed is
   listed.
 - Every title a source edits is a revision, and one more question to Story desk's judge.
+- Of several entries with one address in one read, only the first is told. A change in another one is not noticed, and
+  when the order changes, so that another title is the first, the address counts as renamed. A page that lists every
+  release under the link of one page (`https://www.example.com/`) loses nearly all of them.
+- What a source new to a known address calls it is not compared with anything, also when it names a newer version
+  (`Tool 1.2.304` from one source, hours later `Tool 1.2.305` from another, for a page that does not change or cannot be
+  read). Nothing is told until the address says something different for another reason; then that title is told with it.
 - A page that changes while it stays listed under the same title is not read again until it leaves and returns.
 - An entry dated up to a week ago is new to the feed on the day it is first seen, and is shown under that day.
 - While the Fetcher is down, each tick asks again for the read that is due. All carry the read's one id, so the first to

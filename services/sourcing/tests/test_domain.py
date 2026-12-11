@@ -10,17 +10,17 @@ from pydantic import ValidationError
 from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import SourceId, Url
-from contracts.internal.events import ArticleTarget, ReadmeTarget
+from contracts.internal.events import ArticleTarget, ReadmeTarget, SourceTitle
 from contracts.internal.fetch import Entry, FeedRequest, GitHubRepo, ListingRequest
 from primitives.result import Ok
 from sourcing.domain.items import (
     MAX_ENTRIES_PER_READ,
     MAX_EXCERPT_BYTES,
     MAX_TITLE_BYTES,
+    Called,
     EntryRefusal,
     Evidence,
     PageSaid,
-    SourceTitle,
     evidence_target,
     item_id_of,
     kept_text,
@@ -131,7 +131,7 @@ def test_entries_keep_the_page_order_and_the_first_of_duplicates() -> None:
         ("https://example.com/a", None),
     ]
     assert plan.accepted[0].publisher == "example.com"
-    assert plan.refused == {"no-link": 2}
+    assert plan.refused == {"no-link": 2, "repeated": 1}
 
 
 def test_entries_past_the_limit_are_not_looked_at() -> None:
@@ -176,6 +176,15 @@ def test_what_a_source_says_of_an_entry_is_kept_to_a_bound() -> None:
     assert (second.title, second.excerpt) == (UntrustedText(""), None)
 
 
+def test_a_title_of_blanks_is_none() -> None:
+    blank, spaced = (
+        Entry(link=f"https://example.com/{n}", title=UntrustedText(title))
+        for n, title in enumerate([" \n\x00", " a b "])
+    )
+    plan = plan_sightings(source(), [blank, spaced])
+    assert [accepted.title.untrusted_str() for accepted in plan.accepted] == ["", "a b"]
+
+
 def said(title: str, text: str | None) -> PageSaid:
     """``text`` is ``None`` for a page that could not be read."""
     return PageSaid(UntrustedText(title), UntrustedText(text or ""), readable=text is not None)
@@ -184,68 +193,78 @@ def said(title: str, text: str | None) -> PageSaid:
 A_SOURCE, ANOTHER = SourceId("a-source"), SourceId("another")
 
 
-def called(title: str, *, first: str | None = None, by: SourceId = A_SOURCE) -> SourceTitle:
-    return SourceTitle(by, first=UntrustedText(first or title), now=UntrustedText(title))
+def called(title: str, *, first: str | None = None, by: SourceId = A_SOURCE) -> Called:
+    return Called(by, first=UntrustedText(title if first is None else first), now=UntrustedText(title))
+
+
+def since(revision: int, title: str, by: SourceId = A_SOURCE) -> SourceTitle:
+    return SourceTitle(source_id=by, title=UntrustedText(title), since=revision)
 
 
 def held(page: PageSaid, revision: int = 4) -> Evidence:
-    """Of an item its source called ``As listed`` from revision 2 on."""
-    listed = UntrustedText("As listed")
-    return Evidence(revision, page, listed, 2, {A_SOURCE: listed})
+    """Of a page titled so from revision 3 on, and called ``As listed`` by its source from 2 on."""
+    return Evidence(revision, page, 3, (since(2, "As listed"),))
 
 
 READ, UNREAD = said("A title", "a text"), said("A title", None)
 
 
 @pytest.mark.parametrize(
-    ("before", "now", "moves"),
+    ("before", "now", "title_since"),
     [
-        (READ, READ, False),
-        (READ, said("A title", "another"), True),
-        (READ, said("Another title", "a text"), True),
-        (READ, said("Sign in", None), False),
-        (UNREAD, READ, True),
-        (UNREAD, said("A title", ""), True),
-        (UNREAD, UNREAD, False),
-        (UNREAD, said("Tool 1.2.305", None), False),
+        (READ, READ, None),
+        (READ, said("A title", "another"), 3),
+        (READ, said("Another title", "a text"), 5),
+        (READ, said("Sign in", None), None),
+        (UNREAD, READ, 3),
+        (UNREAD, said("A title", ""), 3),
+        (UNREAD, UNREAD, None),
+        (UNREAD, said("Tool 1.2.305", None), None),
     ],
 )
 def test_a_page_that_was_read_is_compared_whole_and_another_not_at_all(
-    before: PageSaid, now: PageSaid, moves: bool
+    before: PageSaid, now: PageSaid, title_since: int | None
 ) -> None:
+    """``title_since``: the revision that brought the page's title, when there is a new revision."""
     found = revision_of(now, [called("As listed")], held(before))
-    assert found == (replace(held(now), revision=5) if moves else None)
+    assert found == (None if title_since is None else replace(held(now), revision=5, title_since=title_since))
 
 
 @pytest.mark.parametrize(
-    ("titles", "source_title"),
+    ("titles", "told"),
     [
         ([called("As listed")], None),
-        ([called("Renamed")], "Renamed"),
+        ([called("Renamed")], [since(5, "Renamed")]),
         ([called("Another's name", by=ANOTHER), called("As listed")], None),
-        ([called("Another's name", by=ANOTHER), called("Renamed")], "Renamed"),
-        ([called("Renamed", first="Another's name", by=ANOTHER), called("As listed")], "Renamed"),
-        ([called("Renamed later", first="x", by=ANOTHER), called("Renamed")], "Renamed later"),
+        (
+            [called("Another's name", by=ANOTHER), called("Renamed")],
+            [since(5, "Another's name", ANOTHER), since(5, "Renamed")],
+        ),
+        (
+            [called("As listed"), called("Renamed", first="Another's name", by=ANOTHER)],
+            [since(5, "Renamed", ANOTHER), since(2, "As listed")],
+        ),
+        (
+            [called("Renamed later", first="x", by=ANOTHER), called("Renamed")],
+            [since(5, "Renamed later", ANOTHER), since(5, "Renamed")],
+        ),
     ],
-    ids=["same", "renamed", "another-source", "not-the-other-sources", "renamed-before-any-fetch", "both"],
+    ids=["same", "renamed", "another-source", "with-another-source", "renamed-before-any-fetch", "both"],
 )
 @pytest.mark.parametrize("now", [READ, said("Sign in", None)], ids=["read", "unread"])
 def test_a_sources_title_is_compared_with_its_own_last_one(
-    titles: list[SourceTitle], source_title: str | None, now: PageSaid
+    titles: list[Called], told: list[SourceTitle] | None, now: PageSaid
 ) -> None:
     found = revision_of(now, titles, held(READ))
-    if source_title is None:
-        assert found is None
-        return
-    assert found is not None
-    assert (found.revision, found.source_title_since) == (5, 5)
-    assert found.source_title == UntrustedText(source_title)
-    assert found.page == READ, "a page that cannot be read any more takes nothing away"
-    assert revision_of(now, titles, found) is None
+    assert found == (None if told is None else Evidence(5, READ, 3, tuple(told))), (
+        "a page that cannot be read any more takes nothing away"
+    )
+    if found is not None:
+        assert revision_of(now, titles, found) is None
 
 
 def test_the_first_revision_of_an_address_is_one_read_or_not() -> None:
     titles = [called("Newest", by=ANOTHER), called("As listed")]
     for page in (READ, UNREAD):
-        both = {ANOTHER: UntrustedText("Newest"), A_SOURCE: UntrustedText("As listed")}
-        assert revision_of(page, titles, None) == Evidence(1, page, UntrustedText("Newest"), 1, both)
+        told = (since(1, "Newest", ANOTHER), since(1, "As listed"))
+        assert revision_of(page, titles, None) == Evidence(1, page, 1, told)

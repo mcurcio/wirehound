@@ -1,19 +1,37 @@
 """Which versions a title names, and when two things cannot be the same news."""
 
-from datetime import UTC, datetime
-
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from checked_line.untrusted import UntrustedText
-from contracts.ids import ItemId
-from contracts.internal.events import ItemEvidence
+from contracts.ids import ItemId, SourceId
+from contracts.internal.events import ItemEvidence, SourceTitle
 from story_desk.domain.versions import Version, titles_of, told_apart, versions_named
 
 
 def named(*titles: str) -> tuple[frozenset[Version], ...]:
     return tuple(versions_named(UntrustedText(title)) for title in titles)
+
+
+def item(page: tuple[str, int], *sources: tuple[str, int]) -> ItemEvidence:
+    """An item by its titles, each with the revision that brought it: its page's, and one for each source."""
+    return ItemEvidence(
+        item_id=ItemId("ab" * 32),
+        revision=max(since for _, since in (page, *sources)),
+        source_titles=tuple(
+            SourceTitle(source_id=SourceId(f"source-{number}"), title=UntrustedText(title), since=since)
+            for number, (title, since) in enumerate(sources)
+        ),
+        title=UntrustedText(page[0]),
+        title_since=page[1],
+        text=UntrustedText("since 1.2.1"),
+        readable=True,
+    )
+
+
+def titled(title: str) -> ItemEvidence:
+    return item(("", 1), (title, 1))
 
 
 @pytest.mark.parametrize(
@@ -35,6 +53,10 @@ def named(*titles: str) -> tuple[frozenset[Version], ...]:
         ("Tool v5, Firefox 146, the V8 engine over ipv4", set()),
         ("Magnitude 7.1, CVSS 9.8, 4.5/5 and 4.4 stars", set()),
         ("Raises USD 1.5 billion, up 2.5%", set()),
+        ("a.1.2.3, see 1.2.example.com/3.4.5 and ..1.2.3", {"3.4.5"}),
+        # The judge's as well: run into other letters, or cut at a space.
+        ("go1.24.1 and Python3.13.1 released, with n7.1.1 and v.1.2.3", set()),
+        ("Server 10.11.0 RC8", {"10.11.0"}),
         ("", set()),
     ],
 )
@@ -42,9 +64,17 @@ def test_the_versions_a_title_names(title: str, versions: set[str]) -> None:
     assert versions_named(UntrustedText(title)) == versions
 
 
-@given(st.text(st.sampled_from("0129.vVx-+ab$% "), max_size=200))
-def test_no_title_is_told_apart_from_itself(title: str) -> None:
-    assert not told_apart(named(title), named(title))
+TITLES = st.one_of(
+    st.sampled_from(["Tool 1.2.304", "Tool 1.2.305", "Tool v1.2", "From 1.2.304 to 1.2.305", "A new Tool", ""]),
+    st.text(st.sampled_from("0129.vVx-+ab$% "), max_size=50),
+)
+SINCE = st.tuples(TITLES, st.integers(1, 4))
+
+
+@given(SINCE, st.lists(SINCE, max_size=3))
+def test_no_item_is_told_apart_from_itself(page: tuple[str, int], sources: list[tuple[str, int]]) -> None:
+    evidence = item(page, *sources)
+    assert not told_apart(titles_of(evidence), evidence)
 
 
 @pytest.mark.parametrize(
@@ -70,7 +100,7 @@ def test_no_title_is_told_apart_from_itself(title: str) -> None:
     ],
 )
 def test_two_titles_are_told_apart_by_their_versions(one: str, other: str, apart: bool) -> None:
-    assert told_apart(named(one), named(other)) is told_apart(named(other), named(one)) is apart
+    assert told_apart(named(one), titled(other)) is told_apart(named(other), titled(one)) is apart
 
 
 @pytest.mark.parametrize(
@@ -84,19 +114,40 @@ def test_two_titles_are_told_apart_by_their_versions(one: str, other: str, apart
     ],
 )
 def test_one_title_about_another_version_is_enough(titles: tuple[str, ...], apart: bool) -> None:
-    assert told_apart(named(*titles), named("Tool 1.2.305")) is apart
-    assert told_apart(named("A new Tool", "Tool 1.2.305"), named(*titles)) is apart
+    assert told_apart(named(*titles), titled("Tool 1.2.305")) is apart
+    assert told_apart(named("A new Tool", "Tool 1.2.305"), item(("", 1), *((title, 1) for title in titles))) is apart
 
 
-def test_an_items_titles_are_its_sources_and_its_pages() -> None:
-    evidence = ItemEvidence(
-        item_id=ItemId("ab" * 32),
-        revision=1,
-        source_title=UntrustedText("Tool 1.2.305"),
-        source_title_since=1,
-        title=UntrustedText("owner/tool v1.2"),
-        text=UntrustedText("since 1.2.304"),
-        readable=True,
-        fetched_at=datetime(2026, 1, 2, tzinfo=UTC),
-    )
-    assert titles_of(evidence) == named("Tool 1.2.305", "owner/tool v1.2")
+OLD, NEW = "Tool 1.2.304", "Tool 1.2.305"
+
+
+@pytest.mark.parametrize(
+    "arrived",
+    [
+        item((OLD, 1), (NEW, 2)),
+        item((OLD, 1), (NEW, 2), ("A new Tool", 3)),
+        item((NEW, 2), (OLD, 1)),
+        item((NEW, 4), (NEW, 2)),
+        item(("A new Tool", 1), (OLD, 1), (NEW, 2)),
+    ],
+    ids=["renamed", "another-source-edited-its-title", "the-page-first", "the-page-caught-up", "a-source-that-left"],
+)
+def test_the_newest_title_that_names_a_version_speaks_for_an_item(arrived: ItemEvidence) -> None:
+    """Its old story is another version's, and another source's story of the new one is not."""
+    assert told_apart(named(OLD, OLD), arrived)
+    assert not told_apart(named(NEW), arrived)
+
+
+def test_the_story_an_item_founded_stays_its_own_until_another_version_comes() -> None:
+    """Renamed over an unchanged page, then edited, then caught up with, and then the next one."""
+    story = titles_of(item((OLD, 1), (NEW, 2)))
+    assert not told_apart(story, item((OLD, 1), (NEW, 2)))
+    assert not told_apart(story, item((OLD, 1), ("The Tool is out", 3)))
+    assert not told_apart(story, item((NEW, 4), (NEW, 2)))
+    assert told_apart(story, item((OLD, 1), ("Tool 1.2.306", 5)))
+
+
+def test_titles_that_disagree_from_the_start_all_count() -> None:
+    arrived = item(("Tool v1.2 documentation", 1), (NEW, 1))
+    assert titles_of(arrived) == named("Tool v1.2 documentation", NEW)
+    assert told_apart(named(NEW), arrived)

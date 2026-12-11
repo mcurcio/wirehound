@@ -55,8 +55,9 @@ contracts.protocol: PROTOCOL_VERSION = "v1"; ServiceName (a checked form, no lis
     RenderedReply = NewType(bytes); HopHeader (header names); def render_reply(reply: Handled) -> RenderedReply
 contracts.published: Lead(url: CheckedLink, publisher: Host, readable: bool)
 contracts.internal.events: Tick, ReadDue, ArticleTarget, ReadmeTarget, FetchDue, ItemSeen(.., title, excerpt),
-    ItemEvidence(.., revision: from 1, +1 each time the address says something different; source_title,
-    source_title_since: the revision that brought it; title, text, readable: the page's),
+    SourceTitle(source_id, title, since: the revision that brought it);
+    ItemEvidence(.., revision: from 1, +1 each time the address says something different; source_titles: one per
+    source, the newest first; title, title_since, text, readable: the page's),
     Member(.., revision, readable, link),
     StoryChanged(.., summary: up to MAX_SUMMARY_LINES, written from S2)
 contracts._wire.WireModel: a field the reader does not know is ignored, nested ones too; a later field is optional
@@ -127,12 +128,13 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   ReadDueHandler, FetchDueHandler, FileSourceList, load_source_list, SourceListError, HttpFetcher,
 #   SqlReadRepository, SqlItemRepository, SqlSourcingScope, SourcingSettings, create_app.
 #   ReadDueHandler(sources, fetcher, units, emitter, clock): its `prepare` asks `status` in a unit of work of its own.
-#   EntryRefusal has "over-limit": of a read, the first MAX_ENTRIES_PER_READ entries are looked at.
+#   EntryRefusal has "over-limit": of a read, the first MAX_ENTRIES_PER_READ entries are looked at; and "repeated": an
+#     entry with the address of one before it in the read, dropped whole.
 #   kept_text(text, *, max_bytes): outside text as evidence holds it.
-#   PageSaid(title, text, readable), PageSaid.of(page: PageResult); SourceTitle(source_id, first, now);
-#   Evidence(revision, page, source_title, source_title_since, source_titles);
-#     revision_of(page, called: Sequence[SourceTitle], held: Evidence | None) -> Evidence | None
-#     ItemRepository.save_evidence(item_id, page, *, fetched_at) -> Evidence | None
+#   PageSaid(title, text, readable), PageSaid.of(page: PageResult); Called(source_id, first, now);
+#   Evidence(revision, page, title_since, source_titles);
+#     revision_of(page, called: Sequence[Called], held: Evidence | None) -> Evidence | None
+#     ItemRepository.save_evidence(item_id, page) -> Evidence | None
 #   load_source_list refuses `feed` sources and every link rule but `repo`, until S3
 #   HttpFetcher answers `too-large` for an answer of the Fetcher's over MAX_ANSWER_BYTES
 # fetcher (S1 part): FetchLimits(max_bytes, timeout_seconds, max_redirects, parse_seconds, parse_memory_bytes);
@@ -151,7 +153,8 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   PlacementError; first_step (link step); cleaned_title, ANY_ITEM_EVENT; HeldItemRepository (hold_sighting,
 #   hold_evidence, ready(item_id, *, arriving=None): `arriving` is the event in hand, counted as if held);
 #   ReadyItem(sighting, evidence, last_sighted_at), its `title`, ReadyItem.of(sightings, evidence);
-#   versions: Version, versions_named(title), titles_of(evidence), told_apart(some, others);
+#   titles: titles_since(evidence), newest_title(evidence): the page's and every source's, the newest first;
+#   versions: Version, versions_named(title), titles_of(evidence), told_apart(story, arrived: ItemEvidence);
 #   StoryRepository (story_of_item, get, save(story) -> None); Placement, Placer;
 #   StoryDeskScope (replies, held, stories, waiting); NotReady | HeldSighting | Placement = Plan;
 #   ItemSeenHandler, ItemEvidenceHandler (placer, units, emitter, clock); LinkPlacer; SqlHeldItems, SqlStories,
@@ -176,8 +179,10 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
   revision too.
 - **What an address says** is the title and the text of its page, and the title each source gives it. Sourcing notices
   that one of them is different, which is the next revision, and never asks what it means: whether that is news is Story
-  desk's. A source's title is compared with the one the same source gave before, never with another source's. A page
-  that cannot be read changes nothing by itself: its title is often its sign-in wall's, and the text held before stays.
+  desk's. A source's title is compared with the one the same source gave before, never with another source's, and
+  in the order of its reads; a read that gives none says nothing. A page that cannot be read changes nothing by itself:
+  its title is often its sign-in wall's, and the text held before stays. The event carries the page's title and every
+  source's, each with the revision that brought it: whoever handles only the newest revision misses none of them.
 - **A member** is a row per story and item, with the revision the story holds and whether that was a text; a revision
   is in one story at most.
 - **A story's version** is the clock in milliseconds, or one more than the last when that is higher: above whatever a

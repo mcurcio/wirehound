@@ -33,7 +33,7 @@ class SqlHeldItems:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def hold_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
+    async def hold_sighting(self, sighting: ItemSeen) -> Literal["new", "held"]:
         row = HeldSightingRow
         added = await self._session.execute(
             insert(row)
@@ -51,10 +51,7 @@ class SqlHeldItems:
             .on_conflict_do_nothing()
             .returning(row.read_id)
         )
-        if added.scalar_one_or_none() is None:
-            return "held"
-        others = exists().where(row.item_id == sighting.item_id, row.read_id != sighting.read_id)
-        return "again" if (await self._session.execute(select(others))).scalar_one() else "first"
+        return "held" if added.scalar_one_or_none() is None else "new"
 
     async def hold_evidence(self, evidence: ItemEvidence) -> Literal["newer", "stale"]:
         written = await upsert_if_newer(
@@ -62,12 +59,13 @@ class SqlHeldItems:
             HeldEvidenceRow(
                 item_id=evidence.item_id,
                 version=evidence.revision,
-                source_title=storable(evidence.source_title.untrusted_str()),
-                source_title_since=evidence.source_title_since,
+                source_titles=[
+                    each.model_dump(mode="json") | {"title": _stored(each.title)} for each in evidence.source_titles
+                ],
                 title=storable(evidence.title.untrusted_str()),
+                title_since=evidence.title_since,
                 text=storable(evidence.text.untrusted_str()),
                 readable=evidence.readable,
-                fetched_at=evidence.fetched_at,
             ),
         )
         return "newer" if written == "applied" else "stale"
@@ -119,12 +117,11 @@ def _evidence(row: HeldEvidenceRow) -> ItemEvidence:
         {
             "item_id": row.item_id,
             "revision": row.version,
-            "source_title": row.source_title,
-            "source_title_since": row.source_title_since,
+            "source_titles": row.source_titles,
             "title": row.title,
+            "title_since": row.title_since,
             "text": row.text,
             "readable": row.readable,
-            "fetched_at": row.fetched_at,
         }
     )
 

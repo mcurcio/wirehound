@@ -12,13 +12,14 @@ from urllib.parse import urlsplit
 from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, SourceId, Url
-from contracts.internal.events import ArticleTarget, ReadmeTarget
+from contracts.internal.events import ArticleTarget, ReadmeTarget, SourceTitle
 from contracts.internal.fetch import Entry, GitHubRepo, PageResult
 from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
-type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit"]
-"""Counted per source, never an event."""
+type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "repeated"]
+"""Counted per source, never an event. ``repeated``: an entry before it in the read has the same address, so whatever
+else this one says is dropped."""
 
 MAX_ENTRIES_PER_READ: Final = 500
 """Entries of one read that are looked at (placeholder; a list page has about 25, a feed seldom over 100): each costs a
@@ -60,12 +61,13 @@ def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPl
             case Ok(value=link):
                 item_id = item_id_of(link)
                 if item_id in accepted:
+                    refused["repeated"] += 1
                     continue
                 accepted[item_id] = AcceptedEntry(
                     item_id=item_id,
                     link=link,
                     publisher=publisher_of(link),
-                    title=kept_text(entry.title, max_bytes=MAX_TITLE_BYTES),
+                    title=UntrustedText(kept_text(entry.title, max_bytes=MAX_TITLE_BYTES).untrusted_str().strip()),
                     excerpt=None if entry.excerpt is None else kept_text(entry.excerpt, max_bytes=MAX_EXCERPT_BYTES),
                     published_at=entry.published_at,
                 )
@@ -149,8 +151,9 @@ class PageSaid:
 
 @final
 @dataclass(frozen=True, slots=True)
-class SourceTitle:
-    """What one source calls an item: in its first sighting of it, and in its newest."""
+class Called:
+    """What one source has called an item: the first title it gave, and the last. Both are empty when it never gave one;
+    a read in which it gave none says nothing about the item's name."""
 
     source_id: SourceId
     first: UntrustedText
@@ -164,32 +167,42 @@ class Evidence:
 
     revision: int
     page: PageSaid
-    source_title: UntrustedText
-    source_title_since: int
-    source_titles: Mapping[SourceId, UntrustedText]
-    """What each source called it at this revision: the next title of a source is compared with its own last one."""
+    title_since: int
+    source_titles: tuple[SourceTitle, ...]
+    """Also what the next title of each source is compared with."""
 
 
-def revision_of(page: PageSaid, called: Sequence[SourceTitle], held: Evidence | None) -> Evidence | None:
-    """The next revision of an address, or ``None`` when it says what it said. ``called``: each source's title for it,
-    the source that showed it last first.
+def revision_of(page: PageSaid, called: Sequence[Called], held: Evidence | None) -> Evidence | None:
+    """The next revision of an address, or ``None`` when it says what it said. ``called``: each source's titles for it,
+    the one sighted last first.
 
-    The first of an address is 1, read or not. After that it notices a difference and never asks what it means, so
-    nothing is dropped here that could be news. Different is: a page that was read, when its title or text is not the
-    held one; and a source's title, when the same source gave another one before. Two sources call one thing by two
-    names, so their titles are not compared with each other. The title of a page that could not be read is not compared
-    either, and such a page never takes the place of a text."""
-    titles = {each.source_id: each.now for each in called}
+    The first of an address is 1, read or not. After that it notices a difference and never asks what it means.
+    Different is: a page that was read, when its title or text is not the held one; and a source's title, when the same
+    source gave another one before. Two sources call one thing by two names, so their titles are not compared with each
+    other: what a source new to the address calls it is no difference, and travels with the next revision. The title of
+    a page that could not be read is not compared either, and such a page never takes the place of what is held."""
     if held is None:
-        return Evidence(1, page, next(iter(titles.values()), UntrustedText("")), 1, titles)
-    renamed = [each.now for each in called if each.now != held.source_titles.get(each.source_id, each.first)]
-    if not renamed and (not page.readable or page == held.page):
+        return Evidence(
+            1, page, 1, tuple(SourceTitle(source_id=each.source_id, title=each.now, since=1) for each in called)
+        )
+    known = {each.source_id: each for each in held.source_titles}
+    renamed = any(
+        each.now != (known[each.source_id].title if each.source_id in known else each.first) for each in called
+    )
+    if not page.readable:
+        page = held.page
+    if not renamed and page == held.page:
         return None
     revision = held.revision + 1
+    titles = [
+        kept
+        if (kept := known.get(each.source_id)) is not None and kept.title == each.now
+        else SourceTitle(source_id=each.source_id, title=each.now, since=revision)
+        for each in called
+    ]
     return Evidence(
         revision=revision,
-        page=held.page if held.page.readable and not page.readable else page,
-        source_title=renamed[0] if renamed else held.source_title,
-        source_title_since=revision if renamed else held.source_title_since,
-        source_titles=titles,
+        page=page,
+        title_since=held.title_since if page.title == held.page.title else revision,
+        source_titles=tuple(sorted(titles, key=lambda each: each.since, reverse=True)),
     )

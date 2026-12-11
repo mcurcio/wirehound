@@ -9,6 +9,7 @@ from typing import Final, NewType
 
 from checked_line.untrusted import UntrustedText
 from contracts.internal.events import ItemEvidence
+from story_desk.domain.titles import titles_since
 
 Version = NewType("Version", str)
 """As the title writes it, suffix included, in lower case and without its ``v``: ``1.2.305``, ``3.15.0rc2``."""
@@ -25,20 +26,32 @@ def versions_named(title: UntrustedText) -> frozenset[Version]:
     """Every version ``title`` names: three or more numbers joined by dots, or a ``v`` directly before two or more. What
     is joined to it belongs to it (``rc2``, ``-beta.1``, the letter of ``1.1.1w``).
 
-    A date (``10.12.2026``) and a network address have that form too and count. Two titles with different ones are then
-    told apart, which at worst tells one piece of news twice, the second time as a development of the first."""
+    One that other letters run into is not recognised (``go1.24.1``, ``n7.1.1``), and a suffix after a space is not seen
+    (``10.11.0 RC8``): the judge tells those apart. A date (``10.12.2026``) and a network address have the form too and
+    count. Two titles with different ones are then told apart, which at worst tells one piece of news twice, the second
+    time as a development of the first."""
     return frozenset(Version(found.lower()) for found in _NAMED.findall(title.untrusted_str()))
 
 
 def titles_of(evidence: ItemEvidence) -> tuple[frozenset[Version], ...]:
-    """The versions each title of an item names: its source's, and its page's own."""
-    return versions_named(evidence.source_title), versions_named(evidence.title)
+    """The versions each title of an item names, its page's and every source's: what a story it comes into keeps."""
+    return tuple(versions_named(title) for _, title in titles_since(evidence))
 
 
-def told_apart(some: Sequence[Set[Version]], others: Sequence[Set[Version]]) -> bool:
-    """Whether two things cannot be the same news, each given by the versions its titles name, a set per title: a title
-    of the one and a title of the other both name versions, and share none.
+def told_apart(story: Sequence[Set[Version]], arrived: ItemEvidence) -> bool:
+    """Whether what has arrived cannot be ``story``'s news, the story given by the versions each title in it names: a
+    title that arrived names versions that no title of the story does, and shares none with one of them.
 
-    Title by title, never the versions of several titles in one set, and one such pair is enough. A story of
-    ``1.2.304`` that a title naming both ``1.2.304`` and ``1.2.305`` has joined is still not ``1.2.305``'s."""
-    return any(one and other and one.isdisjoint(other) for one in some for other in others)
+    Title by title, never the versions of several titles in one set, and one such title of the story is enough. A story
+    of ``1.2.304`` that a title naming both ``1.2.304`` and ``1.2.305`` has joined is still not ``1.2.305``'s.
+
+    Of an item's titles only the newest that name a version speak for it. The others lag behind: a page its source has
+    moved on from, or a source that no longer lists the address. And versions the story has a title of already are no
+    news to it, so an item is never told apart from the story it is in, even when its own titles disagree."""
+    named = [(since, versions) for since, title in titles_since(arrived) if (versions := versions_named(title))]
+    newest = max((since for since, _ in named), default=0)
+    return any(
+        versions not in story and any(held and held.isdisjoint(versions) for held in story)
+        for since, versions in named
+        if since == newest
+    )

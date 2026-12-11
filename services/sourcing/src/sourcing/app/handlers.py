@@ -159,10 +159,9 @@ class FetchDueHandler:
     a new revision; waiting work ``done``), or park it (trigger ``next_read_of`` the item's source) on a
     ``FetchError``."""
 
-    def __init__(self, fetcher: FetcherPort, emitter: Emitter, clock: Clock) -> None:
+    def __init__(self, fetcher: FetcherPort, emitter: Emitter) -> None:
         self._fetcher = fetcher
         self._emitter = emitter
-        self._clock = clock
 
     async def prepare(self, event: Envelope[FetchDue], attempt: int) -> Result[FetchResult, FetchError]:
         match event.data.what:
@@ -190,19 +189,18 @@ class FetchDueHandler:
                 return Applied(emit=())
 
     async def _keep(self, event: Envelope[FetchDue], page: PageResult, scope: SourcingScope) -> Applied:
-        item_id, fetched_at = event.data.item_id, self._clock.now()
-        saved = await scope.items.save_evidence(item_id, PageSaid.of(page), fetched_at=fetched_at)
+        item_id = event.data.item_id
+        saved = await scope.items.save_evidence(item_id, PageSaid.of(page))
         await scope.waiting.done(item_id)
         if saved is None:
             return Applied(emit=())
         evidence = ItemEvidence(
             item_id=item_id,
             revision=saved.revision,
-            source_title=saved.source_title,
-            source_title_since=saved.source_title_since,
+            source_titles=saved.source_titles,
             title=saved.page.title,
+            title_since=saved.title_since,
             text=saved.page.text,
             readable=saved.page.readable,
-            fetched_at=fetched_at,
         )
         return Applied(emit=(self._emitter.emit(evidence, cause=event),))

@@ -82,7 +82,9 @@ Run elsewhere, the Fetcher needs a writable temporary directory (`/tmp`), on a r
 each page in a process of its own, and stops at its start where it cannot. Give it 1 GB of memory, or lower
 `FETCHER_PAGES_AT_ONCE` (2) and `FETCHER_PARSE_MEMORY_BYTES` (384 MB for each page).
 
-After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image.
+After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image. Until the first
+release the tables themselves can change, and `migrate` does not notice: start from empty ones, with `down --volumes`
+(below), or the services fail on a column that is missing.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.
 
 ## Development

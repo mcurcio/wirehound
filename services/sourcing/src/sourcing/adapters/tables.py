@@ -2,10 +2,10 @@
 
 ``reads`` (read_id pk, source_id, outcome, accepted, refused counts) · ``items`` (item_id pk, link unique, source_id,
 publisher) · ``sightings`` ((item_id, read_id) pk, title, excerpt) · ``evidence`` (item_id pk, revision, title, text,
-readable, source_title, source_title_since, source_titles, fetched_at) · the shared tables."""
+readable, title_since, source_titles) · the shared tables."""
 
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import DateTime, ForeignKey, MetaData, Text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -72,8 +72,6 @@ class EvidenceRow(SourcingBase, AuditMixin):
     title: Mapped[str] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text)
     readable: Mapped[bool]
-    source_title: Mapped[str] = mapped_column(Text)
-    source_title_since: Mapped[int]
-    source_titles: Mapped[dict[str, str]] = mapped_column(JSONB)
-    """What each source called the item at this revision, by the source's id."""
-    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    title_since: Mapped[int]
+    source_titles: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    """What each source calls the item, and since which revision: ``SourceTitle`` as it is sent."""

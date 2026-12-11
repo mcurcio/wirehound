@@ -1,6 +1,5 @@
 """SQLAlchemy repositories and the transaction scope for Sourcing."""
 
-from datetime import datetime
 from typing import Literal
 
 from pydantic import TypeAdapter
@@ -11,16 +10,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, ReadId, SourceId
-from contracts.internal.events import ItemSeen
+from contracts.internal.events import ItemSeen, SourceTitle
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
 from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
-from sourcing.domain.items import Evidence, PageSaid, SourceTitle, revision_of
+from sourcing.domain.items import Called, Evidence, PageSaid, revision_of
 from sourcing.ports import ReadFailed, ReadSucceeded, StoredItem
 
 _LINK: TypeAdapter[CheckedLink] = TypeAdapter(CheckedLink)
 """A link read back is checked again, as every stored checked value is."""
+_TITLES: TypeAdapter[tuple[SourceTitle, ...]] = TypeAdapter(tuple[SourceTitle, ...])
 
 
 class SqlReadRepository:
@@ -59,14 +59,12 @@ class SqlItemRepository:
     async def find(self, item_id: ItemId) -> StoredItem | None:
         held = (
             await self._session.execute(
-                select(ItemRow.link, ItemRow.source_id, ItemRow.publisher, EvidenceRow.revision)
-                .outerjoin(EvidenceRow, EvidenceRow.item_id == ItemRow.item_id)
-                .where(ItemRow.item_id == item_id)
+                select(ItemRow.link, ItemRow.source_id, ItemRow.publisher).where(ItemRow.item_id == item_id)
             )
         ).one_or_none()
         if held is None:
             return None
-        link, source_id, publisher, revision = held
+        link, source_id, publisher = held
         return rechecked(
             f"item {item_id}",
             lambda: StoredItem(
@@ -74,7 +72,6 @@ class SqlItemRepository:
                 link=_LINK.validate_python(link),
                 source_id=SourceId(source_id),
                 publisher=Host(publisher),
-                evidence_revision=revision,
             ),
         )
 
@@ -110,7 +107,7 @@ class SqlItemRepository:
             return "held"
         return "again" if created is None else "first"
 
-    async def save_evidence(self, item_id: ItemId, page: PageSaid, *, fetched_at: datetime) -> Evidence | None:
+    async def save_evidence(self, item_id: ItemId, page: PageSaid) -> Evidence | None:
         row = await self._session.get(EvidenceRow, item_id)
         new = revision_of(page, await self._called(item_id), None if row is None else _evidence(row))
         if new is None:
@@ -122,25 +119,23 @@ class SqlItemRepository:
         row.title = new.page.title.untrusted_str()
         row.text = new.page.text.untrusted_str()
         row.readable = new.page.readable
-        row.source_title = new.source_title.untrusted_str()
-        row.source_title_since = new.source_title_since
-        row.source_titles = {source_id: title.untrusted_str() for source_id, title in new.source_titles.items()}
-        row.fetched_at = fetched_at
+        row.title_since = new.title_since
+        row.source_titles = _TITLES.dump_python(new.source_titles, mode="json")
         await self._session.flush()
         return new
 
-    async def _called(self, item_id: ItemId) -> list[SourceTitle]:
-        """By the time of the sighting, and of one moment by the read, whose id ends in its time."""
-        row, when = SightingRow, (SightingRow.sighted_at, SightingRow.read_id)
-        of_item = select(row.source_id, row.title, *when).where(row.item_id == item_id).ext(distinct_on(row.source_id))
-        newest = (
-            await self._session.execute(of_item.order_by(row.source_id, *(column.desc() for column in when)))
-        ).all()
-        oldest = (await self._session.execute(of_item.order_by(row.source_id, *when))).all()
-        first = {source_id: title for source_id, title, *_ in oldest}
+    async def _called(self, item_id: ItemId) -> list[Called]:
+        """A source's titles in the order of its reads, not of their answers: a slow read can be applied after the one
+        that followed it. Only where it never gave a title is it the empty one."""
+        row = SightingRow
+        none, read = row.title == "", row.read_id
+        of_item = select(row.source_id, row.title, row.sighted_at).where(row.item_id == item_id)
+        of_source = of_item.ext(distinct_on(row.source_id)).order_by(row.source_id, none)
+        last = (await self._session.execute(of_source.order_by(read.desc()))).all()
+        first = {source_id: title for source_id, title, _ in await self._session.execute(of_source.order_by(read))}
         return [
-            SourceTitle(SourceId(source_id), first=UntrustedText(first[source_id]), now=UntrustedText(title))
-            for source_id, title, *_ in sorted(newest, key=lambda seen: (seen.sighted_at, seen.read_id), reverse=True)
+            Called(SourceId(source_id), first=UntrustedText(first[source_id]), now=UntrustedText(title))
+            for source_id, title, _ in sorted(last, key=lambda seen: (seen.sighted_at, seen.source_id), reverse=True)
         ]
 
 
@@ -148,9 +143,8 @@ def _evidence(row: EvidenceRow) -> Evidence:
     return Evidence(
         revision=row.revision,
         page=PageSaid(UntrustedText(row.title), UntrustedText(row.text), row.readable),
-        source_title=UntrustedText(row.source_title),
-        source_title_since=row.source_title_since,
-        source_titles={SourceId(source_id): UntrustedText(title) for source_id, title in row.source_titles.items()},
+        title_since=row.title_since,
+        source_titles=_TITLES.validate_python(row.source_titles),
     )
 
 

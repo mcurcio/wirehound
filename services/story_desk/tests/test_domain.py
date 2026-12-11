@@ -13,7 +13,7 @@ from checked_line.line import MAX_WORDS, CheckedLine, check_line
 from checked_line.link import check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, SourceId, StoryId
-from contracts.internal.events import ItemEvidence, Member, StoryChanged
+from contracts.internal.events import ItemEvidence, Member, SourceTitle, StoryChanged
 from contracts.published import Lead
 from primitives.result import Ok
 from story_desk.domain.headline import cleaned_title
@@ -163,17 +163,19 @@ def test_an_items_first_story_has_one_id_and_each_later_one_its_own() -> None:
 def test_the_first_text_is_told_from_another_one(
     held: Member, arrived: tuple[int, bool], renamed_at: int, apart: bool, what: TextArrival
 ) -> None:
-    """What arrived: a revision, and whether the page was read. ``renamed_at``: the revision of its source's title."""
+    """What arrived: a revision, and whether the page was read. ``renamed_at``: the revision of a source's title."""
     revision, readable = arrived
     evidence = ItemEvidence(
         item_id=ITEM,
         revision=revision,
-        source_title=UntrustedText("Firefox 146"),
-        source_title_since=renamed_at,
+        source_titles=(
+            SourceTitle(source_id=SourceId("a-source"), title=UntrustedText("Firefox 146"), since=renamed_at),
+            SourceTitle(source_id=SourceId("another"), title=UntrustedText("A browser"), since=1),
+        ),
         title=UntrustedText(""),
+        title_since=1,
         text=UntrustedText("a text" if readable else ""),
         readable=readable,
-        fetched_at=NOW,
     )
     assert text_arrival(held, evidence, told_apart=apart) == what
 

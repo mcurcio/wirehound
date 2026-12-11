@@ -26,15 +26,15 @@ def story_id_of(item_id: ItemId, revision: int, *, held: bool) -> StoryId:
 
 
 def text_arrival(held: Member, arrived: ItemEvidence, *, told_apart: bool) -> TextArrival:
-    """What newer evidence is to the story that holds its item as ``held``. ``told_apart``: from that story, by their
-    titles (``story_desk.domain.versions.told_apart``).
+    """What newer evidence is to the story that holds its item as ``held``. ``told_apart``: from that story, by the
+    versions their titles name (``story_desk.domain.versions.told_apart``).
 
     ``held``: nothing newer. ``first-text``: the story has the item by its titles alone, and now it can be read; the
     same story improves, and no judge is asked whether it is news. ``another-text``: the address says something else
     than what the story was made from; only this asks whether it is news, and news is a story of its own that follows
-    the held one. So when in doubt it is ``another-text``: also a first text whose source has renamed the item since
-    the story was made, whatever the two titles are, and one that is told apart."""
+    the held one. So when in doubt it is ``another-text``: also a first text when a source calls the
+    item something new since the story was made, whatever the two titles are, and one that is told apart."""
     if arrived.revision <= held.revision:
         return "held"
-    renamed = arrived.source_title_since > held.revision
+    renamed = any(each.since > held.revision for each in arrived.source_titles)
     return "first-text" if arrived.readable and not held.readable and not renamed and not told_apart else "another-text"

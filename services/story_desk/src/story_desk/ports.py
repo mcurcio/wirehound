@@ -14,6 +14,7 @@ from models.port import Vector
 from persistence.ports import TransactionScope, WaitingWork
 from story_desk.domain.placement import PlacementError, PlacementStep
 from story_desk.domain.story import Story
+from story_desk.domain.titles import newest_title
 from story_desk.domain.versions import Version
 
 
@@ -31,9 +32,8 @@ class ReadyItem:
 
     @property
     def title(self) -> UntrustedText:
-        """What a headline is made from: the page's own title, or its source's when the page has none."""
-        own = self.evidence.title
-        return own if own.untrusted_str().strip() else self.evidence.source_title
+        """What a headline is made from."""
+        return newest_title(self.evidence)
 
     @classmethod
     def of(cls, sightings: Sequence[ItemSeen], evidence: Sequence[ItemEvidence]) -> "ReadyItem | None":
@@ -50,7 +50,7 @@ class ReadyItem:
 class HeldItemRepository(Protocol):
     """Story desk's copy of ``items``: sightings and evidence held until an item can be placed."""
 
-    async def hold_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
+    async def hold_sighting(self, sighting: ItemSeen) -> Literal["new", "held"]:
         """``held``: the ``(itemId, readId)`` natural key is already stored (rule 6)."""
         ...
 

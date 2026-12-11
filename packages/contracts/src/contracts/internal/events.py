@@ -21,7 +21,7 @@ class Tick(EventPayload):
     event_type: ClassVar[EventType] = "news.tick.v1"
     event_topic: ClassVar[LogicalTopic] = "reads"
     slot: Instant
-    """The cron minute (seconds zero): two clock pods firing in one minute send the same slot."""
+    """The minute the clock fired for (seconds zero): two clock pods firing in one minute send the same slot."""
 
     def subject(self) -> str:
         return "tick"
@@ -29,7 +29,7 @@ class Tick(EventPayload):
 
 @final
 class ReadDue(EventPayload):
-    """Sourcing to itself: one per source the start-checked list says is due at the slot. Key: ``sourceId``."""
+    """Sourcing to itself: one per source of the start-checked list that is due a read. Key: ``sourceId``."""
 
     event_type: ClassVar[EventType] = "news.read.due.v1"
     event_topic: ClassVar[LogicalTopic] = "reads"
@@ -54,8 +54,8 @@ class ReadmeTarget(WireModel):
 
 @final
 class FetchDue(EventPayload):
-    """Sourcing to itself: one per newly seen item with no evidence yet (one fetch per call, rule 4).
-    Key: ``itemId``."""
+    """Sourcing to itself: one each time an item's address is to be read, for the first time or again (one fetch per
+    call, rule 4). Key: ``itemId``."""
 
     event_type: ClassVar[EventType] = "news.fetch.due.v1"
     event_topic: ClassVar[LogicalTopic] = "reads"
@@ -91,8 +91,22 @@ class ItemSeen(EventPayload):
 
 
 @final
+class SourceTitle(WireModel):
+    """What one source calls an item."""
+
+    source_id: SourceId
+    title: UntrustedText
+    """The last one it gave; empty when it never gave any."""
+    since: int = Field(ge=1)
+    """The :attr:`ItemEvidence.revision` that brought it."""
+
+
+@final
 class ItemEvidence(EventPayload):
-    """State: what the item's address says now, by its page and by the source that shows it. Key: ``itemId``.
+    """State: what the item's address says now, by its page and by the sources that show it. Key: ``itemId``.
+
+    Every title comes with the revision that brought it, so a receiver that missed a revision, or handles only the
+    newest, still sees each change since the one it knows.
 
     The only payload carrying an original's text; ``items`` is read by the judging services only."""
 
@@ -103,26 +117,23 @@ class ItemEvidence(EventPayload):
     """Counts what the address has said, from 1: one more each time a fetch finds that anything it says is different
     (``sourcing.domain.items.revision_of``): the title or the text of a page that was read, or the title a source gives
     it. Nobody has asked yet what the difference means: whether it is news is Story desk's to decide."""
-    source_title: UntrustedText
-    """What a source calls the item: the title that changed last, so two sources that call it differently never take
-    turns here. Empty when the source gave none."""
-    source_title_since: int = Field(ge=1)
-    """The revision that brought ``source_title``. Later than a story's :attr:`Member.revision`, the source has renamed
-    the item since, and a text that comes with it is not simply the first one."""
+    source_titles: tuple[SourceTitle, ...]
+    """One for each source that has shown the item, the newest first; of one revision, the one sighted last."""
     title: UntrustedText
     """The page's own; empty when it has none that can be trusted. A page that cannot be read any more keeps the title
     and the text it had."""
+    title_since: int = Field(ge=1)
+    """The revision that brought ``title``."""
     text: UntrustedText
     """Capped (placeholder 256 KiB) below the broker's message limit; empty when the page could never be read."""
     readable: bool
     """Whether ``text`` was read. With :attr:`Member.readable` it tells the first text of an address from another."""
-    fetched_at: Instant
 
     @model_validator(mode="after")
     def _holds_together(self) -> Self:
         if not self.readable and self.text.untrusted_str():
             raise ValueError("a page that could not be read has no text")
-        if self.source_title_since > self.revision:
+        if any(since > self.revision for since in (self.title_since, *(each.since for each in self.source_titles))):
             raise ValueError("a title cannot be newer than the revision it is in")
         return self
 

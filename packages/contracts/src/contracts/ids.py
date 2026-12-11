@@ -24,7 +24,8 @@ SourceId = NewType("SourceId", str)
 """A source-list entry's id: ``[a-z0-9][a-z0-9-]{0,62}``."""
 
 ReadId = NewType("ReadId", str)
-"""``<sourceId>@<slot>``, slot as ``YYYY-MM-DDTHH:MMZ``: the natural key of one read (a doubled tick reads once)."""
+"""``<sourceId>@<time>``, the time the read is for as ``YYYY-MM-DDTHH:MMZ``: the natural key of one read (a doubled tick
+reads once). A source's read ids sort in the order of its reads, whichever was answered first."""
 
 Host = NewType("Host", str)
 """A publisher's host name, lower-case, from a checked link (``www.`` stripped)."""

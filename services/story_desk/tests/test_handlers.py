@@ -20,7 +20,7 @@ import story_desk
 from checked_line.link import check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import EventId, Host, ItemId, ReadId, SourceId, StoryId
-from contracts.internal.events import ItemEvidence, ItemSeen, StoryChanged
+from contracts.internal.events import ItemEvidence, ItemSeen, SourceTitle, StoryChanged
 from events.emitter import Emitter
 from events.handler import Route
 from events.intake import Intake
@@ -69,13 +69,12 @@ class MemoryHeld:
         self._evidence = transaction.rows(EVIDENCE)
         self._stories = stories
 
-    async def hold_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
+    async def hold_sighting(self, sighting: ItemSeen) -> Literal["new", "held"]:
         key = (sighting.item_id, sighting.read_id)
         if self._sightings.get(key) is not None:
             return "held"
-        others = any(item_id == sighting.item_id for (item_id, _), _ in self._sightings.items())
         self._sightings.insert(key, sighting)
-        return "again" if others else "first"
+        return "new"
 
     async def hold_evidence(self, evidence: ItemEvidence) -> Literal["newer", "stale"]:
         held = self._evidence.get(evidence.item_id)
@@ -251,18 +250,21 @@ def seen(name: str = "a", *, read: int = 0, source: str = "a-source") -> ItemSee
     )
 
 
+def called(title: str, since: int = 1, *, source: str = "a-source") -> SourceTitle:
+    return SourceTitle(source_id=SourceId(source), title=UntrustedText(title), since=since)
+
+
 def evidence(
     name: str = "a", title: str = "A title | Site", *, revision: int = 1, text: str = "text", readable: bool = True
 ) -> ItemEvidence:
     return ItemEvidence(
         item_id=seen(name).item_id,
         revision=revision,
-        source_title=seen(name).title,
-        source_title_since=1,
+        source_titles=(called(seen(name).title.untrusted_str()),),
         title=UntrustedText(title),
+        title_since=1,
         text=UntrustedText(text if readable else ""),
         readable=readable,
-        fetched_at=NOW,
     )
 
 
@@ -346,13 +348,33 @@ async def test_an_items_first_story_has_one_id_whichever_text_founded_it(
 
 async def test_a_page_without_a_title_of_its_own_is_headed_by_its_sources(desk: Desk) -> None:
     await desk.take(seen())
-    named = evidence(title=" ", readable=False).model_copy(update={"source_title": UntrustedText("As listed")})
+    named = evidence(title=" ", readable=False).model_copy(update={"source_titles": (called("As listed"),)})
     (story,) = await desk.take(named)
     assert story.headline == "As listed"
 
 
+@pytest.mark.parametrize(
+    ("page_since", "sources", "headline"),
+    [
+        (1, [called("Tool 1.2.305", 2)], "Tool 1.2.305"),
+        (2, [called("Tool 1.2.305", 2)], "Tool 1.2.304"),
+        (3, [called("Tool 1.2.305", 2)], "Tool 1.2.304"),
+        (1, [called("", 2), called("Tool 1.2.303", 1, source="another")], "Tool 1.2.304"),
+    ],
+    ids=["its-source-renamed-it", "both-at-once", "the-page-after-it", "a-source-with-no-title"],
+)
+async def test_an_item_is_headed_by_the_title_that_changed_last(
+    desk: Desk, page_since: int, sources: list[SourceTitle], headline: str
+) -> None:
+    await desk.take(seen())
+    said = evidence(title="Tool 1.2.304", revision=3)
+    (story,) = await desk.take(said.model_copy(update={"title_since": page_since, "source_titles": tuple(sources)}))
+    assert story.headline == headline
+
+
 async def test_what_evidence_says_is_held_whole(desk: Desk) -> None:
-    said = evidence(revision=3).model_copy(update={"source_title_since": 2})
+    titles = (called("Another's", 3, source="another"), called("As listed"))
+    said = evidence(revision=3).model_copy(update={"title_since": 2, "source_titles": titles})
     await desk.take(said)
     ready = await desk.look(lambda scope: scope.held.ready(seen().item_id, arriving=seen()))
     assert ready is not None

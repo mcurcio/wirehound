@@ -5,7 +5,6 @@ import asyncio
 import json
 import secrets
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -21,7 +20,7 @@ import sourcing
 from checked_line.untrusted import UntrustedText
 from contracts.catalog import payload_model
 from contracts.ids import EventId, ItemId, ReadId, SourceId, Url
-from contracts.internal.events import FetchDue, ItemEvidence, ItemSeen, ReadDue, ReadmeTarget, Tick
+from contracts.internal.events import FetchDue, ItemEvidence, ItemSeen, ReadDue, ReadmeTarget, SourceTitle, Tick
 from contracts.internal.fetch import (
     EntriesResult,
     Entry,
@@ -59,7 +58,7 @@ from sourcing.adapters.repositories import SqlSourcingScope
 from sourcing.adapters.source_file import FileSourceList
 from sourcing.adapters.tables import ItemRow, ReadRow, SightingRow
 from sourcing.app.handlers import FetchDueHandler, ReadDueHandler, TickHandler
-from sourcing.domain.items import MAX_TEXT_BYTES, Evidence, PageSaid, SourceTitle, revision_of
+from sourcing.domain.items import MAX_TEXT_BYTES, Called, Evidence, PageSaid, revision_of
 from sourcing.domain.sources import SourceConfig, next_read_of
 from sourcing.ports import ReadFailed, ReadSucceeded, SourcingScope, StoredItem
 
@@ -110,10 +109,7 @@ class MemoryItems:
         self._evidence = transaction.rows(EVIDENCE)
 
     async def find(self, item_id: ItemId) -> StoredItem | None:
-        item, evidence = self._items.get(item_id), self._evidence.get(item_id)
-        if item is None or evidence is None:
-            return item
-        return replace(item, evidence_revision=evidence.revision)
+        return self._items.get(item_id)
 
     async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
         key = (sighting.item_id, sighting.read_id)
@@ -124,19 +120,19 @@ class MemoryItems:
             return "again"
         self._items.insert(
             sighting.item_id,
-            StoredItem(sighting.item_id, sighting.link, sighting.source_id, sighting.publisher, None),
+            StoredItem(sighting.item_id, sighting.link, sighting.source_id, sighting.publisher),
         )
         return "first"
 
-    async def save_evidence(self, item_id: ItemId, page: PageSaid, *, fetched_at: datetime) -> Evidence | None:
+    async def save_evidence(self, item_id: ItemId, page: PageSaid) -> Evidence | None:
         seen = [held.row for (each, _), held in self._sightings.items() if each == item_id]
-        seen.sort(key=lambda sighting: (sighting.sighted_at, sighting.read_id))
-        first = {sighting.source_id: sighting.title for sighting in reversed(seen)}
-        newest: dict[SourceId, SourceTitle] = {}
-        for sighting in reversed(seen):
-            source = sighting.source_id
-            newest.setdefault(source, SourceTitle(source, first=first[source], now=sighting.title))
-        new = revision_of(page, list(newest.values()), self._evidence.get(item_id))
+        of_source: dict[SourceId, list[ItemSeen]] = {}
+        for sighting in sorted(seen, key=lambda sighting: sighting.read_id):
+            of_source.setdefault(sighting.source_id, []).append(sighting)
+        named = [[each for each in all_ if each.title != UntrustedText("")] or all_ for all_ in of_source.values()]
+        named.sort(key=lambda sightings: (sightings[-1].sighted_at, sightings[-1].source_id), reverse=True)
+        called = [Called(each[0].source_id, first=each[0].title, now=each[-1].title) for each in named]
+        new = revision_of(page, called, self._evidence.get(item_id))
         if new is not None:
             self._evidence.put(item_id, new)
         return new
@@ -222,7 +218,7 @@ class App:
             routes=[
                 Route(Tick, TickHandler(listed, emitter)),
                 Route(ReadDue, ReadDueHandler(listed, self.fetcher, self.units, emitter, self.clock)),
-                Route(FetchDue, FetchDueHandler(self.fetcher, emitter, self.clock)),
+                Route(FetchDue, FetchDueHandler(self.fetcher, emitter)),
             ],
             unit_of_work=self.units,
             clock=self.clock,
@@ -248,9 +244,6 @@ class App:
             payload_model(event["envelope"]["type"]).model_validate(event["envelope"]["data"])
             for event in json.loads(body)["emit"]
         ]
-
-    async def find(self, item_id: ItemId) -> StoredItem | None:
-        return await self.units.run(ACTOR, lambda scope: scope.items.find(item_id))
 
 
 BOTH_LOOKED: Final = 7_203
@@ -361,21 +354,21 @@ async def test_a_fetched_readme_becomes_evidence_and_a_changed_one_a_revision(ap
     assert evidence == ItemEvidence(
         item_id=fetch.item_id,
         revision=1,
-        source_title=UntrustedText("a title"),
-        source_title_since=1,
+        source_titles=(since(1, "a title"),),
         title=UntrustedText("owner/a: A thing"),
+        title_since=1,
         text=UntrustedText("about it"),
         readable=True,
-        fetched_at=NOW,
     )
     assert await app.deliver(fetch) == []
     app.fetcher.page = page("about it, rewritten")
     [changed] = await app.deliver(fetch)
     assert isinstance(changed, ItemEvidence)
     assert (changed.revision, changed.text.untrusted_str()) == (2, "about it, rewritten")
-    held = await app.find(fetch.item_id)
-    assert held is not None
-    assert (held.link, held.evidence_revision) == (A, 2)
+
+
+def since(revision: int, title: str, by: SourceConfig = REPOS) -> SourceTitle:
+    return SourceTitle(source_id=by.id, title=UntrustedText(title), since=revision)
 
 
 async def refetched(app: App, fetch: FetchDue, *pages: Ok[FetchResult]) -> list[ItemEvidence]:
@@ -412,7 +405,8 @@ async def test_an_address_is_told_again_only_when_it_says_something_else(app: Ap
         (4, True, "the article, with a new release"),
         (5, True, "the article"),
     ]
-    assert {each.source_title_since for each in told} == {1}
+    assert [each.title_since for each in told] == [1, 2, 2, 4, 5]
+    assert {each.source_titles for each in told} == {(since(1, "a title"),)}
 
 
 async def test_a_page_that_can_be_read_now_and_is_empty_is_told(app: App) -> None:
@@ -450,10 +444,8 @@ async def test_a_title_its_source_changed_is_told_whatever_the_page_says(
     app.fetcher.listing = entries(A, title=after)
     await app.deliver(read_at(5))
     (second,) = await refetched(app, fetch, same, same)
-    assert (first.revision, first.source_title, first.source_title_since) == (1, UntrustedText(before), 1)
-    assert second == first.model_copy(
-        update={"revision": 2, "source_title": UntrustedText(after), "source_title_since": 2}
-    )
+    assert (first.revision, first.source_titles) == (1, (since(1, before),))
+    assert second == first.model_copy(update={"revision": 2, "source_titles": (since(2, after),)})
 
 
 async def test_a_renamed_item_whose_page_cannot_be_read_any_more_keeps_its_text(app: App) -> None:
@@ -464,7 +456,7 @@ async def test_a_renamed_item_whose_page_cannot_be_read_any_more_keeps_its_text(
     app.fetcher.listing = entries(A, title="Tool 1.2.305")
     await app.deliver(read_at(4))
     (second,) = await refetched(app, fetch, walled, page("the article"))
-    assert (second.revision, second.source_title) == (2, UntrustedText("Tool 1.2.305"))
+    assert (second.revision, second.source_titles) == (2, (since(2, "Tool 1.2.305"),))
     assert (second.title, second.text, second.readable) == (first.title, first.text, True)
 
 
@@ -488,10 +480,62 @@ async def test_two_sources_that_call_an_item_differently_do_not_make_it_new(app:
     await read(12, OTHERS)
     await read(13, REPOS)
     (renamed,) = await refetched(app, fetch, same, same)
-    assert (renamed.revision, renamed.source_title) == (2, UntrustedText(titles[OTHERS.id]))
+    both = (since(2, titles[OTHERS.id], OTHERS), since(1, titles[REPOS.id]))
+    assert (renamed.revision, renamed.source_titles) == (2, both)
     await read(14, REPOS)
     (changed,) = await refetched(app, fetch, page("another text"))
-    assert (changed.revision, changed.source_title, changed.source_title_since) == (3, renamed.source_title, 2)
+    assert (changed.revision, changed.source_titles) == (3, both)
+
+
+async def listed(app: App, hour: int, source: SourceConfig, title: str) -> list[EventPayload]:
+    """What is told when ``source`` shows A under ``title``, an hour's read a minute after the one before it."""
+    app.clock.advance(timedelta(minutes=1))
+    app.fetcher.listing = entries(A, title=title)
+    return await app.deliver(read_at(hour, source))
+
+
+async def test_every_sources_title_is_told_the_one_sighted_last_first(app: App) -> None:
+    """Two renames between two fetches: neither hides the other, then or later."""
+    fetch = only_fetch(await listed(app, 3, OTHERS, "A new tol"))
+    await listed(app, 3, REPOS, "Tool 1.2.304")
+    same = page("", title="", readable=False)
+    (first,) = await refetched(app, fetch, same)
+    assert first.source_titles == (since(1, "Tool 1.2.304"), since(1, "A new tol", OTHERS))
+
+    await listed(app, 4, REPOS, "Tool 1.2.305")
+    await listed(app, 4, OTHERS, "A new tool")
+    (both,) = await refetched(app, fetch, same, same)
+    assert both.source_titles == (since(2, "A new tool", OTHERS), since(2, "Tool 1.2.305"))
+
+    await listed(app, 5, OTHERS, "A new tool!")
+    (later,) = await refetched(app, fetch, same)
+    assert later.source_titles == (since(3, "A new tool!", OTHERS), since(2, "Tool 1.2.305"))
+
+
+async def test_a_source_that_gives_no_title_has_not_renamed_the_item(app: App) -> None:
+    same = page("", title="", readable=False)
+    fetch = only_fetch(await listed(app, 3, REPOS, " "))
+    (unnamed,) = await refetched(app, fetch, same)
+    assert unnamed.source_titles == (since(1, ""),)
+    await listed(app, 4, REPOS, "Tool 1.2.304")
+    (named,) = await refetched(app, fetch, same)
+    assert named.source_titles == (since(2, "Tool 1.2.304"),)
+    for hour, title in enumerate(("", "Tool 1.2.304", ""), start=5):
+        await listed(app, hour, REPOS, title)
+        assert await refetched(app, fetch, same) == []
+
+
+async def test_a_read_applied_after_a_later_one_takes_no_title_back(app: App) -> None:
+    same = page("the same text")
+    fetch = only_fetch(await listed(app, 3, REPOS, "Tool 1.2.304"))
+    await refetched(app, fetch, same)
+    await listed(app, 5, REPOS, "Tool 1.2.305")
+    (renamed,) = await refetched(app, fetch, same)
+    assert renamed.source_titles == (since(2, "Tool 1.2.305"),)
+    await listed(app, 4, REPOS, "Tool 1.2.304")
+    assert await refetched(app, fetch, same) == []
+    await listed(app, 6, REPOS, "Tool 1.2.305")
+    assert await refetched(app, fetch, same) == []
 
 
 async def test_evidence_is_cut_to_its_cap_and_holds_no_control_characters(app: App) -> None:

@@ -63,8 +63,6 @@ class StoredItem:
     link: CheckedLink
     source_id: SourceId
     publisher: Host
-    evidence_revision: int | None
-    """``None`` before any fetch was answered."""
 
 
 class ItemRepository(Protocol):
@@ -77,7 +75,7 @@ class ItemRepository(Protocol):
         natural key is already stored by another event (no event: rule 6)."""
         ...
 
-    async def save_evidence(self, item_id: ItemId, page: PageSaid, *, fetched_at: datetime) -> Evidence | None:
+    async def save_evidence(self, item_id: ItemId, page: PageSaid) -> Evidence | None:
         """Keeps, and answers, what ``sourcing.domain.items.revision_of`` makes of ``page`` and the titles in the
         item's sightings; ``None``: the address says nothing different."""
         ...
