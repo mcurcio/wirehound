@@ -15,6 +15,7 @@ from uuid import UUID
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import select, update
+from sqlalchemy import text as sql
 
 import sourcing
 from checked_line.untrusted import UntrustedText
@@ -255,6 +256,9 @@ class App:
         return await self.units.run(ACTOR, lambda scope: scope.items.find(item_id))
 
 
+BOTH_LOOKED: Final = 7_203
+"""An advisory lock of the tests' own."""
+
 ACTOR: Final = Actor("sourcing", EventCause(EventId(UUID("01890000-0000-7000-8000-000000000001"))))
 
 
@@ -491,11 +495,26 @@ async def test_an_item_whose_stored_link_is_refused_stops_nothing(database: Data
     ), "given up and counted, not forgotten"
 
 
-async def test_reads_that_first_see_the_same_items_at_once_all_go_through(database: Database) -> None:
-    """Two unique keys name an item, and an insert can meet another read's at either: only Postgres shows it."""
+async def test_two_reads_that_insert_one_new_item_at_once_both_go_through(database: Database) -> None:
+    """Two unique keys name an item. An insert first looks for a held row and then writes its index entries, and two
+    that both looked in time meet at each key in turn. Here both are held between the two steps: by an index of the
+    test's own, made before the keys' and so written first, whose expression waits for a lock."""
+    async with database.engine.begin() as connection:
+        for statement in (
+            "ALTER TABLE items DROP CONSTRAINT items_pkey CASCADE, DROP CONSTRAINT items_link_key",
+            f"""CREATE FUNCTION held(text) RETURNS text IMMUTABLE LANGUAGE plpgsql
+                AS 'BEGIN PERFORM pg_advisory_xact_lock_shared({BOTH_LOOKED}); RETURN $1; END'""",
+            "CREATE INDEX ON items (held(item_id))",
+            "ALTER TABLE items ADD PRIMARY KEY (item_id), ADD UNIQUE (link)",
+        ):
+            await connection.execute(sql(statement))
     app = on_postgres(database, ManualClock(NOW))
-    for hour in range(8):
-        app.fetcher.listing = entries(*(f"https://github.com/owner/{hour}-{n}" for n in range(10)))
-        replies = await asyncio.gather(*(app.deliver(read_at(hour, source)) for source in (REPOS, OTHERS)))
-        told = kinds([each for reply in replies for each in reply])
-        assert (told.count(ItemSeen), told.count(FetchDue)) == (20, 10)
+    app.fetcher.listing = entries(A)
+    async with database.engine.begin() as holding:
+        await holding.execute(sql(f"SELECT pg_advisory_xact_lock({BOTH_LOOKED})"))
+        reads = [asyncio.create_task(app.deliver(read_at(3, source))) for source in (REPOS, OTHERS)]
+        waiting = sql("SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'advisory' AND objid = :lock")
+        while await holding.scalar(waiting, {"lock": BOTH_LOOKED}) != len(reads):  # noqa: ASYNC110 - no event for it
+            await asyncio.sleep(0.01)
+    told = kinds([each for read in reads for each in await read])
+    assert (told.count(ItemSeen), told.count(FetchDue)) == (2, 1)

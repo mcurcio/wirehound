@@ -106,6 +106,9 @@ def test_ip_literals_are_refused(address: object) -> None:
         (" https://example.com/", "bad-characters"),
         ("https://exam\tple.com/", "bad-characters"),
         ("https://example.com/" + "a" * MAX_LINK_LENGTH, "too-long"),
+        # Short once normalised, and refused all the same: normalising costs time by the length given.
+        ("https://example.com/?ref=" + "%41" * MAX_LINK_LENGTH, "too-long"),
+        ("\t" * 3 * MAX_LINK_LENGTH, "too-long"),
     ],
 )
 def test_refusals(raw: str, expected: LinkRefusal) -> None:

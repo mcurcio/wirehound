@@ -20,9 +20,10 @@ from sourcing.domain.sources import SourceConfig
 type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit"]
 """Counted per source (source health), never an event."""
 
-MAX_ITEMS_PER_READ: Final = 500
-"""Items one read may bring (placeholder; a list page has about 25, a feed seldom over 100): each costs writes in the
-read's one transaction and a fetch of its own, and the page's author chooses how many there are."""
+MAX_ENTRIES_PER_READ: Final = 500
+"""Entries of one read that are looked at (placeholder; a list page has about 25, a feed seldom over 100): each costs a
+check, and the ones accepted writes in the read's one transaction and a fetch of their own, and the page's author
+chooses how many there are."""
 
 
 @final
@@ -44,20 +45,19 @@ class SightingPlan:
 
 
 def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPlan:
-    """Apply ``check_link`` and the source's link rule to every entry; new items past :data:`MAX_ITEMS_PER_READ` are
-    refused ``over-limit``."""
+    """Apply ``check_link`` and the source's link rule to every entry; those past :data:`MAX_ENTRIES_PER_READ` are
+    refused ``over-limit`` unseen."""
     accepted: dict[ItemId, AcceptedEntry] = {}
     refused: Counter[EntryRefusal] = Counter()
-    for entry in entries:
+    if len(entries) > MAX_ENTRIES_PER_READ:
+        refused["over-limit"] = len(entries) - MAX_ENTRIES_PER_READ
+    for entry in entries[:MAX_ENTRIES_PER_READ]:
         match _link_of(source, entry):
             case Err(error=refusal):
                 refused[refusal] += 1
             case Ok(value=link):
                 item_id = item_id_of(link)
                 if item_id in accepted:
-                    continue
-                if len(accepted) == MAX_ITEMS_PER_READ:
-                    refused["over-limit"] += 1
                     continue
                 accepted[item_id] = AcceptedEntry(
                     item_id=item_id, link=link, publisher=publisher_of(link), published_at=entry.published_at

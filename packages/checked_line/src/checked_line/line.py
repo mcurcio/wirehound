@@ -58,7 +58,7 @@ def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
         return Err("empty")
     if len(line.splitlines()) > 1:
         return Err("multi-line")
-    if len(line.split()) > MAX_WORDS:
+    if len(_BLANK.sub(" ", line).split()) > MAX_WORDS:
         return Err("too-long")
     if _NOT_TEXT.search(line) or _holds_markup(line) or _holds_markup(read):
         return Err("markup")
@@ -89,14 +89,19 @@ _IGNORABLE: Final = re.compile(
 """Unicode's ``Default_Ignorable_Code_Point``: characters that render as nothing, the unassigned ones included."""
 
 
+_BLANK: Final = re.compile("[\u2800\U00016fe4\U0001d159]")
+"""Characters drawn as a blank that Unicode does not count as white space: the empty braille cell, the Khitan filler and
+the null note head. Words are apart there to a reader, so they are to the patterns and the word count."""
+
+
 def _is_invisible(char: str) -> bool:
     return unicodedata.category(char) == "Cf" or _IGNORABLE.match(char) is not None
 
 
 def _as_read(line: str) -> str:
-    """The line as compared by the patterns: invisible characters dropped, compatibility forms (full-width letters,
-    ``U+FF0E`` dots) folded, lower case, single spaces. Never published."""
-    visible = "".join(char for char in line if not _is_invisible(char))
+    """The line as compared by the patterns: invisible characters dropped, blank ones a space, compatibility forms
+    (full-width letters, ``U+FF0E`` dots) folded, lower case, single spaces. Never published."""
+    visible = "".join(char for char in _BLANK.sub(" ", line) if not _is_invisible(char))
     return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
 
 

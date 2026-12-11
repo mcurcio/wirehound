@@ -13,6 +13,10 @@ from primitives.result import Err, Ok, Result
 
 MAX_LINK_LENGTH: Final = 2048
 
+_MAX_RAW_LENGTH: Final = 2 * MAX_LINK_LENGTH
+"""A longer text is not looked at: it costs time by its length, and its author chooses that. Twice the limit leaves room
+for the tracking parameters and needless percent-encoding that normalising takes away."""
+
 type LinkRefusal = Literal["not-https", "credentials-or-port", "not-public-host", "bad-characters", "too-long"]
 
 
@@ -40,13 +44,15 @@ def check_link(raw: str) -> Result[CheckedLink, LinkRefusal]:
     ``not-https`` any other scheme (``http`` is refused, never upgraded); ``credentials-or-port`` user info or an
     explicit port; ``not-public-host`` an IP literal, ``localhost`` or a single-label or reserved name (no DNS: that
     is the Fetcher's guard); ``bad-characters`` whitespace or control characters; ``too-long`` over
-    :data:`MAX_LINK_LENGTH`. Pure; no I/O.
+    :data:`MAX_LINK_LENGTH` once normalised, or over twice that as given. Pure; no I/O.
 
     Normalising is RFC 3986 §6.2.2-6.2.3: lower-case scheme and host (an international name in its ``xn--`` form, no
     root dot), percent-encoding in one form, dot segments resolved, an empty path as ``/``. Everything else that
     may name another page is kept: ``www.``, a trailing slash, parameter order, the fragment.
     """
-    # First, on the raw text: URL parsers silently drop tabs and line breaks.
+    if len(raw) > _MAX_RAW_LENGTH:
+        return Err("too-long")
+    # Before any parsing: URL parsers silently drop tabs and line breaks.
     if any(char.isspace() or unicodedata.category(char) in {"Cc", "Cs"} for char in raw):
         return Err("bad-characters")
     if raw.partition(":")[0].lower() != "https":

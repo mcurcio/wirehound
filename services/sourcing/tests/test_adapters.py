@@ -3,6 +3,7 @@
 import asyncio
 import json
 import secrets
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Final
 
@@ -23,12 +24,13 @@ from contracts.internal.fetch import (
     FetchFailed,
     FetchOk,
     RateLimited,
+    TooLarge,
 )
 from persistence.sqlalchemy.migrations import upgrade_to_head
 from persistence.testing.postgres import fresh_database
 from primitives.errors import Unavailable
 from primitives.result import Err, Ok
-from sourcing.adapters.fetcher_client import HttpFetcher
+from sourcing.adapters.fetcher_client import MAX_ANSWER_BYTES, HttpFetcher
 from sourcing.adapters.source_file import FileSourceList, SourceListError, load_source_list
 from sourcing.adapters.tables import SourcingBase
 from sourcing.main import SourcingSettings, create_app
@@ -135,7 +137,10 @@ def fetcher(answer: httpx.Response | Exception, seen: list[httpx.Request] | None
             seen.append(request)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        # One made with its whole content counts as read: send it as it would come.
+        return (
+            httpx.Response(answer.status_code, stream=httpx.ByteStream(answer.content)) if answer.is_closed else answer
+        )
 
     return HttpFetcher(httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://fetcher:8000"))
 
@@ -153,6 +158,20 @@ async def test_the_fetchers_answer_is_a_result() -> None:
     refusal = RateLimited(retry_after_seconds=60)
     answer = httpx.Response(200, text=FetchFailed(error=refusal).model_dump_json())
     assert await fetcher(answer).fetch(REQUEST) == Err(refusal)
+
+
+async def test_an_answer_too_large_to_hold_is_an_outcome_and_is_not_read_on() -> None:
+    sent = 0
+
+    async def endless() -> AsyncIterator[bytes]:
+        nonlocal sent
+        while True:
+            sent += 64 * 1024
+            yield b" " * 64 * 1024
+
+    answer = httpx.Response(200, content=endless())
+    assert await fetcher(answer).fetch(REQUEST) == Err(TooLarge(limit_bytes=MAX_ANSWER_BYTES))
+    assert sent <= MAX_ANSWER_BYTES + 64 * 1024
 
 
 @pytest.mark.parametrize(

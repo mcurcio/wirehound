@@ -13,7 +13,7 @@ from contracts.internal.events import ArticleTarget, ReadmeTarget
 from contracts.internal.fetch import Entry, FeedRequest, GitHubRepo, ListingRequest
 from primitives.result import Ok
 from sourcing.domain.items import (
-    MAX_ITEMS_PER_READ,
+    MAX_ENTRIES_PER_READ,
     EntryRefusal,
     evidence_target,
     item_id_of,
@@ -127,11 +127,15 @@ def test_entries_keep_the_page_order_and_the_first_of_duplicates() -> None:
     assert plan.refused == {"no-link": 2}
 
 
-def test_a_page_cannot_bring_more_items_than_the_limit() -> None:
-    links = [f"https://example.com/{number}" for number in range(MAX_ITEMS_PER_READ + 3)]
-    plan = plan_sightings(source(), [entry(link) for link in [links[0], *links, links[0]]])
-    assert [accepted.link for accepted in plan.accepted] == links[:MAX_ITEMS_PER_READ]
+def test_entries_past_the_limit_are_not_looked_at() -> None:
+    """Whether they would be accepted or not."""
+    links = [f"https://example.com/{number}" for number in range(MAX_ENTRIES_PER_READ + 3)]
+    plan = plan_sightings(source(), [entry(link) for link in links])
+    assert [accepted.link for accepted in plan.accepted] == links[:MAX_ENTRIES_PER_READ]
     assert plan.refused == {"over-limit": 3}
+
+    plan = plan_sightings(source(), [entry("http://example.com/")] * (MAX_ENTRIES_PER_READ + 3))
+    assert plan.refused == {"link-refused": MAX_ENTRIES_PER_READ, "over-limit": 3}
 
 
 def test_an_item_is_its_link() -> None:
