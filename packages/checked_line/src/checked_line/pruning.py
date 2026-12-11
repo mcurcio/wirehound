@@ -25,4 +25,4 @@ def pruned(raw: UntrustedText) -> UntrustedText:
 
     This also takes the marks that only steer how letters join or run (the zero-width non-joiner of Persian, the
     right-to-left mark); the letters stay."""
-    return UntrustedText(_HIDDEN.sub(lambda found: "", raw.untrusted_str()))
+    return UntrustedText(_HIDDEN.sub(lambda found: found[1] or "", raw.untrusted_str()))
