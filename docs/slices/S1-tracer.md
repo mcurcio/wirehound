@@ -14,9 +14,9 @@ one-or-two-package rule.
 
 Everything in the repo except the files later slices own (S2, S3, R1, S4, D1 pages list them) and `docs/slices/`.
 In particular: `packages/{primitives,checked_line,contracts,events,persistence,observability}/**` (but not
-`events/replay.py`, `observability/langfuse.py`), `services/*/**` (but not the S2/S3/S4 modules named on their
+`observability/langfuse.py`), `services/*/**` (but not the S2/S3 modules named on their
 pages), `src/launcher/**`, `pipelines/**`, `compose.yaml`, `Dockerfile`, `.dockerignore`, `examples/**`,
-`tests/e2e/**` (but not `test_protocol_d.py`, `test_protocol_e.py`), each service's `migrations/**`, unit tests beside
+`tests/e2e/**` (but not `test_protocol_d.py`), each service's `migrations/**`, unit tests beside
 each package (`packages/*/tests/**`, `services/*/tests/**`).
 
 ## Frozen signatures (introduced)
@@ -44,17 +44,20 @@ def check_link(raw: str) -> Result[CheckedLink, LinkRefusal]
 
 # contracts (data; see the modules for every field)
 contracts.ids: Instant, EventId, StoryId, ItemId, SourceId, ReadId, Host, ConsumerName, Url, ExtractorName
-contracts.protocol: PROTOCOL_VERSION = "v1"; ServiceName; LogicalTopic = reads|items|stories|replays;
-    EventType (7 members); EventPayload(event_type: ClassVar, event_topic: ClassVar, subject() -> str);
-    Envelope[D](id, source, type, subject, time, traceparent, replay, data: SerializeAsAny[D]), refused when its
+contracts.protocol: PROTOCOL_VERSION = "v1"; ServiceName (a checked form, no list); LogicalTopic =
+    reads|items|stories; EventType (6 members);
+    EventPayload(event_type: ClassVar, event_topic: ClassVar, subject() -> str);
+    Envelope[D](id, source, type, subject, time, traceparent, data: SerializeAsAny[D]), refused when its
     subject is not its payload's own; OutgoingEvent(topic, envelope);
     Handled(200, emit) | Unauthorized(401) | NotNow(503, reason) | Never(422, reason) = Reply;
     RenderedReply = NewType(bytes); HopHeader (header names); def render_reply(reply: Handled) -> RenderedReply
 contracts.published: Lead(url: CheckedLink, publisher: Host, readable: bool)
-contracts.internal.events: Tick, ReadDue, ArticleTarget, ReadmeTarget, FetchDue, ItemSeen, ItemEvidence, Member,
-    StoryChanged, ReplayRequested (declared; answered from S4)
+contracts.internal.events: Tick, ReadDue, ArticleTarget, ReadmeTarget, FetchDue, ItemSeen(.., title, excerpt),
+    ItemEvidence(.., revision: 0 unreadable, 1 the first text, +1 each other text), Member(.., revision, link),
+    StoryChanged(.., summary: up to MAX_SUMMARY_LINES, written from S2)
+contracts._wire.WireModel: a field the reader does not know is ignored, nested ones too; a later field is optional
 contracts.internal.fetch: GitHubRepo; FeedRequest | ListingRequest | ArticleRequest | ReadmeRequest = FetchRequest;
-    Entry; EntriesResult | PageResult = FetchResult; RefusedAddress | FetchTimeout | TooLarge | HttpStatus |
+    Entry(.., excerpt); EntriesResult | PageResult = FetchResult; FetchTimeout | TooLarge | HttpStatus |
     RateLimited | Unparseable = FetchError; FetchOk | FetchFailed = FetchResponse
 contracts.catalog: EVENT_PAYLOADS; def payload_model(event_type: EventType) -> type[EventPayload]
 
@@ -98,7 +101,7 @@ class EventHandler[D: EventPayload, P, S: TransactionScope](Protocol):
     async def apply(self, event: Envelope[D], prepared: P, scope: S) -> Applied | Stale
 Delivery[S](Protocol): event_id, subject (properties); async def prepare(self, attempt) -> its `apply`, given a scope
 Route[S](payload: type[D], handler: EventHandler[D, P, S]); def decode(self, headers, body) -> Delivery[S]
-Emitter(service, clock).emit[C](payload, *, cause: Envelope[C], replay: bool = False) -> OutgoingEvent
+Emitter(service, clock).emit[C](payload, *, cause: Envelope[C]) -> OutgoingEvent
 Intake[S](*, service, token: SecretStr, routes: Sequence[Route[S]], unit_of_work: UnitOfWork[S], clock: Clock)
     async def receive(self, headers: dict[str, str], body: bytes) -> tuple[int, bytes]
     def authorized(self, headers: dict[str, str]) -> bool       # asked first: a stranger's body is never read
@@ -113,7 +116,7 @@ OffTracer; router: GET /metrics, GET /healthz
 type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI, refresh: Refresh) -> None
 
 # sourcing (domain, ports, app, adapters, main): see the modules; S1 implements all of them except
-#   feed-kind parsing (S3) and source health (S3): SourceConfig, is_due, read_id_of, next_read_of,
+#   feed-kind parsing (S3): SourceConfig, is_due, read_id_of, next_read_of,
 #   plan_sightings, item_id_of, publisher_of, evidence_target, SourceList, FetcherPort, ReadRepository
 #   (status, record), ItemRepository (find, add_sighting, save_evidence), SourcingScope, TickHandler,
 #   ReadDueHandler, FetchDueHandler, FileSourceList, load_source_list, SourceListError, HttpFetcher,
@@ -121,6 +124,7 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   ReadDueHandler(sources, fetcher, units, emitter, clock): its `prepare` asks `status` in a unit of work of its own.
 #   EntryRefusal has "over-limit": of a read, the first MAX_ENTRIES_PER_READ entries are looked at.
 #   kept_text(text, *, max_bytes): outside text as evidence holds it.
+#   HeldText(revision, text); revision_of(text, *, readable, held: HeldText | None) -> int | None
 #   load_source_list refuses `feed` sources and every link rule but `repo`, until S3
 #   HttpFetcher answers `too-large` for an answer of the Fetcher's over MAX_ANSWER_BYTES
 # fetcher (S1 part): FetchLimits(max_bytes, timeout_seconds, max_redirects, parse_seconds, parse_memory_bytes);
@@ -130,12 +134,14 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   SeparateProcess(*, limits: FetchLimits, at_once: int): the Isolation in use, each page parsed in a process of its
 #     own that answers in JSON; start() (reads nothing once, so a machine without processes stops the start), close();
 #   FetchUseCase(*, client, feeds, listings, articles, readmes, isolation) (listing, readme);
-#   GuardedPageClient WITHOUT the address check (limits only; S3 adds the guard, and until then FetcherSettings refuses
-#   a FETCHER_REFUSED_CIDRS); GitHubTrendingListing, GitHubReadme; router POST /v1/fetch; FetcherSettings, create_app
-# story_desk (S1 part): Story, found, sighted, as_event; PlacementStep (Sighting | NewStory | AskJudge),
+#   HttpPageClient(*, limits, user_agent): the limits, and no address check (the operator's network decides what the
+#   Fetcher can reach); GitHubTrendingListing, GitHubReadme; router POST /v1/fetch; FetcherSettings, create_app
+# story_desk (S1 part): story_id_of(item_id, revision), text_arrival(held, arrived), STORY_NAMESPACE (identity);
+#   Story, next_version(held, now), found(item, lead, headline, seen, follows, *, now), sighted(.., *, now), as_event;
+#   PlacementStep (Sighting | NewStory | AskJudge),
 #   PlacementError; first_step (link step); cleaned_title, ANY_ITEM_EVENT; HeldItemRepository (hold_sighting,
 #   hold_evidence, ready(item_id, *, arriving=None): `arriving` is the event in hand, counted as if held);
-#   ReadyItem(sighting, title, text, readable, last_sighted_at), ReadyItem.of(sightings, evidence);
+#   ReadyItem(sighting, revision, title, text, readable, last_sighted_at), ReadyItem.of(sightings, evidence);
 #   StoryRepository (story_of_item, get, save(story) -> None); Placement, Placer;
 #   StoryDeskScope (replies, held, stories, waiting); NotReady | HeldSighting | Placement = Plan;
 #   ItemSeenHandler, ItemEvidenceHandler (placer, units, emitter, clock); LinkPlacer; SqlHeldItems, SqlStories,
@@ -149,11 +155,17 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   router GET /feed.atom (HTTP Basic, If-None-Match → 304), install(app, *, query, directory, clock);
 #   FeedgenAtom; ConsumerCredential,
 #   ConfiguredConsumers; SqlView, SqlConsumerApiScope; ConsumerApiSettings; create_app
-# launcher: main(argv) -> int with `serve`, `migrate`, `prune-replies`, `check-sources` (not `request-replay`: S4)
+# launcher: main(argv) -> int with `serve`, `migrate`, `prune-replies`, `check-sources`
 ```
 
 ## Decisions this page makes
 
+- **A story's id** is a UUIDv5 of what founded it: the item, and which text of the item's address. A title-only item and
+  the first text read there count as one text. So the same events found the same story, the page that becomes readable
+  improves it, and another text at the address can found a story of its own (S2).
+- **A member** is a row per story and item, with the revision the story holds; a text is in one story at most.
+- **A story's version** is the clock in milliseconds, or one more than the last when that is higher: above whatever a
+  consumer holds, also after Story desk's database was restored.
 - **Subject order** (rule 3): `UnitOfWork.run(..., subject=ce_subject)` takes `pg_advisory_xact_lock` on a 64-bit
   hash of the subject; one subject's transactions never interleave, events of different subjects run in parallel.
 - **Two-phase handlers:** `prepare` (reads, at most one outside call, no transaction) then `apply` (inside the
@@ -173,8 +185,8 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 - **Stored replies are forgotten by command:** `prune-replies <service> --older-than-days <n>`, never by a timer. `n`
   has to exceed the time Kafka may keep an event of the service's input topics: `retention.ms` and `segment.ms`
   together, 14 days by Kafka's defaults.
-- **Feed ETag** is S1's (moved from S4): conditional GET is part of serving the feed S1 builds (RFC 9110
-  `If-None-Match` → 304), and moving it keeps S4 out of the Consumer API's route. The validator covers the stories and
+- **Feed ETag** is S1's: conditional GET is part of serving the feed S1 builds (RFC 9110
+  `If-None-Match` → 304). The validator covers the stories and
   the way they are written (`fingerprint`), so a retitled feed is a new document.
 - **Source list:** YAML (`sources:` list), parsed with line marks, checked at start and by `check-sources`.
 - **Migrations:** revisions are written by hand, and there is no `alembic.ini`: `migrate` hands Alembic an open
@@ -188,8 +200,7 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 1. First read of the recorded Trending page: 1 `listing` call and 25 `readme` calls, each its own HTTP call to the
    Fetcher, none timed out; the feed has one entry per repo, each titled by a checked line and linked to the repo.
 2. Second read (next due slot, same recorded page): 1 `listing` call, 0 `readme` calls; the feed holds the same
-   entries (same ids, titles and links, one per repo). Entries' `updated` and the `ETag` do change, because every
-   sighting moves `last_seen`; the test asserts the entry set, not the bytes.
+   entries (same ids, titles and links, one per repo), and the same bytes: a sighting publishes nothing.
 3. Protocol tests (compose, real Bento, `apache/kafka` with SCRAM over TLS, pgvector Postgres) a, b, c and f pass
    (below).
 4. `bento lint` and `bento test` pass on both pipeline files; the hop tests cover: a reply becomes keyed messages

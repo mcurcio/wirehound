@@ -32,6 +32,10 @@ pinned by commit SHA, Python comes through `uv sync --locked`, and the workflow 
 **Open question, to settle before this slice merges:** whether releases start at 1.0.0, which is what semantic-release
 does by itself, or from a 0.x tag made first. Without an answer, no 0.x tag is made.
 
+- A deploy rolls: for a while two versions of a service read one topic. The contract tests hold what that needs (an
+  event of the first release is still understood, an unknown field is ignored). Any other change of an
+  event is a new event type.
+
 ## Green when
 
 1. `actionlint` passes on the workflow.

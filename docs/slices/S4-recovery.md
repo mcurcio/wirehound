@@ -1,90 +1,71 @@
-# S4 · Rebuild: a copy asks for current state
+# S4 · Recover from a backup
 
-**Delivers:** interfaces §2 rule 7. Each topic belongs to one service, the one whose records it carries; another
-service that keeps those records for itself holds a copy. A copy that is empty at start, or one an operator names
-after a restore or a stall past retention, asks on `replays`; the topic's service answers a page at a time
-(`replay: true`), each page ending with the next request; a current copy ignores what it already holds. In M1 the copies are
-Story desk's (of `items`, which belongs to Sourcing) and the Consumer API's (of `stories`, which belongs to Story
-desk).
+**Delivers:** an install whose databases were lost comes back from its backup, without repeating a story, by a procedure
+that a test runs. And stored replies clean up after themselves, so that nobody has to remember a command.
 
-**After:** S2 and S3 (it edits files they own). **Beside:** D1.
+**After:** S2 and S3 (it edits files of both). **Beside:** D1.
 
-**Packages:** `events`, `persistence`, `sourcing`, `story_desk`, `consumer_api`, `launcher`. This breaks the
-one-or-two-package rule on purpose: the shared mechanism is two modules, and each service's part is one repository
-method and a few wiring lines. Split per service, no piece is green alone (protocol test e needs every part).
+There is no replay protocol: no request, no topic, no service that answers with its current state. Kafka already holds
+the recent events, and reading them again under a new group name is a feature it has. What makes that safe is in the
+contracts: a story's id comes from what founded it, a version follows the clock, and every event is applied by natural
+key or by version.
 
 ## Owns
 
-`packages/events/src/events/replay.py`, `packages/events/src/events/intake.py`, `packages/persistence/src/persistence/
-{ports.py,sqlalchemy/tables.py,sqlalchemy/repositories.py}`, each service's new Alembic revision for
-`replay_asks` (Story desk, Consumer API), the `StatePages` adapters and `main.py` wiring in Sourcing and Story desk,
-the copy wiring in Story desk's and the Consumer API's `main.py`, `src/launcher/__init__.py`,
-`tests/e2e/test_protocol_e.py`, and the hop input-topic values in `compose.yaml` (the hops of Sourcing and Story desk
-add `replays`).
+`packages/persistence/**`, each service's `main.py`, settings and one new revision, `src/launcher/**`,
+`tests/test_launcher.py`, the group names and reply settings in `compose.yaml`, `tests/e2e/test_recovery.py`,
+`docs/operations.md` §Recover from a backup (that one section; D1 owns the rest).
+
+## The procedure
+
+1. Stop the apps and the hops. Leave Kafka alone: it holds what the backup misses.
+2. Restore **all** the databases from the same backup. They refer to each other's records, so never one alone.
+3. Give Story desk's and the Consumer API's hops new group names (`KAFKA_GROUP`), so that they read from the oldest event
+   Kafka still has. Sourcing's hop keeps its name: old reads would only fetch today's pages again.
+4. Start everything.
+
+| What comes back | How |
+|---|---|
+| Items and stories older than the backup | the backup |
+| Items seen since the backup | from `items`, placed again |
+| The feed since the backup | from `stories` |
+| Items the sources still list | Sourcing sees them as first seen and sends them again; what is held changes nothing |
 
 ## Frozen signatures
 
-Introduced (committed as stubs):
-
 ```python
-# persistence.ports
-class ReplayAsks(Protocol):
-    async def pending(self) -> Sequence[tuple[LogicalTopic, Literal["empty-copy", "operator"]]]
-    async def request(self, topic: LogicalTopic, reason: Literal["empty-copy", "operator"]) -> None
-    async def sent(self, topic: LogicalTopic) -> None
 # persistence.sqlalchemy.repositories
-class SqlReplayAsks: def __init__(self, session: AsyncSession, tables: SharedTables) -> None
-# events.replay
-@final @dataclass(frozen=True, slots=True) class StatePage: payloads: tuple[EventPayload, ...]; next_after: str | None
-class StatePages[S: TransactionScope](Protocol):
-    async def page(self, scope: S, after: str | None, limit: int) -> StatePage
-@final class ReplayResponder[S: TransactionScope]:      # EventHandler[ReplayRequested, None, S]
-    def __init__(self, owned: Mapping[LogicalTopic, StatePages[S]], emitter: Emitter, *, page_size: int) -> None
+class SqlStoredReplies: def __init__(self, session: AsyncSession, tables: SharedTables, *, keep: timedelta) -> None
+    # `put` also deletes up to ten replies stored longer ago than `keep`, the oldest first, skipping locked rows
+# each service with a database, in its settings
+stored_replies_days: PositiveInt = 15       # has to exceed retention.ms and segment.ms together (14 days by default)
+# compose.yaml: KAFKA_GROUP: ${STORY_DESK_GROUP:-story-desk}, ${CONSUMER_API_GROUP:-consumer-api}
+# deleted: `<cli> prune-replies`, persistence.sqlalchemy.pruning
 ```
 
-Changed:
-
-```python
-# persistence.sqlalchemy.tables
-SharedTables.replay_asks: Table          # added: topic pk, reason, sent, audit columns
-# events.replay
-@final @dataclass(frozen=True, slots=True)
-class CopyOf[S: TransactionScope]:       # added
-    topic: LogicalTopic
-    owner: ServiceName
-    is_empty: Callable[[S], Awaitable[bool]]
-# events.intake
-Intake.__init__(..., clock: Clock, copies: Sequence[CopyOf[S]] = ())   # added; the scope of a service with
-#   copies must expose `asks: ReplayAsks`
-# launcher: `request-replay <service> <topic>` records an operator ask (ReplayAsks.request, CommandCause)
-# story_desk.ports.HeldItemRepository / consumer_api.ports.ViewRepository: async def is_empty(self) -> bool  # added
-```
-
-## Rules
-
-- The ask rides in a reply: apps never write to Kafka. While an ask is pending, the next event the copy handles
-  carries a `ReplayRequested` in its stored reply, and `sent` is written in that same transaction. A copy that
-  receives no event never asks (cost: a quiet copy waits for its first event).
-- A service answers only for its own topics; every other `ReplayRequested` gets an empty 200 reply.
-- A page is current state, not history: `ItemSeen` (first sighting per item) and the latest `ItemEvidence` for
-  `items`; the latest `StoryChanged` per story for `stories`. A copy applies them by versions and natural keys
-  (rule 6), so a current copy changes nothing.
-- Page size bounded by count and by bytes (each event under the topic's message limit).
+`stored_replies` gets an index on `created_at`, in a revision per service. Ten at a time is more than one event adds, so
+the table shrinks to its keep time and stays there.
 
 ## Green when
 
-1. Protocol test (e): restore the Consumer API's database from an older backup, run `request-replay consumer-api
-   stories`; after the replay the view equals the live one (same stories and versions).
-2. An empty Story desk database at start asks for `items` on its first handled event and rebuilds its held items.
+1. `test_recovery.py`: take a backup, let more items arrive, note the feed, replace the databases by the backup, follow
+   the procedure. The feed then holds the same stories under the same ids, none twice, and a story that changes
+   afterwards changes in the feed (its version is above what the view holds).
+2. A reply older than the setting goes when new ones are stored; a younger one stays; two transactions storing at once
+   do not wait for each other.
 3. `ruff`, `mypy`, `lint-imports`, `pytest -n 4` on the owned paths.
 
-## Steps
+Mutation probes: found stories under a fresh id (1 goes red: stories twice); count versions from the held one alone (1:
+the change does not arrive).
 
-| Step | Packages | Green alone when | After |
-|---|---|---|---|
-| S4.1 Mechanism | `persistence` (`ReplayAsks`, table), `events` (`replay`, intake `copies`) | responder paging and the ask with fakes; `SqlReplayAsks` conformance | S2, S3 |
-| S4.2 Wiring | `sourcing`, `story_desk`, `consumer_api` (pagers, `is_empty`, migrations, `main.py`), `launcher`, `compose.yaml` hop topics | green-when 1 and 2 | S4.1 |
+## What it costs
+
+- What is older than Kafka's retention and newer than the backup is gone, except what the sources still list.
+- Placing again asks the model again, for at most the retention's items, and it may group a few otherwise.
+- Sourcing counts revisions on from the backup. A page that changed between the backup and the loss, and again later, can
+  have its next change taken for one already held: that one change is missed.
+- An event that comes back after its reply was deleted is handled anew, so the keep time has to exceed Kafka's.
 
 ## Land
 
-`git add -A -- <owned paths> && git commit -m 'feat: rebuild a copy by replay' -- <owned paths>`
+`git add -A -- <owned paths> && git commit -m 'feat: recover from a backup' -- <owned paths>`

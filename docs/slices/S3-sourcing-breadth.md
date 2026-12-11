@@ -1,100 +1,139 @@
-# S3 · Sourcing breadth: feeds, article text, source health, the address guard
+# S3 · Sourcing breadth: feeds, articles, and no item that disappears
 
-**Delivers:** the feed sources (Hacker News, TechCrunch, The Verge, Ars Technica, LWN, vendor blogs) in the example
-source list, each item's article text, per-source health, and the Fetcher's address guard and limits.
+**Delivers:** feed sources (Hacker News, TechCrunch, The Verge, Ars Technica, LWN, vendor blogs, a project's releases)
+beside the list page, each item's article text, and a story for every item, also when its page cannot be read. An archive
+does not flood the feed, a missed minute skips no read, and a source that stops working is said in words and numbers.
 
-**After:** S1. **Beside:** S2, R1, D1 (disjoint files). **Packages:** `sourcing`, `fetcher`.
+**After:** S1. **Beside:** S2, R1, D1 (disjoint files).
 
 ## Owns
 
-`services/sourcing/**` and `services/fetcher/**` (S1's files there pass to S3), `examples/sources.yaml`,
-`tests/e2e/fixtures/feeds/**`.
+- `services/sourcing/**`, `services/fetcher/**`
+- `packages/contracts/src/contracts/internal/fetch.py` (what the two say to each other; no other part of `contracts`)
+- `examples/sources.yaml`, `tests/test_source_list.py`
+- `tests/e2e/{conftest,web}.py`, `tests/e2e/test_tracer.py`, `tests/e2e/test_feeds.py`, recorded pages under
+  `services/fetcher/tests/fixtures/`
 
-Must not touch: `compose.yaml` (S2 owns it after S1; if this slice needs a change there, stop and raise it),
-`pyproject.toml` files, `uv.lock` (`feedparser`, `trafilatura`, `selectolax`, `httpx` are pinned).
+Must not touch: any `pyproject.toml` or `uv.lock` (`feedparser`, `trafilatura`, `selectolax` and `httpx` are there),
+`compose.yaml`, `tests/e2e/compose.yaml` (it already gives the recorded web a second host, `news.example.com`),
+`packages/persistence/**`: all S2's.
+
+## The rules
+
+**Due** means: no read is recorded for the source's current period. A period starts at each minute since the Unix epoch
+that `every_minutes` divides; the read's id is the source and the period's start. `TickHandler` takes the period from the
+clock, not from the tick's slot, so a backlog of ticks asks for one read. A source is read at once when it is new, and
+after a minute the clock missed.
+
+**Too old is no news.** An entry dated more than the source's `max_age_days` (7) ago is refused `too-old`: counted, and
+**not stored as seen**, so another source that brings it up later is the first to show it. An undated entry passes. An
+entry's date is its publish date, else the date it was updated (a releases feed has only that).
+
+**Which link an item keeps.**
+
+| `link` | The item's link |
+|---|---|
+| `entry` | the entry's own. An aggregator's text post has no other page, so it keeps that one |
+| `headline-link` | the first link in the entry's text that leaves the source's own host, for a source whose entries link to a page of its own about each story. None: refused `aggregator-link` |
+| `repo` | the entry's own, when it is a repository's page |
+
+`linked-article` is deleted: with a text post allowed to keep its page, it is `entry`.
+
+**An unreadable page is a story too.** At the first `FetchError`, or a page with no readable text, Sourcing sends
+`ItemEvidence` at revision 0 with the source's own title, and parks the fetch if it was an error. A later success is
+revision 1: the same story, improved. The title is the source's, because an unreadable page's own is often its sign-in
+wall's.
+
+**When a known address is read again.** `add_sighting` answers `returned`, and the item is fetched, when
+
+- no source's last good read before this one held the item (it was gone, and is back), or
+- this source's title for it is not the one it gave last time (`Tool 1.2.304`, then `Tool 1.2.305`, at one address).
+
+A changed text is the next revision; Story desk decides whether it is news.
+
+**Waiting work follows the item.** When an item's source has left the list, the source that shows it now takes the item
+over, and its parked fetch is resumed in that read.
+
+**A failed read says so:** one WARNING with the source's id and the error's kind. Never the URL, which can be private.
+
+**No address guard.** The Fetcher reads what it is sent to; which addresses it can reach is the operator's network's
+decision, and the README says so. There is no setting for it.
+
+**Only `https`.** `check_link` refuses an article served over plain `http`, counted `link-refused`. It is a limit, and the
+source-list reference says so.
 
 ## Frozen signatures
 
-Introduced (committed as stubs; S1 left them unimplemented):
-
 ```python
-# fetcher.domain.guard
-def is_public_address(address: IPv4Address | IPv6Address) -> bool
-# fetcher.ports
-class Resolver(Protocol):
-    async def resolve(self, host: str) -> tuple[IPv4Address | IPv6Address, ...]
-# fetcher.adapters.http_client
-class GuardedPageClient:   # S3 adds the guard to S1's client
-    def __init__(self, *, resolver: Resolver, limits: FetchLimits, user_agent: str,
-                 refused_cidrs: tuple[str, ...] = ()) -> None
-    async def get(self, url: Url, *, accept: str) -> Result[Page, FetchError]
-    async def aclose(self) -> None
-class SystemResolver: async def resolve(self, host: str) -> tuple[IPv4Address | IPv6Address, ...]
-# fetcher.adapters.parsers
-class FeedparserFeeds: def parse(self, page: Page) -> Result[tuple[Entry, ...], Unparseable]
-class TrafilaturaArticles: def extract(self, page: Page) -> Result[PageText, Unparseable]
-# fetcher.app.fetch.FetchUseCase: the `feed` and `article` kinds
-```
-
-Changed (co-change inside `sourcing`):
-
-```python
+# contracts.internal.fetch.Entry
+headline_link: str | None = None                # added: the first link in the entry's text that leaves the feed's host
+# sourcing.domain.sources
+type LinkRule = Literal["entry", "headline-link", "repo"]                           # was: entry, linked-article, repo
+SourceConfig.max_age_days: PositiveInt = 7                                          # added
+def period_of(source: SourceConfig, now: datetime) -> datetime                      # replaces is_due
+def read_id_of(source_id: SourceId, period: datetime) -> ReadId                     # unchanged but for what it is given
+# sourcing.domain.items
+type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "too-old"]
+def plan_sightings(source: SourceConfig, entries: Sequence[Entry], *, now: datetime) -> SightingPlan   # `now` added
 # sourcing.ports
-class SourceHealth(Protocol):                                                       # added
-    async def health(self, source_id: SourceId) -> SourceHealthView                # for /metrics collection
-@final @dataclass(frozen=True, slots=True)
-class SourceHealthView:                                                             # added
-    last_good_read: datetime | None; consecutive_failures: int; refused: Mapping[EntryRefusal, int]
-# ReadRepository.record already updates health (S1 writes the read; S3 adds the health columns and the view)
+SourceList.all(self) -> Sequence[SourceConfig]                                      # replaces `due(slot)`
+StoredItem.title: UntrustedText                                                     # added: as its source last had it
+ItemRepository.add_sighting(self, sighting: ItemSeen) -> Literal["first", "returned", "again", "held"]   # "returned"
+ItemRepository.take_over(self, item_id: ItemId, source_id: SourceId) -> None        # added
+# sourcing.app.handlers.TickHandler(sources, emitter, clock)                        # `clock` added
+# fetcher.adapters.parsers.FeedparserFeeds, TrafilaturaArticles                     # implemented
+#   an entry's title and excerpt are plain text: markup removed, HTML entities decoded once
 ```
 
-## Rules
+Deleted: `_not_read_yet` in `sourcing.adapters.source_file`. No new table: `reads` and `sightings` hold everything these rules ask. The end-to-end source list's "never by the clock" interval
+stops meaning never once a new source is due at once; the tests then read each source by name.
 
-- The guard runs on the first request and on every redirect hop: resolve, refuse if **any** address is not public
-  (or falls in `refused_cidrs`), then connect to a checked address with the original host for TLS and `Host`.
-- Size cap enforced while streaming (`too-large`); timeout per fetch; at most `max_redirects`; no cookies, no
-  credentials, no `Authorization` ever sent.
-- `linked-article` refuses an entry linking back to the source's own host (`aggregator-link`), so a discussion page
-  is never an item.
+## What S1 left in the Fetcher
 
-## What S1 leaves to lift or solve
+1. Starting one page's process while another ends can give up a good page, or end the Fetcher. Two pages are read at a
+   time, so this is an ordinary day.
+2. If the process that starts the readers is killed while a page is read, that reader runs on, and the Fetcher hangs when
+   it is stopped. Its container's stop timeout is what ends it today.
+3. A compressing proxy between Sourcing and the Fetcher makes every fetch fail and come again.
+4. Pages waiting to be read queue without a limit, each up to the size cap in memory. Past a bound, answer 503.
+5. The advice of 1 GB for the Fetcher is not measured: two worst-case pages at once, on Linux, in CI.
 
-S1 refuses what it cannot do yet. S3 brings these, and lifts each refusal together with what it brings:
-
-- **Feeds and the other link rules:** `_not_read_yet` in `sourcing.adapters.source_file` refuses `feed` sources and the
-  link rules `entry` and `linked-article`. `tests/test_source_list.py` checks that the Fetcher can read whatever the
-  source list lets through.
-- **`FETCHER_REFUSED_CIDRS`:** a validator in `FetcherSettings` refuses every value, because nothing enforces one yet.
-- **The README's warning** that private addresses are not refused and that only GitHub Trending pages are read, and the
-  "from S3" notes in the Fetcher's docstrings. (`README.md` is D1's file: agree with that slice who takes it out.)
-
-One thing is to solve: **parked work whose source left the list.** A failed fetch waits for the next read of the source
-that first showed the item. Once that source is taken off the list no such read comes, so the item stays parked for
-good, though another source may still show it.
+Each is closed with a test that was red, or with a measurement that shows it cannot happen.
 
 ## Green when
 
-1. Guard conformance with fixture DNS: a private, loopback, link-local, IPv4-mapped IPv6 and a `refused_cidrs`
-   address refused on the first hop and on a redirect hop (`RefusedAddress.hop` names it); a name resolving to one
-   public and one private address refused; DNS rebinding (public on the check, private on connect) impossible
-   because the client connects to the checked address.
-2. Each example feed source read from a recorded page: items with the original's link (Hacker News: the linked
-   article, never the comments page), and each item's article text as `ItemEvidence`.
-3. Source health and Fetcher signals on `/metrics`: last good read and failures per source, refused entries by
-   reason, fetches by result kind.
-4. `ruff`, `mypy`, `lint-imports`, `pytest -n 4` on the owned paths.
+1. Every rule above has its unit test, on the fakes and on Postgres. Two that are easy to miss: an entry refused
+   `too-old` by one source becomes a story when another shows it; a failed read in between does not make an item absent.
+2. Each feed in `examples/sources.yaml` parsed from a recorded page: links to the originals, dates, plain-text titles and
+   excerpts.
+3. **Tried live**, once, by hand: each listed source and five of its articles, with the user agent the example ships. The
+   pull request has the table: source, entries accepted and refused by reason, articles read and refused by status. A
+   source whose articles mostly refuse stays listed only with a comment that says so: its stories are titles.
+4. End to end: a recorded feed with an unreadable article gives an entry for it; the page then answers, and the entry
+   keeps its id.
+5. Signals: reads by source and outcome, entries refused by source and reason (both counters), fetches by kind and
+   result. A source that stops is an alert on reads that are not `ok`, and on no reads at all.
+6. The five leftovers are closed.
+7. `ruff`, `mypy`, `lint-imports`, `pytest -n 4` on the owned paths.
 
-**Open question, to settle before this slice starts:** the end-to-end tests serve recorded pages from a fixture server
-on the compose network, a private address the guard refuses. Making that pass needs either a test-only way past the
-guard or a fixture server the guard admits; either loosens a security check, so the maintainer decides.
+Mutation probes: store a `too-old` entry as seen (1 goes red); take the period from the tick (1); compare with the last
+read rather than the last good one (1); send no evidence on a `FetchError` (4).
+
+## What it costs
+
+- A page that changes while it stays listed under the same title is not read again until it leaves and returns.
+- An entry dated up to a week ago is new to the feed on the day it is first seen, and is shown under that day.
+- While the Fetcher is down, each tick asks again for the read that is due. All carry the read's one id, so the first to
+  succeed is the only one to fetch.
+- A source whose titles change at every read (a counter in them) has each listed page fetched at every read.
 
 ## Steps
 
-| Step | Packages | Green alone when | After |
-|---|---|---|---|
-| S3.1 Guard and parsers | `fetcher` | green-when 1; feed and article parsing on recorded pages; Fetcher signals | S1 |
-| S3.2 Feed sources and health | `sourcing`, `examples/sources.yaml`, `tests/e2e/fixtures/feeds/**` | green-when 2 (with S3.1 landed) and 3 (health) | S1; its e2e part after S3.1 |
+| Step | Packages | After |
+|---|---|---|
+| S3.1 Feeds, articles, the leftovers | `fetcher`, `contracts.internal.fetch` | S1 |
+| S3.2 Due, age, links, unreadable, returned | `sourcing`, `examples/sources.yaml`, the tests it owns | S1; its end-to-end part after S3.1 |
 
 ## Land
 
-`git add -A -- <owned paths> && git commit -m 'feat: read feed sources and guard every fetch' -- <owned paths>`
+`git add -A -- <owned paths> && git commit -m 'feat: read feeds and give every item a story' -- <owned paths>`

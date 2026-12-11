@@ -1,119 +1,232 @@
 # S2 · Meaning: Story desk places items by what they say
 
-**Delivers:** a near-duplicate from a second source joins its story. The model port over any OpenAI-compatible URL,
-the Langfuse tracer, the pgvector meaning index, the same-story and headline judges (no tools), and placement
-commits one at a time against the index mark. `LinkPlacer` is deleted; there is no link-only mode afterwards.
+**Delivers:** one story per piece of news, however many sources carry it. A near-duplicate joins its story, a development
+founds a story that says what is new, and a page that changed for good founds one too. Each story gets a headline and,
+when its page could be read, a summary of one to three lines. The feed shows all of it. One command measures how often
+the judgement is wrong. `LinkPlacer` is deleted; there is no link-only mode afterwards.
 
-**After:** S1. **Beside:** S3, R1, D1 (disjoint files). **Packages:** `models`, `observability` (one new module),
-`story_desk`.
+**After:** S1. **Beside:** S3, R1, D1 (disjoint files).
 
 ## Owns
 
-`packages/models/src/models/**`, `packages/models/tests/**`, `packages/observability/src/observability/langfuse.py`,
-`packages/observability/tests/test_langfuse.py`, `services/story_desk/**` (S1's files there pass to S2), the
-`model-stub` and Story desk entries of `compose.yaml` (of the slices running beside each other, only S2 edits `compose.yaml`),
-`tests/e2e/test_protocol_d.py`, `tests/e2e/fixtures/near_duplicates/**`.
+- `packages/models/**`, `packages/observability/**`, `packages/checked_line/**`
+- `packages/persistence/**` (the waiting-work part)
+- `services/story_desk/**`, `services/consumer_api/**`
+- `src/launcher/**`, `tests/test_launcher.py`, `tests/typing/hard_rules.py`
+- `compose.yaml`, `examples/model-stub/**`, `tests/e2e/compose.yaml`, `tests/e2e/test_protocol_d.py`
+- every `pyproject.toml`, and `uv.lock`: this is the only slice that changes dependencies
 
-Must not touch: `pyproject.toml` files, `uv.lock` (the dependencies are pinned: `openai`, `langfuse`, `pgvector`).
+Must not touch: `packages/contracts/**` (what this slice needs of it is there), `services/{sourcing,fetcher}/**`,
+`tests/e2e/{conftest,web}.py`, `examples/sources.yaml` (S3's).
+
+## Dependencies
+
+| Package | Gets | Loses |
+|---|---|---|
+| `checked_line` | `emoji`, `regex` (what may not be seen is pruned with them) | |
+| `models` | `langfuse` (its drop-in for the OpenAI client) | `observability` |
+| `observability` | | `langfuse`, `checked-line` |
+
+Pinned exactly, like the others. The import rules in the root `pyproject.toml` that name `observability.port` and
+`observability.langfuse` change with them.
+
+## The rules
+
+**Which text it is.** `identity.text_arrival(member.revision, evidence.revision)` decides, for an item a story holds:
+
+| Answer | What happens |
+|---|---|
+| `held` | nothing |
+| `first-text` | the same story improves: headline, summary and `lead.readable` are written from the text. No judge is asked whether it is news |
+| `another-text` | the text is judged like a new item's, with the holding story among the offered ones |
+
+**Two versions are never one story.** Plain code, before any model: `told_apart(versions_named(title), near.versions)`.
+A story told apart can be followed, never joined: an answer `Same` naming one is taken as `Development` of it. Another
+text told apart from the story that holds its address founds a story that follows it, and no same-story judge is asked.
+
+**What an answer does.** For another text of a held address, "same" with the holding story only moves the member's
+revision.
+
+| Answer | Story |
+|---|---|
+| `Same(s)` | the item joins `s`; its headline, summary and lead stay |
+| `Development(s)` | a new story that follows `s`; the headline call gets `s`'s headline and has to say what is new |
+| `New` | a new story; for another text of a held address it follows the story that held it |
+
+**One event, at most one item judged**, in `prepare`, with no transaction open: the event's own item when it needs a
+judgement, else the one that has waited longest since it was last tried.
+
+**What counts as an attempt.**
+
+| Failure | Attempt? | Then |
+|---|---|---|
+| `unavailable` | no, however often | `park`; it goes to the back of the line |
+| `malformed`, `refused`, `NotOffered` | yes | `failed`; at the bound the item founds a story of its own, headed by its title |
+
+So no item is lost to its judge. In an outage, events go on being handled and each costs one failed call.
+
+**`apply` judges nothing.** It takes `index.one_at_a_time()` before it writes any story, finds the item still without a
+place, asks `index.nearest` again with the same vector, and answers `Stale` only when the offered stories are not the
+same ones. A story placed elsewhere in the index disturbs nobody. `StoryRepository.save` writes only over the version it
+was read at; a story that moved is `Stale` too.
+
+**A story is published when its members, headline, summary or lead changed**, and then only. A sighting moves
+`last_seen` in Story desk's own records and says nothing. "Members" is which items, not their revisions.
+
+**One headline function**, `headline_of`, and it always has an answer. First that passes `check_line`:
+
+1. the model's line; 2. the same with what was refused made harmless; 3. the source's title; 4. the same made harmless;
+5. `Untitled story`.
+
+Every candidate is first pruned of what cannot be seen and has its HTML entities decoded once. Made harmless: a URL is
+dropped, a host name loses its dots (`Example.com` becomes `Example com`), a mention its `@`, markup its signs, and a
+line over the limit is cut at a word and ends with an ellipsis. So `LineRefused` is gone: no headline parks an item. The
+prompt asks for the same: at most 18 words, a product without its domain.
+
+**The summary** comes in the same model call and the same answer. Each line passes pruning and `check_line` or is left
+out; at most `MAX_SUMMARY_LINES` stay. An item whose page could not be read has none, whatever the model wrote.
+
+**Vectors of two models cannot be compared.** The start stops when the index holds vectors of another model than
+`embed_model`, and names both.
 
 ## Frozen signatures
 
-Introduced (committed as stubs):
-
 ```python
+# checked_line.pruning                                                              # added
+def pruned(raw: UntrustedText) -> UntrustedText
+    # without what a reader cannot see (default-ignorable, format and private-use characters), emoji sequences whole
+
 # models.port
-type Vector = tuple[float, ...]
-type ModelError = Literal["unavailable", "malformed", "refused"]
-type JudgeDatum = UntrustedText | CheckedLine | datetime | tuple[StoryId, ...]
-@final @dataclass(frozen=True, slots=True) class PromptRef: name: str; version: str
+type JudgeDatum = UntrustedText | CheckedLine | tuple[CheckedLine, ...] | datetime | tuple[StoryId, ...]   # wider
 @final @dataclass(frozen=True, slots=True) class JudgeTask[A: BaseModel]:
     prompt: PromptRef; data: Mapping[str, JudgeDatum]; answer: type[A]
-    # construction refuses an `answer` model with a field typed `str` (text must be UntrustedText)
-class ModelPort(Protocol):
-    async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]
-    async def judge[A: BaseModel](self, task: JudgeTask[A]) -> Result[A, ModelError]     # no tools: by type
-
+    about: Mapping[str, str]                                                        # added: ids, for the trace only
+    # construction refuses an `answer` model with a field typed `str`
 # models.openai_compatible
-class OpenAICompatibleModels:   # satisfies ModelPort; never sends `tools`; structured output re-validated here
+@final @dataclass(frozen=True, slots=True) class LangfuseTracing:                   # added
+    host: str; public_key: str; secret_key: SecretStr
+class OpenAICompatibleModels:                       # satisfies ModelPort; never sends `tools`; re-validates every answer
     def __init__(self, *, base_url: str, api_key: SecretStr, judge_model: str, embed_model: str,
-                 timeout_seconds: float, tracer: Tracer) -> None
+                 timeout_seconds: float, tracing: LangfuseTracing | None) -> None   # `tracing` in place of `tracer`
+    async def aclose(self) -> None                                                  # added; sends what is not yet sent
+# deleted: observability.port, observability.off, observability.langfuse
 
-# observability.langfuse
-class LangfuseTracer:   # satisfies Tracer
-    def __init__(self, *, host: str, public_key: str, secret_key: SecretStr) -> None
-    def shutdown(self) -> None
+# persistence.ports.WaitingWork, added (`park`, `due` and `done` stay as they are)
+async def oldest(self, trigger: Trigger) -> Parked | None       # tried longest ago; reads only, counts nothing
+async def failed(self, subject: str, reason: str, trigger: Trigger) -> ParkResult   # `park`, and one attempt counted
 
-# story_desk.domain.placement (already committed): Sighting | NewStory | AskJudge = PlacementStep;
-#   Same | Development | New inside SameStoryAnswer; ModelFailed | NotOffered | LineRefused | IndexKeptMoving
-#   = PlacementError; first_step(held_story, nearest, *, max_distance, offer) -> PlacementStep;
-#   accept(answer, offered) -> Result[Same | Development | New, NotOffered]
-# story_desk.domain.headline: HeadlineAnswer(headline: UntrustedText)
-# story_desk.ports: IndexMark; Nearest(found, mark); MeaningIndex.nearest(vector, k) -> Nearest,
-#   .put(story_id, vector) -> IndexMark
-# story_desk.adapters.repositories: PgVectorIndex(session, *, model)
-```
+# story_desk.domain.headline
+class HeadlineAnswer(BaseModel): headline: UntrustedText; summary: tuple[UntrustedText, ...]   # `summary` added
+@final @dataclass(frozen=True, slots=True) class StoryWords:                        # added
+    headline: CheckedLine; summary: tuple[CheckedLine, ...]
+def headline_of(written: UntrustedText | None, title: UntrustedText) -> CheckedLine              # added
+def words_of(answer: HeadlineAnswer | None, title: UntrustedText, *, readable: bool) -> StoryWords   # added
+# story_desk.domain.placement
+type PlacementError = ModelFailed | NotOffered                                      # LineRefused deleted
+def first_step(near: Sequence[Near]) -> NewStory | AskJudge     # `nearest` applies the distance and the number
+def accept(answer: SameStoryAnswer, offered: Sequence[Near], versions: frozenset[Version])
+    -> Result[Same | Development | New, NotOffered]             # `Same` as a story told apart becomes `Development`
+# story_desk.domain.versions: versions_named, told_apart (committed as stubs)
+# story_desk.domain.story
+Story.summary: tuple[CheckedLine, ...]                                              # added, and to `found`, `as_event`
+def joined(story: Story, item: Member, seen: datetime, *, now: datetime) -> Story
+def reread(story: Story, item: Member, words: StoryWords | None, *, now: datetime) -> Story      # added
+    # the item's newer text; `words` when it is the lead's first one
+def worth_telling(before: Story | None, after: Story) -> bool                       # added
+# story_desk.ports: Near, MeaningIndex (nearest, get, put, one_at_a_time, embedding_models) (committed)
+StoryRepository.save(self, story: Story, *, over: int | None) -> Literal["saved", "moved"]       # was: -> None
+StoryDeskScope.index: MeaningIndex (property)                                       # added
+@final @dataclass(frozen=True, slots=True) class Placement:                         # replaces the one of S1
+    item_id: ItemId
+    outcome: Same | Development | New | PlacementError
+    vector: Vector | None; offered: tuple[StoryId, ...]; words: StoryWords | None
+class Placer(Protocol):
+    async def place(self, item: ReadyItem, held_story: StoryId | None) -> Placement
+# story_desk.app.placers.JudgedPlacer(*, models: ModelPort, units: UnitOfWork[StoryDeskScope], nearest_k: int,
+#   max_distance: float, same_story_prompt: PromptRef, headline_prompt: PromptRef); LinkPlacer deleted
+# story_desk.adapters.repositories: PgVectorIndex(session, *, model); SqlStoryDeskScope(..., embed_model: str)
 
-Changed (co-change inside `story_desk`, with every caller and test):
-
-```python
-# story_desk.ports
-class StoryRepository(Protocol):
-    async def save(self, story: Story, judged_at: IndexMark | None) -> Literal["saved", "index-moved"]   # was: -> None
-class StoryDeskScope(TransactionScope, Protocol):
-    @property
-    def index(self) -> MeaningIndex: ...                                                                 # added
-# story_desk.app.placers
-class JudgedPlacer:                                                                                     # added
-    def __init__(self, *, models: ModelPort, units: UnitOfWork[StoryDeskScope], nearest_k: int,
-                 max_distance: float, same_story_prompt: PromptRef, headline_prompt: PromptRef) -> None
-    async def place(self, item: ReadyItem, held_story: StoryId | None, attempt: int) -> Placement
-# LinkPlacer: deleted
-# story_desk.adapters.repositories
-SqlStoryDeskScope.__init__(self, session, *, waiting_max_attempts: int, embed_model: str)                # embed_model added
-# story_desk.main.StoryDeskSettings, added, all required:
+# story_desk.main.StoryDeskSettings, added
 model_base_url: AnyHttpUrl; model_api_key: SecretStr; judge_model: str; embed_model: str
-nearest_k: PositiveInt = 5; max_distance: PositiveFloat = 0.35          # placeholders, measured in this slice
-tracer: Literal["off", "langfuse"] = "off"; langfuse_host: AnyHttpUrl | None; langfuse_public_key: str | None;
-langfuse_secret_key: SecretStr | None    # required together when tracer == "langfuse" (validator)
+model_timeout_seconds: PositiveFloat = 30.0
+nearest_k: PositiveInt = 5; max_distance: PositiveFloat = 0.35                      # set from the pair set's numbers
+tracing: Literal["off", "langfuse"] = "off"; langfuse_host: AnyHttpUrl | None; langfuse_public_key: str | None
+langfuse_secret_key: SecretStr | None                                  # the three required together with "langfuse"
+
+# consumer_api.domain.view.ViewStory, added
+follows: StoryId | None; summary: tuple[CheckedLine, ...]; folded_in: tuple[CheckedLink, ...]; changed_at: datetime
+earlier: CheckedLine | None                     # the followed story's headline, joined in when the feed is read
+# consumer_api.ports.ViewRepository
+async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult        # the event's time
+
+# launcher: `<cli> evaluate-placement [--pairs FILE]`
 ```
 
-Prompts live in `services/story_desk/src/story_desk/prompts/<name>.v<version>.md`; `PromptRef` names them.
+Prompts are `services/story_desk/src/story_desk/prompts/<name>.v<version>.md`; `PromptRef` names them. Story desk's new
+revision adds `story_vectors` and `stories.summary`; the Consumer API's adds the four columns (`changed_at` starts as
+`first_seen`). The membership key does not change.
 
-## Rules
+## The feed
 
-- No transaction or lock spans a model call: `JudgedPlacer.place` reads the index in its own short unit of work,
-  then embeds and judges outside it.
-- `apply` saves with the mark `place` read; `index-moved` returns `Stale` (the intake re-runs `prepare`). On the
-  last round before the intake's cap, `place` returns `IndexKeptMoving` and the item parks.
-- Every `PlacementError` parks the item (trigger `ANY_ITEM_EVENT`); the reply is 200.
-- An answer naming a story it was not offered is `NotOffered`, counted as `malformed`.
+`updated` is `changed_at`, for the entry and for the feed. `published` and the order stay `first_seen`. An entry's
+`<summary type="html">` holds, each part only when there is one: the summary lines; `Update to: <earlier headline>`; the
+links folded into the story, without the lead's. Every value is escaped. `_FORMAT` goes up by one.
 
-## What S1 leaves to solve
+## Measuring the judgement
 
-`StoryRepository.save` has no version guard, and nothing locks a story: transactions lock by item. Two items that join
-one story at once each read version n and each write version n + 1, so one join is lost. S1 cannot reach this, because
-each of its stories has one item. S2 must add an optimistic version check (a story is written only over the version it
-was read at: SQLAlchemy's `version_id_col`, or `UPDATE ... WHERE version = n`), mapped to `Stale`, so that the intake
-runs `prepare` again, with a conformance test of two joins at once.
+`services/story_desk/evaluation/pairs.yaml` holds labelled pairs: `id`, two items (`title`, `text` in our own words,
+`link`), and `same`, `development` or `new`. At least 40 pairs, a third of them hard: two versions of one program, the
+same release told by two sites, one company twice in a day, a rumour and its confirmation, an outage and its report.
+
+`evaluate-placement` runs them through the code the service runs, with the configured model, and prints each **wrong
+join** (`new` or `development` judged `same`: news lost) and each **wrong split** (`same` judged otherwise: news
+repeated) by pair id, the two totals, and each pair's distance. It needs the model settings and no database. The slice's
+pull request states the numbers with the model's name, and `max_distance` and `nearest_k` come from them. A wrong join
+costs more than a wrong split, so a tie between two settings goes to the fewer joins. CI does not run it: it costs money
+and its answer moves.
 
 ## Green when
 
-1. Port conformance: `ModelPort` against an in-memory fake **and** `OpenAICompatibleModels` against a stub
-   OpenAI-compatible server (`unavailable` on 503 and timeout, `malformed` on schema failure, `refused` on a
-   refusal); `MeaningIndex` against the fake and pgvector (Testcontainers); `StoryRepository` against the fake and
-   Postgres, with two items that join one story at once: both are its members afterwards.
-2. Protocol test (d): the same event twice at once gives one commit and one reply; a sighting and its evidence at
-   once place the item once; two near-duplicates from two sources at once make one story.
-3. A near-duplicate from a second source joins its story (e2e, recorded pages, stub model).
-4. Model gateway signals on `/metrics`: calls by outcome (`ok`, `unavailable`, `malformed`, `refused`).
-5. `tests/typing/hard_rules.py` still type-checks; `ruff`, `mypy`, `lint-imports`, `pytest -n 4` on the owned paths.
+1. Conformance: `ModelPort` against a stub server (`unavailable` on 503 and timeout, `malformed`, `refused`; no `tools`
+   in any request; with tracing on, the trace holds the prompt's name and version, the ids and the texts).
+   `WaitingWork.oldest` and `failed` on the fake and on Postgres. `MeaningIndex` and `StoryRepository.save` on Postgres
+   only, because their rules live in SQL: write no fake that repeats them.
+2. On Postgres, through the intake: two items joining one story at once are both its members; 30 items arriving in an
+   outage of the model are all placed after it, none lost; 25 different items at once are judged once each; two
+   waiting items resumed at once by two events are each placed once.
+3. Identity: a title-only story whose text arrives keeps its id and gains its summary. Another text judged a development
+   founds a second story that follows the first. `Tool 1.2.304` and `Tool 1.2.305` are never one story, whatever the
+   model answers (the stub answers `same`).
+4. `headline_of` gives a line that passes `check_line` for every title (Hypothesis, and a list of real ones: host names,
+   entities, markup, nothing at all, only invisible characters).
+5. Protocol test (d), end to end with the model stub, its events sent straight to `items`: the same event twice at once,
+   one commit; two near-duplicates from two sources at once, one story whose feed entry lists the second link; a
+   development's entry reads `Update to:`.
+6. Signals on `/metrics`: model calls by outcome; items seen over an hour ago that have no story; when the newest story
+   was founded. The last two are read from the database at each scrape.
+7. `evaluate-placement` run with a real model, its numbers in the pull request.
+8. `ruff`, `mypy`, `lint-imports`, `pytest -n 4` on the owned paths.
+
+Mutation probes: take the lock after the first write (2 goes red); count `unavailable` as an attempt (2); compare the
+whole index's newest change in place of the offered stories (2); skip `told_apart` (3).
+
+## What it costs
+
+- A repeated judgement can come out differently. A desk rebuilt from Kafka keeps its ids but may group a few items
+  otherwise than before.
+- Placing is one transaction at a time. Each is a query and a few writes; the model calls run side by side.
+- With tracing on, the sources' texts are stored in the operator's Langfuse.
+- Stories placed before this slice have no vector, so nothing joins them.
+- Changing the embedding model has no command yet: the start check says so, and the operator empties `story_vectors`,
+  after which older stories are no longer offered.
 
 ## Steps
 
-| Step | Packages | Green alone when | After |
-|---|---|---|---|
-| S2.1 Model port | `models`, `observability.langfuse` | green-when 1 (model half) and 4 | S1 |
-| S2.2 Meaning placement | `story_desk` | green-when 1 (index half), 2, 3 | S2.1 |
+| Step | Packages | After |
+|---|---|---|
+| S2.1 Model port, pruning, waiting work | `models`, `observability`, `checked_line`, `persistence`, dependencies | S1 |
+| S2.2 Placement and its words | `story_desk`, `launcher`, `compose.yaml`, the pair set | S2.1 |
+| S2.3 The feed | `consumer_api`, protocol test (d) | S1 (the contract holds the fields); (d) after S2.2 |
 
 ## Land
 
