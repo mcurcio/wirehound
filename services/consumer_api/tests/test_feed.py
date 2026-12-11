@@ -212,9 +212,26 @@ def test_consumers_are_read_from_yaml(tmp_path: Path) -> None:
         ("- name: a-reader\n  scope: feed\n  password: SECRET\n", "0.password"),
         ("- {name: '', scope: feed, password_sha256: " + "a" * 64 + "}", "needs a name"),
         ("- name: SECRET: x\n", "not YAML, line 1"),
+        (r'- name: "\UFFFFFFFF SECRET"', "not YAML"),
+        ("- name: !!bool SECRET", "not YAML"),
+        ("- name: !!timestamp SECRET", "not YAML"),
+        ("- name: !SECRET x", "not YAML, line 1"),
+        ("- name: " + "[" * 5000, "not YAML"),
         ("", "file: Input should be a valid list"),
     ],
-    ids=["not-a-hash", "scope", "field", "no-name", "not-yaml", "empty"],
+    ids=[
+        "not-a-hash",
+        "scope",
+        "field",
+        "no-name",
+        "not-yaml",
+        "no-character",
+        "no-bool",
+        "no-date",
+        "unknown-tag",
+        "too-deep",
+        "empty",
+    ],
 )
 def test_a_bad_consumers_file_is_refused_without_showing_it(tmp_path: Path, text: str, problem: str) -> None:
     path = tmp_path / "consumers.yaml"

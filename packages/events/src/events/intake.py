@@ -20,7 +20,7 @@ from typing import Annotated, Final, Literal, final
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from prometheus_client import Counter, Gauge
-from pydantic import SecretStr, ValidationError
+from pydantic import AfterValidator, SecretStr, ValidationError
 from pydantic_core import ErrorDetails
 
 from contracts.protocol import (
@@ -65,6 +65,16 @@ _UNROUTED: Final = "unrouted"
 _SUMMARISED_ERRORS: Final = 5
 
 
+def _not_empty(token: SecretStr) -> SecretStr:
+    if not token.get_secret_value().strip():
+        raise ValueError("the hop token is empty")
+    return token
+
+
+HopToken = Annotated[SecretStr, AfterValidator(_not_empty)]
+"""The form of a service's hop token in its settings, so that the start names the setting an empty one is in."""
+
+
 @final
 class _RolledBack(Exception):
     """Carries ``Stale`` out of the unit of work, so its transaction rolls back."""
@@ -84,13 +94,11 @@ class Intake[S: TransactionScope]:
         clock: Clock,
     ) -> None:
         """Refuses an empty token and two routes for one event type."""
-        if not token.get_secret_value().strip():
-            raise ValueError("the hop token is empty")
         self._routes: dict[str, Route[S]] = {route.event_type: route for route in routes}
         if len(self._routes) != len(routes):
             raise ValueError("two routes for one event type")
         self._service = service
-        self._authorization = f"Bearer {token.get_secret_value()}".encode()
+        self._authorization = f"Bearer {_not_empty(token).get_secret_value()}".encode()
         self._unit_of_work = unit_of_work
         self._clock = clock
 

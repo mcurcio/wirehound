@@ -43,21 +43,22 @@ _CREDENTIALS: Final = TypeAdapter(list[ConsumerCredential])
 def load_consumers(path: Path) -> tuple[ConsumerCredential, ...]:
     """The YAML list at ``path``; raises :class:`ConsumersFileError`, so a bad file stops the start."""
     try:
-        listed = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return tuple(_CREDENTIALS.validate_python(listed, extra="forbid"))
+        text = path.read_text(encoding="utf-8")
     except OSError as error:
         raise ConsumersFileError(f"{path}: cannot be read: {error.strerror}") from None
     except UnicodeDecodeError:
         raise ConsumersFileError(f"{path}: not UTF-8") from None
-    except yaml.YAMLError as error:
+    try:
+        listed = yaml.safe_load(text)
+    except Exception as error:  # PyYAML's own, or whatever Python raised at a value that is not what it is written as
         mark = getattr(error, "problem_mark", None)
         raise ConsumersFileError(f"{path}: not YAML{f', line {mark.line + 1}' if mark else ''}") from None
+    try:
+        return tuple(_CREDENTIALS.validate_python(listed, extra="forbid"))
     except ValidationError as error:
         problems = error.errors(include_url=False, include_context=False, include_input=False)
         shown = "; ".join(f"{'.'.join(map(str, each['loc'])) or 'file'}: {each['msg']}" for each in problems)
         raise ConsumersFileError(f"{path}: {shown}") from None
-    except ValueError:  # PyYAML's own, for what is written like a date and is none; the ones above are kinds of it
-        raise ConsumersFileError(f"{path}: a value is written like a date or a number, and is neither") from None
 
 
 class ConfiguredConsumers:

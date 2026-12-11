@@ -65,6 +65,18 @@ def test_unusable_settings_are_named_and_never_shown(
 
 
 @pytest.mark.usefixtures("settings")
+@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api"])
+def test_an_empty_hop_token_is_named(
+    service: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], served: list[dict[str, Any]]
+) -> None:
+    setting = f"{service.replace('-', '_').upper()}_HOP_TOKEN"
+    monkeypatch.setenv(setting, " ")
+    assert launcher.main(["serve", service]) == 1
+    assert served == []
+    assert capsys.readouterr().err == f"{service} cannot start:\n  {setting}: Value error, the hop token is empty\n"
+
+
+@pytest.mark.usefixtures("settings")
 @pytest.mark.parametrize(
     ("service", "setting", "text", "problem"),
     [

@@ -12,7 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from contracts.internal.events import FetchDue, ReadDue, Tick
 from events.emitter import Emitter
 from events.handler import Route
-from events.intake import Intake, install
+from events.intake import HopToken, Intake, install
 from observability.http import refresh_on_scrape
 from observability.http import router as observability_router
 from persistence.sqlalchemy.database import connect
@@ -33,7 +33,7 @@ class SourcingSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SOURCING_", frozen=True)
 
     database_url: SecretStr
-    hop_token: SecretStr
+    hop_token: HopToken
     fetcher_url: AnyHttpUrl
     source_list: Path
     fetch_timeout_seconds: float = 45.0

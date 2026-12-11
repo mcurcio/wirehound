@@ -60,25 +60,36 @@ def _entries(text: str) -> Iterator[tuple[int, SourceConfig]]:
     """Each entry, checked, with the line it starts on (from 1)."""
     try:
         loader = yaml.SafeLoader(text)
-        for node in _entry_nodes(loader.get_single_node()):
-            line = _line(node)
-            try:
-                given = loader.construct_object(node, deep=True)
-            except ValueError as error:  # PyYAML's own, for what is written like a date and is none
-                raise _BadEntry(line, "a value is written like a date or a number, and is neither") from error
-            try:
-                # Strict: a quoted number or a ``yes`` is a typo here, not a number.
-                source = SourceConfig.model_validate(given, strict=True)
-            except ValidationError as error:
-                raise _BadEntry(line, _summary(error)) from error
-            if (unread := _not_read_yet(source)) is not None:
-                raise _BadEntry(line, unread)
-            yield line, source
     except yaml.reader.ReaderError as error:
         raise _BadEntry(text.count("\n", 0, error.position) + 1, f"not YAML: {error.reason}") from error
-    except yaml.MarkedYAMLError as error:
-        mark = error.problem_mark or error.context_mark
-        raise _BadEntry(1 if mark is None else mark.line + 1, f"not YAML: {error.problem}") from error
+    try:
+        root = loader.get_single_node()
+    except Exception as error:
+        raise _not_yaml(error, loader.line + 1) from error
+    for node in _entry_nodes(root):
+        line = _line(node)
+        try:
+            given = loader.construct_object(node, deep=True)
+        except Exception as error:
+            raise _not_yaml(error, line) from error
+        try:
+            # Strict: a quoted number or a ``yes`` is a typo here, not a number.
+            source = SourceConfig.model_validate(given, strict=True)
+        except ValidationError as error:
+            raise _BadEntry(line, _summary(error)) from error
+        if (unread := _not_read_yet(source)) is not None:
+            raise _BadEntry(line, unread)
+        yield line, source
+
+
+def _not_yaml(error: Exception, line: int) -> _BadEntry:
+    """``error``: whatever PyYAML raised. For a value that is not what it is written as (a date, a character's number)
+    that can be any exception, of Python's own too, and its words can hold the value. ``line``: where none is given."""
+    if isinstance(error, yaml.MarkedYAMLError) and (mark := error.problem_mark or error.context_mark) is not None:
+        line = mark.line + 1
+    if isinstance(error, yaml.scanner.ScannerError | yaml.parser.ParserError):  # these speak of signs alone
+        return _BadEntry(line, f"not YAML: {error.problem}")
+    return _BadEntry(line, "not YAML: a value is not what it is written as")
 
 
 def _not_read_yet(source: SourceConfig) -> str | None:

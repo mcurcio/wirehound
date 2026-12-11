@@ -17,7 +17,7 @@ from consumer_api.app.handlers import StoryChangedHandler
 from consumer_api.ports import ConsumerApiScope
 from contracts.internal.events import StoryChanged
 from events.handler import Route
-from events.intake import Intake, install
+from events.intake import HopToken, Intake, install
 from observability.http import router as observability_router
 from persistence.sqlalchemy.database import connect
 from persistence.sqlalchemy.uow import SqlUnitOfWork
@@ -28,7 +28,7 @@ class ConsumerApiSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CONSUMER_API_", frozen=True)
 
     database_url: SecretStr
-    hop_token: SecretStr
+    hop_token: HopToken
     consumers_file: Path
     """YAML list of ``ConsumerCredential`` (name, scope, password_sha256)."""
     feed_id: str

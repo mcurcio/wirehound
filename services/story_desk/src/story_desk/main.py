@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from contracts.internal.events import ItemEvidence, ItemSeen
 from events.emitter import Emitter
 from events.handler import Route
-from events.intake import Intake, install
+from events.intake import HopToken, Intake, install
 from observability.http import refresh_on_scrape
 from observability.http import router as observability_router
 from persistence.sqlalchemy.database import connect
@@ -28,7 +28,7 @@ class StoryDeskSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="STORY_DESK_", frozen=True)
 
     database_url: SecretStr
-    hop_token: SecretStr
+    hop_token: HopToken
     waiting_max_attempts: PositiveInt = 5
     # S2 adds, all required: model_base_url, model_api_key, judge_model, embed_model, nearest_k, max_distance.
 
