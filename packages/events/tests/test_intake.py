@@ -222,8 +222,8 @@ async def test_the_reason_names_only_our_own_fields() -> None:
     assert reason == "readId: Field required; sourceId: Field required"
 
 
-async def test_a_links_refusal_names_the_rule_not_the_link() -> None:
-    """A payload whose checked link fails its check is dead-lettered with the reason (protocol test f, in unit form)."""
+async def refused_sighting(body: bytes) -> str:
+    """Why a service that takes ``ItemSeen`` can never handle ``body``."""
 
     class Never:
         async def prepare(self, event: Envelope[ItemSeen], attempt: int) -> None:
@@ -240,6 +240,21 @@ async def test_a_links_refusal_names_the_rule_not_the_link() -> None:
         unit_of_work=app.units,
         clock=app.clock,
     )
+    status, answer = await intake.receive(_headers(ce_type="news.item.seen.v1"), body)
+    assert status == 422
+    reason: str = json.loads(answer)["reason"]
+    return reason
+
+
+async def test_a_long_list_of_failures_is_summed_up() -> None:
+    reason = await refused_sighting(b"{}")
+    assert reason.startswith("itemId: Field required; ")
+    assert reason.endswith("; and 2 more")
+    assert reason.count("Field required") == 5
+
+
+async def test_a_links_refusal_names_the_rule_not_the_link() -> None:
+    """A payload whose checked link fails its check is dead-lettered with the reason (protocol test f, in unit form)."""
     seen = {
         "itemId": "ab",
         "readId": DUE.read_id,
@@ -249,9 +264,8 @@ async def test_a_links_refusal_names_the_rule_not_the_link() -> None:
         "title": "A title",
         "sightedAt": "2026-01-02T03:04:00Z",
     }
-    status, body = await intake.receive(_headers(ce_type="news.item.seen.v1"), json.dumps(seen).encode())
-    assert status == 422
-    assert json.loads(body)["reason"] == "link: Value error, not a checked link: not-https"
+    reason = await refused_sighting(json.dumps(seen).encode())
+    assert reason == "link: Value error, not a checked link: not-https"
 
 
 async def test_a_repeated_event_gets_the_same_bytes_without_its_handler() -> None:
