@@ -61,7 +61,7 @@ def _entries(text: str) -> Iterator[tuple[int, SourceConfig]]:
     try:
         loader = yaml.SafeLoader(text)
     except yaml.reader.ReaderError as error:
-        raise _BadEntry(text.count("\n", 0, error.position) + 1, f"not YAML: {error.reason}") from error
+        raise _not_yaml(error, text.count("\n", 0, error.position) + 1) from error
     try:
         root = loader.get_single_node()
     except Exception as error:
@@ -83,13 +83,12 @@ def _entries(text: str) -> Iterator[tuple[int, SourceConfig]]:
 
 
 def _not_yaml(error: Exception, line: int) -> _BadEntry:
-    """``error``: whatever PyYAML raised. For a value that is not what it is written as (a date, a character's number)
-    that can be any exception, of Python's own too, and its words can hold the value. ``line``: where none is given."""
+    """``error``: whatever PyYAML raised, or Python itself at a value that is not what it is written as (a date, a
+    character's number). Its words can hold a part of the value, so only its line is told; ``line``: where it has
+    none."""
     if isinstance(error, yaml.MarkedYAMLError) and (mark := error.problem_mark or error.context_mark) is not None:
         line = mark.line + 1
-    if isinstance(error, yaml.scanner.ScannerError | yaml.parser.ParserError):  # these speak of signs alone
-        return _BadEntry(line, f"not YAML: {error.problem}")
-    return _BadEntry(line, "not YAML: a value is not what it is written as")
+    return _BadEntry(line, "not YAML: a sign is missing or misplaced, or a value is not what it is written as")
 
 
 def _not_read_yet(source: SourceConfig) -> str | None:
@@ -107,7 +106,8 @@ def _entry_nodes(root: yaml.Node | None) -> Sequence[yaml.Node]:
         raise _BadEntry(_line(root), "expected one key, `sources:`, holding a list")
     for key, _ in root.value:
         if key.value != "sources":
-            raise _BadEntry(_line(key), f"unknown key {key.value!r}: expected only `sources:`")
+            named = f"unknown key {key.value!r}" if isinstance(key, yaml.ScalarNode) else "a key that is no word"
+            raise _BadEntry(_line(key), f"{named}: expected only `sources:`")
     if len(root.value) > 1:
         raise _BadEntry(_line(root.value[1][0]), "`sources:` is given twice")
     held = root.value[0][1]

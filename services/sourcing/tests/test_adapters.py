@@ -97,6 +97,7 @@ def test_a_source_list_is_loaded(tmp_path: Path) -> None:
         ("kind: listing", "kind: [listing", 13, "not YAML"),
         ("kind: listing", "kind: \x07", 12, "not YAML"),
         ("every_minutes: 15", r'every_minutes: "\UFFFFFFFF hush-hush"', 15, "not YAML"),
+        ("every_minutes: 15", r'every_minutes: "\hush-hush"', 15, "not YAML"),
         ("every_minutes: 15", "every_minutes: !!bool hush-hush", 10, "not YAML"),
         ("every_minutes: 15", "every_minutes: !!timestamp hush-hush", 10, "not YAML"),
         ("every_minutes: 15", "every_minutes: 2026-99-99", 10, "not YAML"),
@@ -105,6 +106,7 @@ def test_a_source_list_is_loaded(tmp_path: Path) -> None:
         ("every_minutes: 15", "every_minutes: " + "[" * 5000, 15, "not YAML"),
         ("sources:", "source:", 2, "unknown key 'source'"),
         ("# What this install reads.", "name: mine", 1, "unknown key 'name'"),
+        ("# What this install reads.", "? [hush-hush]\n: mine", 1, "a key that is no word"),
     ],
 )
 def test_a_bad_entry_is_named_by_its_line(tmp_path: Path, before: str, after: str, line: int, problem: str) -> None:
