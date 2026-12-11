@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from ipaddress import IPv4Address
+from typing import Final
 
 import pytest
 
@@ -150,15 +151,27 @@ async def test_a_page_made_to_fill_the_memory_is_not_unpacked(layers: int) -> No
             tracemalloc.stop()
 
 
-async def test_an_endless_page_is_cut_off_at_the_cap() -> None:
+ENDLESS: Final = {
+    "plain": (b"", b"x" * 100, TooLarge(limit_bytes=1000)),
+    "after the end of a compressed page": (gzip.compress(b"hi"), b"\0" * 100, Unparseable()),
+    # Empty blocks, which unpack to nothing and end nothing.
+    "that unpacks to nothing": (gzip.compress(b"")[:10], b"\0\0\0\xff\xff" * 20, TooLarge(limit_bytes=1000)),
+}
+
+
+@pytest.mark.parametrize("case", ENDLESS)
+async def test_an_endless_page_is_cut_off(case: str) -> None:
+    start, more, refusal = ENDLESS[case]
+    packing = b"content-encoding: gzip\r\n" if start else b""
+
     async def endless(writer: asyncio.StreamWriter) -> None:
-        writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\n" + packing + b"\r\n" + start)
         while True:
-            writer.write(b"x" * 100)
+            writer.write(more)
             await writer.drain()
 
     async with serving(endless=endless) as site:
-        assert await get(f"{site.url}/endless") == Err(TooLarge(limit_bytes=1000))
+        assert await get(f"{site.url}/endless") == Err(refusal)
 
 
 async def test_the_time_limit_holds_for_the_whole_fetch() -> None:
@@ -192,6 +205,11 @@ async def test_the_time_limit_holds_for_the_whole_fetch() -> None:
         (answer(body=b"not gzip", content_encoding="gzip"), Unparseable()),
         (answer(body=gzip.compress(gzip.compress(b"x")), content_encoding="gzip, gzip"), Unparseable()),
         (answer(body=b"x", content_encoding="br"), Unparseable()),
+        (answer(body=gzip.compress(b"half a page")[:-9], content_encoding="gzip"), Unparseable()),
+        (
+            answer(body=gzip.compress(b"a page") + gzip.compress(b" and its end"), content_encoding="gzip"),
+            Unparseable(),
+        ),
     ],
 )
 async def test_a_refusal_keeps_its_kind(given: Answer, refusal: FetchError) -> None:

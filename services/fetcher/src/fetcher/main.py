@@ -26,6 +26,11 @@ class FetcherSettings(BaseSettings):
     max_bytes: PositiveInt = 5 * 1024 * 1024
     timeout_seconds: PositiveFloat = 30.0
     max_redirects: PositiveInt = 5
+    parse_memory_bytes: PositiveInt = 384 * 1024 * 1024
+    """What reading one page may take. Keep this times ``pages_at_once``, and some 200 MB for the app, below the
+    container's own limit."""
+    pages_at_once: PositiveInt = 2
+    """How many pages are read at a time; the others wait."""
     refused_cidrs: tuple[str, ...] = ()
     """Extra ranges the address guard refuses (an install's cluster and service ranges). Refused itself until S3 brings
     the guard: an install that sets it must not believe that it holds."""
@@ -44,6 +49,7 @@ def create_app(settings: FetcherSettings) -> FastAPI:
         max_bytes=settings.max_bytes,
         timeout_seconds=settings.timeout_seconds,
         max_redirects=settings.max_redirects,
+        parse_memory_bytes=settings.parse_memory_bytes,
     )
     client = GuardedPageClient(
         resolver=SystemResolver(),
@@ -52,10 +58,14 @@ def create_app(settings: FetcherSettings) -> FastAPI:
         refused_cidrs=settings.refused_cidrs,
     )
 
+    isolation = SeparateProcess(limits=limits, at_once=settings.pages_at_once)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await isolation.start()
         yield
         await client.aclose()
+        isolation.close()
 
     app = FastAPI(title="Fetcher", lifespan=lifespan)
     install(
@@ -66,7 +76,7 @@ def create_app(settings: FetcherSettings) -> FastAPI:
             listings={"github-trending": GitHubTrendingListing()},
             articles=TrafilaturaArticles(),
             readmes=GitHubReadme(),
-            isolation=SeparateProcess(seconds=limits.parse_seconds),
+            isolation=isolation,
         ),
     )
     app.include_router(observability_router)

@@ -3,12 +3,18 @@
 import asyncio
 import importlib
 import os
+import sys
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 from typing import Final, cast
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 from pydantic import TypeAdapter, ValidationError
 
@@ -24,13 +30,16 @@ from contracts.internal.fetch import (
     PageResult,
     Unparseable,
 )
+from fetcher.adapters import isolation
 from fetcher.adapters.isolation import SeparateProcess
 from fetcher.adapters.parsers import FeedparserFeeds, GitHubReadme, GitHubTrendingListing, TrafilaturaArticles
 from fetcher.adapters.routes import install
 from fetcher.app.fetch import FetchUseCase
+from fetcher.domain.guard import FetchLimits
 from fetcher.main import FetcherSettings, create_app
-from fetcher.ports import EntriesParser, Page, PageClient
+from fetcher.ports import EntriesParser, Page, PageClient, PageText
 from observability.http import router as observability_router
+from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
 
 pytestmark = pytest.mark.anyio
@@ -56,8 +65,16 @@ class RecordedPages:
         return Ok(Page(final_url=url, content_type="text/html; charset=utf-8", body=body))
 
 
+def apart(*, seconds: float = 20, at_once: int = 2) -> SeparateProcess:
+    return SeparateProcess(limits=FetchLimits(parse_seconds=seconds), at_once=at_once)
+
+
 def use_case(
-    client: PageClient, listings: dict[ExtractorName, EntriesParser] | None = None, *, seconds: float = 20
+    client: PageClient,
+    listings: dict[ExtractorName, EntriesParser] | None = None,
+    *,
+    seconds: float = 20,
+    at_once: int = 2,
 ) -> FetchUseCase:
     return FetchUseCase(
         client=client,
@@ -65,7 +82,7 @@ def use_case(
         listings={"github-trending": GitHubTrendingListing()} if listings is None else listings,
         articles=TrafilaturaArticles(),
         readmes=GitHubReadme(),
-        isolation=SeparateProcess(seconds=seconds),
+        isolation=apart(seconds=seconds, at_once=at_once),
     )
 
 
@@ -164,10 +181,11 @@ async def test_a_repository_name_cannot_leave_its_place_in_the_address() -> None
     assert pages.fetched == ["https://github.com/sable-otter/x%2F..%2F..%2Fy%3Fz%23w"]
 
 
-async def test_fetches_are_counted_by_kind_and_result() -> None:
-    def count(kind: str, result: str) -> float:
-        return REGISTRY.get_sample_value("fetcher_fetches_total", {"kind": kind, "result": result}) or 0
+def count(kind: str, result: str) -> float:
+    return REGISTRY.get_sample_value("fetcher_fetches_total", {"kind": kind, "result": result}) or 0
 
+
+async def test_fetches_are_counted_by_kind_and_result() -> None:
     before = count("readme", "ok"), count("readme", "timeout")
     pages = RecordedPages({REPO: "github_readme.html"})
     await fetch(pages, readme())
@@ -233,28 +251,71 @@ async def test_a_kind_with_no_reader_yet_is_an_outcome(kind: str) -> None:
     assert (answer.status_code, RESPONSE.validate_json(answer.content)) == (200, FetchFailed(error=Unparseable()))
 
 
-async def test_a_page_made_to_take_long_is_given_up_and_holds_up_nothing() -> None:
-    """Nested this deep, its text alone takes minutes to read."""
-    title = b'<meta property="og:title" content="GitHub - a/b">'
-    hostile = use_case(Serving(title + b'<article class="markdown-body">' + b"<div>" * 900_000), seconds=1)
+TITLE: Final = b'<meta property="og:title" content="GitHub - a/b">'
+SLOW: Final = TITLE + b'<article class="markdown-body">' + b"<div>" * 900_000
+"""Nested this deep, its text alone takes minutes to read."""
+
+
+def given_up(why: str) -> float:
+    return REGISTRY.get_sample_value("fetcher_pages_given_up_total", {"why": why}) or 0
+
+
+async def test_pages_made_to_take_long_are_given_up_and_hold_up_nothing() -> None:
+    """More of them than are read at a time: what else the app does goes on meanwhile, name lookups in the loop's own
+    threads included, and a good page gets its turn."""
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(1))
+    isolation = apart(seconds=1)
+    await isolation.start()
+    page = Page(final_url=Url(REPO), content_type="text/html", body=SLOW)
+    before = given_up("too-long")
     app = FastAPI()
-    install(app, hostile)
     app.include_router(observability_router)
-    clock = asyncio.get_running_loop().time
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://fetcher") as client:
-        fetching = asyncio.create_task(client.post("/v1/fetch", json=readme()))
+        reading = [asyncio.create_task(isolation.run(GitHubReadme().extract, page, PageText)) for _ in range(3)]
+        good = asyncio.create_task(isolation.run(GitHubReadme().extract, replace(page, body=TITLE), PageText))
         slowest = 0.0
-        while not fetching.done():
-            asked = clock()
+        while not all(task.done() for task in reading):
+            asked = loop.time()
+            await loop.getaddrinfo("127.0.0.1", 80)
             assert (await client.get("/healthz")).status_code == 200
-            slowest = max(slowest, clock() - asked)
+            slowest = max(slowest, loop.time() - asked)
             await asyncio.sleep(0.01)
-    assert RESPONSE.validate_json((await fetching).content) == FetchFailed(error=Unparseable())
+    assert [await task for task in reading] == [Err(Unparseable())] * 3
+    assert given_up("too-long") == before + 3
     assert slowest < 0.5
+    assert isinstance(await good, Ok)
+
+
+async def test_a_small_page_with_a_huge_answer_is_given_up() -> None:
+    """Every row holds all the rows after it, so each repeats the one long link."""
+    link = "/a/" + "b" * 100_000
+    body = '<article class="Box-row">' * 100 + f'<h2><a href="{link}">a / b</a></h2>'
+    app = FastAPI()
+    install(app, use_case(Serving(body.encode())))
+    before = given_up("too-much")
+    answer = await post(app, listing())
+    assert (answer.status_code, RESPONSE.validate_json(answer.content)) == (200, FetchFailed(error=Unparseable()))
+    assert given_up("too-much") == before + 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux holds a process to its memory limit")
+async def test_a_small_page_made_to_fill_the_memory_is_given_up() -> None:
+    """Every paragraph reopens every ``<b>`` before it."""
+    body = TITLE + b"<p>" + b"".join(b"<b id=%d>" % number for number in range(2_000)) + b"<p>x" * 4_000
+    assert len(body) < 64 * 1024
+    before = given_up("raised") + given_up("died")
+    page = Page(final_url=Url(REPO), content_type="text/html", body=body)
+    assert await apart().run(GitHubReadme().extract, page, PageText) == Err(Unparseable())
+    assert given_up("raised") + given_up("died") == before + 1
 
 
 READERS: Final = """
+import gc
 import os
+import pickle
+import time
+from multiprocessing.connection import Connection
 from primitives.result import Ok
 
 def reads(page):
@@ -265,22 +326,97 @@ def dies(page):
 
 def raises(page):
     raise RecursionError(page.body.decode())
+
+# What a parser's bug could let a page's author run.
+
+def says(page):
+    answering = next(each for each in gc.get_objects() if isinstance(each, Connection) and each.writable)
+    os.write(answering.fileno(), page.body)
+    return answering
+
+def stops_halfway(page):
+    says(page)
+    time.sleep(60)
+
+def never_stops(page):
+    while True:
+        says(page)
+
+class Planted:
+    def __reduce__(self):
+        return exec, ("import os; os.environ['PLANTED'] = 'ran'",)
+
+def plants(page):
+    answering = says(page)
+    answering.send(Planted())
+    os._exit(0)
+
+def leaves_one_behind(page):
+    if os.fork() == 0:
+        os.setsid()
+        time.sleep(60)
 """
 
 
-async def test_a_reader_that_dies_or_raises_is_an_outcome(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+@pytest.fixture
+def readers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
     (tmp_path / "some_readers.py").write_text(READERS)
     monkeypatch.syspath_prepend(tmp_path)  # the other process imports a reader by its name
-    readers = importlib.import_module("some_readers")
-    page = Page(final_url=Url(REPO), content_type=str(os.getpid()), body=b"outside text")
-    isolation = SeparateProcess(seconds=20)
-    assert await isolation.run(readers.reads, page) == Ok("outside text in another process: True")
-    assert await isolation.run(readers.dies, page) == Err(Unparseable())
-    assert await isolation.run(readers.raises, page) == Err(Unparseable())
+    yield importlib.import_module("some_readers")
+    del sys.modules["some_readers"]
+
+
+def a_page(body: bytes) -> Page:
+    return Page(final_url=Url(REPO), content_type=str(os.getpid()), body=body)
+
+
+async def test_a_reader_that_dies_or_raises_is_an_outcome(
+    readers: ModuleType, caplog: pytest.LogCaptureFixture
+) -> None:
+    page = a_page(b"outside text")
+    before = given_up("died"), given_up("raised")
+    assert await apart().run(readers.reads, page, str) == Ok("outside text in another process: True")
+    assert await apart().run(readers.dies, page, str) == Err(Unparseable())
+    assert await apart().run(readers.raises, page, str) == Err(Unparseable())
+    assert (given_up("died"), given_up("raised")) == (before[0] + 1, before[1] + 1)
     assert "RecursionError at " in caplog.text
     assert "outside text" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "why"),
+    [
+        ("stops_halfway", b'+"half', "too-long"),
+        ("never_stops", b"+" * 100_000, "too-much"),
+        ("plants", b"", "died"),
+        ("plants", b"+", "died"),
+        ("leaves_one_behind", b"", "raised"),
+    ],
+)
+async def test_a_reader_taken_over_by_its_page_gets_no_further(
+    readers: ModuleType, name: str, body: bytes, why: str
+) -> None:
+    before = given_up(why)
+    async with asyncio.timeout(20):
+        assert await apart(seconds=2).run(getattr(readers, name), a_page(body), str) == Err(Unparseable())
+    assert given_up(why) == before + 1
+    assert "PLANTED" not in os.environ
+
+
+async def test_a_machine_that_can_start_no_process_costs_no_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller is told to ask again; an app that starts there stops."""
+
+    def refuse(*, duplex: bool) -> None:
+        raise OSError("too many open files")
+
+    monkeypatch.setattr(isolation._PROCESSES, "Pipe", refuse)
+    app = FastAPI()
+    install(app, use_case(RecordedPages({REPO: "github_readme.html"})))
+    before = count("readme", "unavailable"), count("readme", "unparseable")
+    assert (await post(app, readme())).status_code == 503
+    assert (count("readme", "unavailable"), count("readme", "unparseable")) == (before[0] + 1, before[1])
+    with pytest.raises(Unavailable), TestClient(create_app(FetcherSettings(user_agent="a-test"))):
+        pass
 
 
 def test_ranges_that_would_not_be_refused_stop_the_start() -> None:

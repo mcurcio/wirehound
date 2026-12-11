@@ -1,28 +1,56 @@
 """Reading a page in a process of its own.
 
-A page's author chooses what its parser has to do: deep nesting costs time that grows with its square, and the parsers
-are C code. A thread cannot be stopped and would hold up every other fetch, so each page gets a process that is killed
-at the limit, and whose crash is an outcome like any other."""
+A page's author chooses what its parser has to do: deep nesting costs time and memory that grow with its square, and the
+parsers are C code. A thread cannot be stopped and would hold up every other fetch, so each page gets a process with a
+bound on its time, its memory and the size of its answer, and whose crash is an outcome like any other.
+
+What such a process answers is as untrusted as the page: it is data (JSON, checked against the type asked for), never
+objects to unpickle."""
 
 import asyncio
 import logging
 import multiprocessing
+import os
+import resource
+import sys
+import time
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
 from multiprocessing.connection import Connection
-from typing import Final, final
+from typing import Final, Literal, final
 
+from prometheus_client import Counter
+from pydantic import TypeAdapter, ValidationError
+
+from contracts.ids import Url
 from contracts.internal.fetch import Unparseable
+from fetcher.domain.guard import FetchLimits
 from fetcher.ports import Page
-from primitives.result import Err, Result
+from primitives.errors import Unavailable
+from primitives.result import Err, Ok, Result
 
 _LOG: Final = logging.getLogger(__name__)
+
+_GIVEN_UP: Final = Counter("fetcher_pages_given_up", "Pages whose reader gave no usable answer, by why", ["why"])
+"""Each is ``unparseable`` to the caller too; this tells a page that was too much from one of another shape."""
+
+type _Why = Literal["too-long", "too-much", "died", "raised"]
+"""It took longer than the limit; its answer was larger than a page may be; it ended, or was ended, without one; it
+raised."""
 
 _PROCESSES: Final = multiprocessing.get_context("forkserver")
 # Forked from a process that already holds the parsers and nothing else, so each starts in milliseconds and with none
 # of the app's connections.
-_PROCESSES.set_forkserver_preload(["__main__", "fetcher.adapters.parsers"])
+_PROCESSES.set_forkserver_preload(["__main__", "fetcher.adapters.parsers", __name__])
+
+# An answer's first byte; the rest is the value's JSON, nothing, or the place of the error.
+_READ: Final = b"+"
+_REFUSED: Final = b"-"
+_RAISED: Final = b"!"
+
+_PIECE: Final = 64 * 1024
+_LONGEST_PLACE: Final = 300
 
 
 def where(error: BaseException) -> str:
@@ -32,52 +60,107 @@ def where(error: BaseException) -> str:
 
 
 @final
-@dataclass(frozen=True, slots=True)
-class _Broke:
-    """The parser raised."""
-
-    where: str
-
-
-@final
 class SeparateProcess:
-    """Satisfies ``fetcher.ports.Isolation``."""
+    """Satisfies ``fetcher.ports.Isolation``. At most ``at_once`` pages are read at a time, each within ``limits``; the
+    others wait for their turn here, in threads nothing else uses."""
 
-    def __init__(self, *, seconds: float) -> None:
-        self._seconds = seconds
+    def __init__(self, *, limits: FetchLimits, at_once: int) -> None:
+        self._limits = limits
+        self._turns = ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="page")
 
-    async def run[T](self, read: Callable[[Page], Result[T, Unparseable]], page: Page) -> Result[T, Unparseable]:
-        """``read`` has to be importable by name, as a module's function or a method of a plain object is."""
-        return await asyncio.to_thread(self._run, read, page)
+    async def start(self) -> None:
+        """Read nothing once, so that a machine where no process can be started stops the app's start."""
+        if await self.run(_nothing, Page(final_url=Url("about:blank"), content_type="", body=b""), str) != Ok(""):
+            raise Unavailable("page process")
 
-    def _run[T](self, read: Callable[[Page], Result[T, Unparseable]], page: Page) -> Result[T, Unparseable]:
-        answers, answer = _PROCESSES.Pipe(duplex=False)
+    def close(self) -> None:
+        self._turns.shutdown(cancel_futures=True)
+
+    async def run[T](
+        self, read: Callable[[Page], Result[T, Unparseable]], page: Page, answer: type[T]
+    ) -> Result[T, Unparseable]:
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self._turns, self._run, read, page, answer)
+        except Exception as error:
+            # All a page can cause is an outcome by now: what is left is this machine's (no process, no temporary
+            # directory), and the next page would fare the same.
+            _LOG.error("no page can be read: %s", where(error))
+            raise Unavailable("page process") from error
+
+    def _run[T](
+        self, read: Callable[[Page], Result[T, Unparseable]], page: Page, answer: type[T]
+    ) -> Result[T, Unparseable]:
+        answers, answering = _PROCESSES.Pipe(duplex=False)
         with answers:
-            with answer:
-                process = _PROCESSES.Process(target=_answer, args=(answer, read, page), daemon=True)
+            with answering:
+                process = _PROCESSES.Process(
+                    target=_answer, args=(answering, read, page, answer, self._limits.parse_memory_bytes), daemon=True
+                )
                 process.start()
             try:
-                if not answers.poll(self._seconds):
-                    _LOG.warning("a page was not read within %s s", self._seconds)
-                    return Err(Unparseable())
-                outcome: Result[T, Unparseable] | _Broke = answers.recv()
-            except EOFError:
-                _LOG.warning("the process reading a page died")
-                return Err(Unparseable())
+                said = self._received(answers)
             finally:
                 process.kill()
                 process.join()
                 process.close()
-        if isinstance(outcome, _Broke):
-            _LOG.warning("a page's parser broke: %s", outcome.where)
+        if isinstance(said, str):
+            return _given_up(said)
+        kind, rest = said[:1], said[1:]
+        if kind == _READ:
+            try:
+                return Ok(TypeAdapter(answer).validate_json(rest))
+            except ValidationError:  # cut short, or written by something that took the process over
+                return _given_up("died")
+        if kind == _REFUSED:
             return Err(Unparseable())
-        return outcome
+        if kind == _RAISED:
+            return _given_up("raised", rest[:_LONGEST_PLACE].decode(errors="replace"))
+        return _given_up("died")
+
+    def _received(self, answers: Connection) -> bytes | _Why:
+        """Everything the process wrote until it closed its end. The limits hold for the whole answer, however it
+        comes."""
+        received = bytearray()
+        until = time.monotonic() + self._limits.parse_seconds
+        while (left := until - time.monotonic()) > 0 and answers.poll(left):
+            piece = os.read(answers.fileno(), _PIECE)
+            if not piece:
+                return bytes(received)
+            received += piece
+            if len(received) > self._limits.max_bytes:
+                return "too-much"
+        return "too-long"
 
 
-def _answer[T](answer: Connection, read: Callable[[Page], Result[T, Unparseable]], page: Page) -> None:
+def _given_up(why: _Why, place: str = "") -> Err[Unparseable]:
+    _GIVEN_UP.labels(why).inc()
+    _LOG.warning("a page was given up, its reader: %s %r", why, place)
+    return Err(Unparseable())
+
+
+def _nothing(_: Page) -> Result[str, Unparseable]:
+    return Ok("")
+
+
+def _answer[T](
+    answering: Connection,
+    read: Callable[[Page], Result[T, Unparseable]],
+    page: Page,
+    answer: type[T],
+    memory_bytes: int,
+) -> None:
     """The process's whole work."""
+    # It may start no process, which would outlive it.
+    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+    if sys.platform == "linux":  # the one that holds a process to it; macOS refuses the call
+        resource.setrlimit(resource.RLIMIT_DATA, (memory_bytes, memory_bytes))
     try:
-        outcome: Result[T, Unparseable] | _Broke = read(page)
+        match read(page):
+            case Ok(value=value):
+                said = _READ + TypeAdapter(answer).dump_json(value)
+            case Err():
+                said = _REFUSED
     except Exception as error:
-        outcome = _Broke(where(error))
-    answer.send(outcome)
+        said = _RAISED + where(error).encode()
+    with answering, open(answering.fileno(), "wb", closefd=False) as pipe:
+        pipe.write(said)

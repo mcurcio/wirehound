@@ -35,7 +35,9 @@ class AnyPage:
 class InPlace:
     """Lets a reader that is not written raise."""
 
-    async def run[T](self, read: Callable[[Page], Result[T, Unparseable]], page: Page) -> Result[T, Unparseable]:
+    async def run[T](
+        self, read: Callable[[Page], Result[T, Unparseable]], page: Page, answer: type[T]
+    ) -> Result[T, Unparseable]:
         return read(page)
 
 

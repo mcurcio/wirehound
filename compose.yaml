@@ -142,7 +142,7 @@ services:
     command: [serve, fetcher, --host, 0.0.0.0]
     environment:
       FETCHER_USER_AGENT: ${FETCHER_USER_AGENT:-news-reader/0 (a private feed reader)}
-    # A page made to fill the memory takes half of this, in a process of its own: that one dies, and the page with it.
+    # For the app and the two pages it reads at a time, each in a process of its own that gets 384 MB and no more.
     mem_limit: 1g
     networks: [fetch]
 

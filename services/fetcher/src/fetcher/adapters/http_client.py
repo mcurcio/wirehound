@@ -36,7 +36,8 @@ class GuardedPageClient:
     ``FetchError`` has no kind for a site that cannot be reached at all (no such name, connection refused or cut, a
     bad certificate): those answer ``timeout`` too, the kind that says the site gave no answer. A redirect past the
     limit, or to nowhere, answers ``http-status`` with the redirect's own status; one to a host or port that cannot be,
-    and a body packed in any way but the one asked for, answer ``unparseable``."""
+    a body packed in any way but the one asked for, and one that does not end where its packing does (cut short, or
+    with more behind it), answer ``unparseable``."""
 
     def __init__(
         self, *, resolver: Resolver, limits: FetchLimits, user_agent: str, refused_cidrs: tuple[str, ...] = ()
@@ -87,11 +88,16 @@ class GuardedPageClient:
                 unpack = zlib.decompressobj(wbits=_GZIP)
             case _:
                 return Err(Unparseable())
-        body = bytearray()
+        received, body = 0, bytearray()
         async for chunk in response.aiter_raw():
+            received += len(chunk)
             body += chunk if unpack is None else unpack.decompress(chunk, self._limits.max_bytes + 1 - len(body))
-            if len(body) > self._limits.max_bytes:
+            if unpack is not None and unpack.unused_data:
+                return Err(Unparseable())  # zlib keeps whatever comes after the end, all of it
+            if max(received, len(body)) > self._limits.max_bytes:
                 return Err(TooLarge(limit_bytes=self._limits.max_bytes))
+        if unpack is not None and received and not unpack.eof:
+            return Err(Unparseable())  # cut short
         content_type = response.headers.get("content-type", "")
         return Ok(Page(final_url=Url(str(response.url)), content_type=content_type, body=bytes(body)))
 

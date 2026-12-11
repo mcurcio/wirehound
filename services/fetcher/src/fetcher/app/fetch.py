@@ -8,6 +8,7 @@ from contracts.ids import ExtractorName, Url
 from contracts.internal.fetch import (
     ArticleRequest,
     EntriesResult,
+    Entry,
     FeedRequest,
     FetchError,
     FetchRequest,
@@ -16,7 +17,7 @@ from contracts.internal.fetch import (
     PageResult,
     ReadmeRequest,
 )
-from fetcher.ports import EntriesParser, Isolation, PageClient, TextExtractor
+from fetcher.ports import EntriesParser, Isolation, PageClient, PageText, TextExtractor
 from primitives.result import Err, Ok, Result
 
 _FEED: Final = "application/atom+xml, application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1"
@@ -67,7 +68,7 @@ class FetchUseCase:
             case Err() as refused:
                 return refused
             case Ok(value=page):
-                match await self._isolation.run(parser.parse, page):
+                match await self._isolation.run(parser.parse, page, tuple[Entry, ...]):
                     case Err(error=error):
                         return Err(error)
                     case Ok(value=entries):
@@ -80,7 +81,7 @@ class FetchUseCase:
             case Err() as refused:
                 return refused
             case Ok(value=page):
-                match await self._isolation.run(extractor.extract, page):
+                match await self._isolation.run(extractor.extract, page, PageText):
                     case Err(error=error):
                         return Err(error)
                     case Ok(value=found):

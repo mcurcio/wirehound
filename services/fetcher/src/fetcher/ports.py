@@ -53,8 +53,14 @@ class TextExtractor(Protocol):
 
 
 class Isolation(Protocol):
-    """Where a page's parser runs: apart from the app, because the page's author decides how long it takes."""
+    """Where a page's parser runs: apart from the app, because the page's author decides what it costs."""
 
-    async def run[T](self, read: Callable[[Page], Result[T, Unparseable]], page: Page) -> Result[T, Unparseable]:
-        """``read(page)``; ``Unparseable`` too when it raises, crashes or takes longer than the limit."""
+    async def run[T](
+        self, read: Callable[[Page], Result[T, Unparseable]], page: Page, answer: type[T]
+    ) -> Result[T, Unparseable]:
+        """``read(page)``; ``Unparseable`` too when the page makes it raise, crash or pass a limit. A failure that is
+        not the page's raises ``primitives.errors.Unavailable``.
+
+        ``read`` may run in another process: it has to be importable by name, as a module's function or a method of a
+        plain object is, and its answer comes back as JSON, checked against ``answer``."""
         ...

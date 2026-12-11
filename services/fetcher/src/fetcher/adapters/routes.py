@@ -1,9 +1,11 @@
-"""``POST /v1/fetch``: always 200 with ``FetchResponse``; a request failing its schema is FastAPI's 422."""
+"""``POST /v1/fetch``: 200 with ``FetchResponse``, whatever the site did; 503 when the failure is this service's own, so
+that the fetch is asked for again. A request failing its schema is FastAPI's 422."""
 
 import logging
+from http import HTTPStatus
 from typing import Annotated, Final
 
-from fastapi import APIRouter, Body, Depends, FastAPI, Request
+from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
 from prometheus_client import Counter
 
 from contracts.internal.fetch import (
@@ -17,12 +19,13 @@ from contracts.internal.fetch import (
 )
 from fetcher.adapters.isolation import where
 from fetcher.app.fetch import FetchUseCase
+from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
 
 _LOG: Final = logging.getLogger(__name__)
 
 _FETCHES: Final = Counter("fetcher_fetches", "Outside fetches by request kind and result kind", ["kind", "result"])
-"""``result`` is ``ok`` or the ``FetchError``'s kind."""
+"""``result`` is ``ok``, the ``FetchError``'s kind, or ``unavailable`` for a failure of our own."""
 
 
 async def current_use_case(request: Request) -> FetchUseCase:
@@ -38,7 +41,12 @@ router = APIRouter()
 async def post_fetch(
     request: Annotated[FetchRequest, Body()], use_case: Annotated[FetchUseCase, Depends(current_use_case)]
 ) -> FetchResponse:
-    match await _outcome(request, use_case):
+    try:
+        outcome = await _outcome(request, use_case)
+    except Unavailable as down:
+        _FETCHES.labels(request.kind, "unavailable").inc()
+        raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE) from down
+    match outcome:
         case Ok(value=result):
             _FETCHES.labels(request.kind, "ok").inc()
             return FetchOk(result=result)
@@ -52,6 +60,8 @@ async def _outcome(request: FetchRequest, use_case: FetchUseCase) -> Result[Fetc
     every event behind it waits."""
     try:
         return await use_case.fetch(request)
+    except Unavailable:
+        raise
     except Exception as error:
         _LOG.error("a %s fetch broke: %s", request.kind, where(error))
         return Err(Unparseable())
