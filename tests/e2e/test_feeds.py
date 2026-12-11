@@ -36,12 +36,11 @@ def test_an_article_that_cannot_be_read_is_an_entry_and_stays_that_one_once_it_c
     stack.read("feed", "2026-01-02T00:00Z")  # resumes the one that failed
     [evidence] = stack.tap.until(1, "items", "news.item.evidence.v1", itemId=items[failing], readable=True)
     assert evidence.data["revision"] == 2
-    lead = {"url": failing, "publisher": "news.example.com", "readable": True}
-    [story] = stack.tap.until(1, "stories", "news.story.changed.v1", leadItemId=items[failing], lead=lead)
-    stack.until_caught_up("consumer-api")
+    stack.until_caught_up("story-desk")
+    stack.until_caught_up("consumer-api")  # whatever the text led to is in the feed by now
     assert _entry(stack, failing).id == before.id
     told = stack.tap.on("stories", "news.story.changed.v1", leadItemId=items[failing])
-    assert {event.data["storyId"] for event in told} == {story.data["storyId"]}
+    assert len({event.data["storyId"] for event in told}) == 1
     assert _entry(stack, walled).id == other.id
 
 

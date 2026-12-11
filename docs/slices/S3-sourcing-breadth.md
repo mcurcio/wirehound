@@ -108,8 +108,9 @@ reads each new source once, within its first minute. The tests that need a sourc
 protocol a, b and c) keep it: the recorded web answers a source's list page with an error until its test opens it, and
 the test first waits for the clock's one read to be recorded as failed. Its period then has its read, so the clock does
 not come back, and the test reads the source by name. Protocol test (a) fails the README at the first fetch as before,
-but a title-only story now comes of that, so it waits for the story whose `lead.readable` is true. Test (c) keeps its
-six events: three sightings and three first fetches.
+but a title-only story now comes of that, so it waits for the evidence that is `readable`. (Its story improves with it
+only once Story desk has S2's `first-text`; before that, the later text is held.) Test (c) keeps its six events: three
+sightings and three first fetches.
 
 ## What S1 left in the Fetcher
 
