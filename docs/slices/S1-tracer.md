@@ -8,16 +8,18 @@ the cleaned title through `check_line`) → `stories` → Consumer API view → 
 **After:** nothing. **Beside:** nothing. Spans every package: the tracer is the one exception to the
 one-or-two-package rule.
 
+**Status:** built. The page describes the code as it stands; the later slices build on these signatures.
+
 ## Owns
 
 Everything in the repo except the files later slices own (S2, S3, R1, S4, D1 pages list them) and `docs/slices/`.
 In particular: `packages/{primitives,checked_line,contracts,events,persistence,observability}/**` (but not
 `events/replay.py`, `observability/langfuse.py`), `services/*/**` (but not the S2/S3/S4 modules named on their
 pages), `src/launcher/**`, `pipelines/**`, `compose.yaml`, `Dockerfile`, `.dockerignore`, `examples/**`,
-`tests/e2e/**` (but not `test_protocol_d.py`, `test_protocol_e.py`), each service's `migrations/**` and its
-`alembic.ini`, unit tests beside each package (`packages/*/tests/**`, `services/*/tests/**`).
+`tests/e2e/**` (but not `test_protocol_d.py`, `test_protocol_e.py`), each service's `migrations/**`, unit tests beside
+each package (`packages/*/tests/**`, `services/*/tests/**`).
 
-## Frozen signatures (introduced; all committed as stubs)
+## Frozen signatures (introduced)
 
 ```python
 # primitives
@@ -25,12 +27,13 @@ class Ok[T]: value: T                       # primitives.result (complete)
 class Err[E]: error: E
 type Result[T, E] = Ok[T] | Err[E]
 class Clock(Protocol): def now(self) -> datetime; def new_id(self) -> UUID   # primitives.clock
-class SystemClock: ...                      # UTC now; uuid6.uuid7()
+class SystemClock: ...                      # primitives.system_clock: UTC now; uuid6.uuid7()
 class Unavailable(Exception): def __init__(self, dependency: str) -> None    # primitives.errors
 
 # checked_line
 @final @dataclass(frozen=True, slots=True, repr=False)
 class UntrustedText: _text: str; def untrusted_str(self) -> str; def __repr__(self) -> str
+def storable(text: str) -> str              # checked_line.untrusted: without the characters no record can hold
 @final class CheckedLine(str): def __new__(cls, value: str, witness: Witness) -> CheckedLine
 @final class CheckedLink(str): def __new__(cls, value: str, witness: Witness) -> CheckedLink
 MAX_WORDS: Final = 18; MAX_LINK_LENGTH: Final = 2048
@@ -43,7 +46,8 @@ def check_link(raw: str) -> Result[CheckedLink, LinkRefusal]
 contracts.ids: Instant, EventId, StoryId, ItemId, SourceId, ReadId, Host, ConsumerName, Url, ExtractorName
 contracts.protocol: PROTOCOL_VERSION = "v1"; ServiceName; LogicalTopic = reads|items|stories|replays;
     EventType (7 members); EventPayload(event_type: ClassVar, event_topic: ClassVar, subject() -> str);
-    Envelope[D](id, source, type, subject, time, traceparent, replay, data: D); OutgoingEvent(topic, envelope);
+    Envelope[D](id, source, type, subject, time, traceparent, replay, data: SerializeAsAny[D]), refused when its
+    subject is not its payload's own; OutgoingEvent(topic, envelope);
     Handled(200, emit) | Unauthorized(401) | NotNow(503, reason) | Never(422, reason) = Reply;
     RenderedReply = NewType(bytes); HopHeader (header names); def render_reply(reply: Handled) -> RenderedReply
 contracts.published: Lead(url: CheckedLink, publisher: Host, readable: bool)
@@ -74,11 +78,17 @@ class UnitOfWork[S: TransactionScope](Protocol):
 Database(engine, sessions).dispose(); def connect(url: SecretStr, *, pool_size: int = 5) -> Database
 AuditMixin (created_at, created_by, updated_at, updated_by); ACTOR_KEY = "actor"
 def install_audit_stamping(sessions: async_sessionmaker[AsyncSession]) -> None
+def restamped(statement: PostgresInsert) -> dict[str, ColumnElement[object]]   # for an ON CONFLICT DO UPDATE's `set_`
 VersionedMixin (version); async def upsert_if_newer(session: AsyncSession, row: VersionedMixin) -> UpsertResult
 SharedTables(stored_replies, waiting_work); def add_shared_tables(metadata: MetaData) -> SharedTables
 SqlStoredReplies(session, tables); SqlWaitingWork(session, tables, *, max_attempts)
 SqlUnitOfWork[S](database, scope: Callable[[AsyncSession], S]).run(...)   # pg_advisory_xact_lock on subject
-def upgrade_to_head(url: SecretStr, script_location: Path) -> None
+def upgrade_to_head(url: SecretStr, script_location: Path) -> None       # hands Alembic an open connection
+def run_revisions(metadata: MetaData) -> None                            # the whole of a service's migrations/env.py
+def prune_stored_replies(url: SecretStr, tables: SharedTables, *, older_than: timedelta) -> int
+def rechecked[T](record: str, read: Callable[[], T]) -> T | None       # None: a value in it no longer passes its check
+WaitingWorkMetrics(database, tables): async def refresh(self) -> None    # the waiting-work gauges, read at each scrape
+# persistence.testing (for tests): memory (the ports in memory, ManualClock), postgres.fresh_database
 
 # events
 MAX_ATTEMPTS: Final = 5
@@ -86,10 +96,12 @@ Applied(emit: tuple[OutgoingEvent, ...]); Stale(reason: str)
 class EventHandler[D: EventPayload, P, S: TransactionScope](Protocol):
     async def prepare(self, event: Envelope[D], attempt: int) -> P
     async def apply(self, event: Envelope[D], prepared: P, scope: S) -> Applied | Stale
-Route[S](payload: type[D], handler: EventHandler[D, P, S])
+Delivery[S](Protocol): event_id, subject (properties); async def prepare(self, attempt) -> its `apply`, given a scope
+Route[S](payload: type[D], handler: EventHandler[D, P, S]); def decode(self, headers, body) -> Delivery[S]
 Emitter(service, clock).emit[C](payload, *, cause: Envelope[C], replay: bool = False) -> OutgoingEvent
 Intake[S](*, service, token: SecretStr, routes: Sequence[Route[S]], unit_of_work: UnitOfWork[S], clock: Clock)
     async def receive(self, headers: dict[str, str], body: bytes) -> tuple[int, bytes]
+    def authorized(self, headers: dict[str, str]) -> bool       # asked first: a stranger's body is never read
 def install[S](app: FastAPI, intake: Intake[S]) -> None
 router: POST /v1/events
 
@@ -98,32 +110,47 @@ type TraceValue = str | int | float | bool
 Span(Protocol).set(key, value: TraceValue); .outcome(kind: str); Generation(Span).usage(*, input_tokens, output_tokens)
 Tracer(Protocol).span(name, *, traceparent=None, attributes=None); .generation(name, *, prompt, prompt_version, model, attributes=None)
 OffTracer; router: GET /metrics, GET /healthz
+type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI, refresh: Refresh) -> None
 
 # sourcing (domain, ports, app, adapters, main): see the modules; S1 implements all of them except
 #   feed-kind parsing (S3) and source health (S3): SourceConfig, is_due, read_id_of, next_read_of,
 #   plan_sightings, item_id_of, publisher_of, evidence_target, SourceList, FetcherPort, ReadRepository
 #   (status, record), ItemRepository (find, add_sighting, save_evidence), SourcingScope, TickHandler,
 #   ReadDueHandler, FetchDueHandler, FileSourceList, load_source_list, SourceListError, HttpFetcher,
-#   SqlReadRepository, SqlItemRepository, SqlSourcingScope, SourcingSettings, create_app
-# fetcher (S1 part): FetchLimits; Page, PageClient, EntriesParser, PageText, TextExtractor;
-#   FetchUseCase (listing, readme); GuardedPageClient WITHOUT the address check (limits only; S3 adds the guard);
-#   GitHubTrendingListing, GitHubReadme; router POST /v1/fetch; FetcherSettings, create_app
+#   SqlReadRepository, SqlItemRepository, SqlSourcingScope, SourcingSettings, create_app.
+#   ReadDueHandler(sources, fetcher, units, emitter, clock): its `prepare` asks `status` in a unit of work of its own.
+#   EntryRefusal has "over-limit": a read brings at most MAX_ITEMS_PER_READ items.
+#   kept_text(text, *, max_bytes): outside text as evidence holds it.
+#   load_source_list refuses `feed` sources and every link rule but `repo`, until S3
+# fetcher (S1 part): FetchLimits(max_bytes, timeout_seconds, max_redirects, parse_seconds);
+#   Page, PageClient, EntriesParser, PageText, TextExtractor;
+#   Isolation: async def run[T](self, read: Callable[[Page], Result[T, Unparseable]], page: Page)
+#     -> Result[T, Unparseable];
+#   SeparateProcess(*, seconds): the Isolation in use, each page parsed in a process of its own;
+#   FetchUseCase(*, client, feeds, listings, articles, readmes, isolation) (listing, readme);
+#   GuardedPageClient WITHOUT the address check (limits only; S3 adds the guard, and until then FetcherSettings refuses
+#   a FETCHER_REFUSED_CIDRS); GitHubTrendingListing, GitHubReadme; router POST /v1/fetch; FetcherSettings, create_app
 # story_desk (S1 part): Story, found, sighted, as_event; PlacementStep (Sighting | NewStory | AskJudge),
 #   PlacementError; first_step (link step); cleaned_title, ANY_ITEM_EVENT; HeldItemRepository (hold_sighting,
-#   hold_evidence, ready); StoryRepository (story_of_item, get, save(story) -> None); Placement, Placer;
+#   hold_evidence, ready(item_id, *, arriving=None): `arriving` is the event in hand, counted as if held);
+#   ReadyItem(sighting, title, text, readable, last_sighted_at), ReadyItem.of(sightings, evidence);
+#   StoryRepository (story_of_item, get, save(story) -> None); Placement, Placer;
 #   StoryDeskScope (replies, held, stories, waiting); NotReady | HeldSighting | Placement = Plan;
 #   ItemSeenHandler, ItemEvidenceHandler (placer, units, emitter, clock); LinkPlacer; SqlHeldItems, SqlStories,
 #   SqlStoryDeskScope(session, *, waiting_max_attempts); StoryDeskSettings (database_url, hop_token,
 #   waiting_max_attempts); create_app
-# consumer_api: ViewStory, in_feed, FEED_LIMIT; Scope, Consumer; ETag, FeedPage(stories, etag);
-#   ViewRepository (apply_story, feed); ConsumerDirectory.by_basic; FeedRenderer.render; ConsumerApiScope;
-#   StoryChangedHandler; FeedDocument | NotModified; FeedQuery.feed(consumer, if_none_match);
-#   router GET /feed.atom (HTTP Basic, If-None-Match → 304); FeedgenAtom; ConsumerCredential,
+# consumer_api: ViewStory, in_feed, FEED_LIMIT; Scope, Consumer; ETag;
+#   FeedPage(stories, etag), FeedPage.of(stories), FeedPage.document_etag(renderer) -> ETag;
+#   ViewRepository (apply_story, feed); ConsumerDirectory.by_basic; FeedRenderer (fingerprint -> str, render);
+#   ConsumerApiScope; StoryChangedHandler; FeedDocument | NotModified;
+#   FeedQuery.feed(consumer, if_none_match: str | None), which takes the header's value as it came;
+#   router GET /feed.atom (HTTP Basic, If-None-Match → 304), install(app, *, query, directory, clock);
+#   FeedgenAtom; ConsumerCredential,
 #   ConfiguredConsumers; SqlView, SqlConsumerApiScope; ConsumerApiSettings; create_app
-# launcher: main(argv) -> int with `serve`, `migrate`, `check-sources` (not `request-replay`: S4)
+# launcher: main(argv) -> int with `serve`, `migrate`, `prune-replies`, `check-sources` (not `request-replay`: S4)
 ```
 
-## Decisions this page makes (parked on the design pages)
+## Decisions this page makes
 
 - **Subject order** (rule 3): `UnitOfWork.run(..., subject=ce_subject)` takes `pg_advisory_xact_lock` on a 64-bit
   hash of the subject; one subject's transactions never interleave, events of different subjects run in parallel.
@@ -135,13 +162,20 @@ OffTracer; router: GET /metrics, GET /healthz
 - **Clock:** one tick a minute (`clock.v1.yaml`); a source is due at a slot whose epoch minutes divide by its
   `every_minutes`.
 - **Read once:** `ReadRepository.status` is read-only and `record` inserts on the natural key, so a crash between
-  them re-reads instead of losing the read (erratum E2).
+  them re-reads instead of losing the read.
 - **Fetch failures park** (WaitingWork moves into S1: protocol test a needs resumed work): a `FetchDue` whose fetch
   fails parks the item with trigger `next_read_of(source)`; the next `ReadDue` of that source resumes it as a new
   `FetchDue` in its own stored reply.
+- **A site that gives no answer** (no such name, a refused or cut connection, a bad certificate) is a fetch failure like
+  any other, of the kind `timeout`: raised instead, one dead site would stall its partition.
+- **Stored replies are forgotten by command:** `prune-replies <service> --older-than-days <n>`, never by a timer. `n`
+  has to exceed the time Kafka keeps the service's input topics.
 - **Feed ETag** is S1's (moved from S4): conditional GET is part of serving the feed S1 builds (RFC 9110
-  `If-None-Match` → 304), and moving it keeps S4 out of the Consumer API's route.
+  `If-None-Match` → 304), and moving it keeps S4 out of the Consumer API's route. The validator covers the stories and
+  the way they are written (`fingerprint`), so a retitled feed is a new document.
 - **Source list:** YAML (`sources:` list), parsed with line marks, checked at start and by `check-sources`.
+- **Migrations:** revisions are written by hand, and there is no `alembic.ini`: `migrate` hands Alembic an open
+  connection, so the database's URL never passes through its configuration.
 - **Bento image:** pinned once, in `pipelines/BENTO_IMAGE` (tag and digest); compose, the e2e tests and CI read it.
 - **Unknown type:** 503 `unknown-type`. M1 has no retired types, so the "old type skipped" branch of rule 8 has
   nothing to skip yet; do not build it.
@@ -152,7 +186,7 @@ OffTracer; router: GET /metrics, GET /healthz
    Fetcher, none timed out; the feed has one entry per repo, each titled by a checked line and linked to the repo.
 2. Second read (next due slot, same recorded page): 1 `listing` call, 0 `readme` calls; the feed holds the same
    entries (same ids, titles and links, one per repo). Entries' `updated` and the `ETag` do change, because every
-   sighting moves `last_seen` (erratum E7); the test asserts the entry set, not the bytes.
+   sighting moves `last_seen`; the test asserts the entry set, not the bytes.
 3. Protocol tests (compose, real Bento, `apache/kafka` with SCRAM over TLS, pgvector Postgres) a, b, c and f pass
    (below).
 4. `bento lint` and `bento test` pass on both pipeline files; the hop tests cover: a reply becomes keyed messages
@@ -172,24 +206,24 @@ OffTracer; router: GET /metrics, GET /healthz
 
 ## Protocol tests and their mutation probes
 
-Each test lives in `tests/e2e/` and runs on `compose.yaml` under Testcontainers. Each probe is a one-line change the
-verifier makes; the named test must go red, then the change is reverted.
+Each test lives in `tests/e2e/` and runs on `compose.yaml`, with `tests/e2e/compose.yaml` over it, under Testcontainers.
+Each probe is a small change made by hand to check the test: the named test must go red, then the change is reverted.
 
 | Test | Scenario | Mutation probe (must turn it red) |
 |---|---|---|
-| (a) `test_protocol_a.py` | Park a README fetch (fixture answers 500 once), then kill Bento right after Sourcing commits the next `ReadDue` of that source (whose reply resumes the parked `FetchDue`). On restart the `ReadDue` comes again, the reply is the same bytes, and the resumed `FetchDue` (then the item's evidence and its story) arrives. | `events.intake`: write the stored reply in its own transaction after the work commits (or skip `put`): the repeat builds a new reply without the resumed `FetchDue`, the story never arrives. |
-| (b) `test_protocol_b.py` | Kill the Sourcing app mid-`apply` of a `ReadDue` (fault hook before commit). The `ReadDue` comes again; each item has exactly one sighting for that read and one `ItemSeen` on `items`. | `SqlItemRepository.add_sighting`: insert without the `(item_id, read_id)` natural key (plain insert, no conflict target): two sightings and two `ItemSeen`. |
-| (c) `test_protocol_c.py` | Stop Kafka for longer than any client retry while a read's reply is in flight; restart. Every event of the reply is on its topic once the broker returns; none skipped (the input offset did not move). | `hop.v1.yaml`: replace the redeliver case's `reject` output with `drop: {}`: the input is acknowledged without its reply, events are missing. |
-| (f) `test_protocol_f.py` | Produce an `ItemSeen` whose `link` fails `check_link` onto `items`, followed by a valid one. The invalid one lands on `dead-letter` with a reason; the valid one is placed (the partition moved on). | `events.intake`: answer a schema failure with 503 instead of 422: the partition stalls, the valid event is never placed. |
+| (a) `test_protocol_a.py` | Park a README fetch (fixture answers 500 once), then hold Sourcing at the moment it stores its reply to the next `ReadDue` of that source (whose reply resumes the parked `FetchDue`): the read is not visible yet either. Let it commit, and kill Bento before it has the reply. On restart the `ReadDue` comes again, the reply is the same bytes, and the resumed `FetchDue` (then the item's evidence and its story) arrives. | `events.intake`: write the stored reply in its own transaction after the work commits (or skip `put`): the repeat builds a new reply without the resumed `FetchDue`, the story never arrives. |
+| (b) `test_protocol_b.py` | Kill the Sourcing app mid-`apply` of a `ReadDue` (a lock held by the test stops it before its commit). The `ReadDue` comes again; each item has exactly one sighting for that read and one `ItemSeen` on `items`. | `events.intake`: the reply stored in a transaction of its own, after the work's: the read is held without its reply, so the repeat answers with nothing and no `ItemSeen` arrives. (The `(item_id, read_id)` natural key cannot turn this test red: the crash rolls the first sighting back. The unit test `test_a_sighting_another_event_stored_is_not_sent_again` in `services/sourcing/tests/test_handlers.py` covers it.) |
+| (c) `test_protocol_c.py` | Stop Kafka for longer than any client retry while a read's reply is in flight, and kill Sourcing meanwhile, so that the hop refuses the event once; restart both. Every event of the reply is on its topic once the broker returns; none skipped (the input offset did not move). | `hop.v1.yaml`: replace the redeliver case's `reject` output with `drop: {}`: the input is acknowledged without its reply, events are missing. |
+| (f) `test_protocol_f.py` | Produce nine `ItemSeen` whose `link` fails `check_link` onto one partition of `items` (one more than the hop's `checkpoint_limit` lets run at once), followed by a valid one. The invalid ones land on `dead-letter` with a reason; the valid one is placed (the partition moved on). | `events.intake`: answer a schema failure with 503 instead of 422: the partition stalls, the valid event is never placed. |
 
-Unit-level probes for the green-when list (the verifier picks): `CheckedLine.__new__` without the witness check
+Unit-level probes for the green-when list: `CheckedLine.__new__` without the witness check
 (the hard-rules file goes red); `upsert_if_newer` without the version comparison (a stale `StoryChanged` overwrites
 the view: conformance red); `UnitOfWork.run` without the advisory lock (a concurrent sighting and evidence for one
 item place it twice: handler conformance red).
 
-## Beads (compile units, in order; each green alone, each under the per-bead ceiling)
+## Steps (in order; each compiles and is green alone)
 
-| Bead | Packages | Green alone when | After |
+| Step | Packages | Green alone when | After |
 |---|---|---|---|
 | S1.1 Values | `primitives` (clock), `checked_line`, `contracts` | `check_line`/`check_link` properties; `subject()` per payload; `render_reply` round-trips; catalog totality | — |
 | S1.2 Plumbing | `persistence`, `events`, `observability` (core) | conformance of `StoredReplies`, `WaitingWork`, `UnitOfWork`, `upsert_if_newer` on fakes and Postgres; `Intake.receive` table of cases (401, 503 ×3, 422, repeat, `Stale` loop, `ReplyAlreadyStored`) with fake handlers | S1.1 |

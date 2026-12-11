@@ -10,8 +10,8 @@ source list, each item's article text, per-source health, and the Fetcher's addr
 `services/sourcing/**` and `services/fetcher/**` (S1's files there pass to S3), `examples/sources.yaml`,
 `tests/e2e/fixtures/feeds/**`.
 
-Must not touch: `compose.yaml` (S2 owns it after S1; a needed compose change is an erratum), `pyproject.toml` files,
-`uv.lock` (`feedparser`, `trafilatura`, `selectolax`, `httpx` are pinned).
+Must not touch: `compose.yaml` (S2 owns it after S1; if this slice needs a change there, stop and raise it),
+`pyproject.toml` files, `uv.lock` (`feedparser`, `trafilatura`, `selectolax`, `httpx` are pinned).
 
 ## Frozen signatures
 
@@ -57,6 +57,21 @@ class SourceHealthView:                                                         
 - `linked-article` refuses an entry linking back to the source's own host (`aggregator-link`), so a discussion page
   is never an item.
 
+## What S1 leaves to lift or solve
+
+S1 refuses what it cannot do yet. S3 brings these, and lifts each refusal together with what it brings:
+
+- **Feeds and the other link rules:** `_not_read_yet` in `sourcing.adapters.source_file` refuses `feed` sources and the
+  link rules `entry` and `linked-article`. `tests/test_source_list.py` checks that the Fetcher can read whatever the
+  source list lets through.
+- **`FETCHER_REFUSED_CIDRS`:** a validator in `FetcherSettings` refuses every value, because nothing enforces one yet.
+- **The README's warning** that private addresses are not refused and that only GitHub Trending pages are read, and the
+  "from S3" notes in the Fetcher's docstrings. (`README.md` is D1's file: agree with that slice who takes it out.)
+
+One thing is to solve: **parked work whose source left the list.** A failed fetch waits for the next read of the source
+that first showed the item. Once that source is taken off the list no such read comes, so the item stays parked for
+good, though another source may still show it.
+
 ## Green when
 
 1. Guard conformance with fixture DNS: a private, loopback, link-local, IPv4-mapped IPv6 and a `refused_cidrs`
@@ -69,14 +84,13 @@ class SourceHealthView:                                                         
    reason, fetches by result kind.
 4. `ruff`, `mypy`, `lint-imports`, `pytest -n 4` on the owned paths.
 
-**Open before this slice starts (erratum E9, a question for the owner, not decided here):** the end-to-end tests serve recorded
-pages from a fixture server on the compose network, a private address the guard refuses. Making that pass needs
-either a test-only way past the guard or a fixture server the guard admits; either is a loosening of a security
-check, so it is the owner's call.
+**Open question, to settle before this slice starts:** the end-to-end tests serve recorded pages from a fixture server
+on the compose network, a private address the guard refuses. Making that pass needs either a test-only way past the
+guard or a fixture server the guard admits; either loosens a security check, so the maintainer decides.
 
-## Beads
+## Steps
 
-| Bead | Packages | Green alone when | After |
+| Step | Packages | Green alone when | After |
 |---|---|---|---|
 | S3.1 Guard and parsers | `fetcher` | green-when 1; feed and article parsing on recorded pages; Fetcher signals | S1 |
 | S3.2 Feed sources and health | `sourcing`, `examples/sources.yaml`, `tests/e2e/fixtures/feeds/**` | green-when 2 (with S3.1 landed) and 3 (health) | S1; its e2e part after S3.1 |

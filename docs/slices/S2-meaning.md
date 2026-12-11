@@ -88,20 +88,29 @@ Prompts live in `services/story_desk/src/story_desk/prompts/<name>.v<version>.md
 - Every `PlacementError` parks the item (trigger `ANY_ITEM_EVENT`); the reply is 200.
 - An answer naming a story it was not offered is `NotOffered`, counted as `malformed`.
 
+## What S1 leaves to solve
+
+`StoryRepository.save` has no version guard, and nothing locks a story: transactions lock by item. Two items that join
+one story at once each read version n and each write version n + 1, so one join is lost. S1 cannot reach this, because
+each of its stories has one item. S2 must add an optimistic version check (a story is written only over the version it
+was read at: SQLAlchemy's `version_id_col`, or `UPDATE ... WHERE version = n`), mapped to `Stale`, so that the intake
+runs `prepare` again, with a conformance test of two joins at once.
+
 ## Green when
 
 1. Port conformance: `ModelPort` against an in-memory fake **and** `OpenAICompatibleModels` against a stub
    OpenAI-compatible server (`unavailable` on 503 and timeout, `malformed` on schema failure, `refused` on a
-   refusal); `MeaningIndex` against the fake and pgvector (Testcontainers).
+   refusal); `MeaningIndex` against the fake and pgvector (Testcontainers); `StoryRepository` against the fake and
+   Postgres, with two items that join one story at once: both are its members afterwards.
 2. Protocol test (d): the same event twice at once gives one commit and one reply; a sighting and its evidence at
    once place the item once; two near-duplicates from two sources at once make one story.
 3. A near-duplicate from a second source joins its story (e2e, recorded pages, stub model).
 4. Model gateway signals on `/metrics`: calls by outcome (`ok`, `unavailable`, `malformed`, `refused`).
 5. `tests/typing/hard_rules.py` still type-checks; `ruff`, `mypy`, `lint-imports`, `pytest -n 4` on the owned paths.
 
-## Beads
+## Steps
 
-| Bead | Packages | Green alone when | After |
+| Step | Packages | Green alone when | After |
 |---|---|---|---|
 | S2.1 Model port | `models`, `observability.langfuse` | green-when 1 (model half) and 4 | S1 |
 | S2.2 Meaning placement | `story_desk` | green-when 1 (index half), 2, 3 | S2.1 |

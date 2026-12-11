@@ -19,7 +19,7 @@ between Kafka and each service's `POST /v1/events` route. The services never spe
 | `pipelines/` | the two Bento files: `hop.v1.yaml` (every service's hop) and `clock.v1.yaml` |
 | `src/launcher/` | the command line every service is started by |
 | `compose.yaml`, `examples/` | the whole thing on one machine, for trying it out |
-| `docs/slices/` | the frozen interface page for each slice of the current milestone |
+| `docs/slices/` | one page for each slice of the first milestone (M1): its interfaces, its files, and when it is done |
 
 Design and operator documentation arrive with the milestone's docs slice. Until then, "interfaces §n" and "tech §n" in
 the code point to two design pages that are still to come.
@@ -76,7 +76,7 @@ uv run lint-imports
 uv run pytest -n 4                        # needs Docker; --ignore tests/e2e leaves out the two-minute end-to-end run
 ```
 
-A change to `pipelines/` also runs the files' own checks:
+A change to `pipelines/` also needs the files' own checks:
 
 ```bash
 bento() { docker run --rm --env-file pipelines/lint.env -v "$PWD/pipelines:/pipelines:ro" "$(cat pipelines/BENTO_IMAGE)" "$@"; }
@@ -84,6 +84,8 @@ bento lint /pipelines/hop.v1.yaml /pipelines/clock.v1.yaml && bento test /pipeli
 ```
 
 The end-to-end tests start the stack above with recorded pages in place of the web. `E2E_LOGS=<file>` keeps its logs.
+
+Every pull request runs all of these, and builds the image (`.github/workflows/ci.yml`).
 
 ## License
 

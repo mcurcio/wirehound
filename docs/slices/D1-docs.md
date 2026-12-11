@@ -13,11 +13,11 @@ a code slice is never failed on a documentation finding.
 
 ## Contents
 
-| File | From |
+| File | Holds |
 |---|---|
 | `README.md` | what it is, status, a quickstart on `compose.yaml`, the configuration index, how to extend (a new source, a new extractor, another model endpoint, another carrier than Bento) |
-| `docs/design/interfaces.md` | the interfaces page for any install, **section numbers kept** (code docstrings cite "interfaces §n"): §1 shape, §2 protocol and rules, §3 shared packages, §4 topics, §5-§7 contracts, §8 services |
-| `docs/design/technology.md` | the technology page for any install, **section numbers kept** ("tech §n"): §2 Bento-first ledger, §3 runtime, §4 delivery, §5 embeddings, §6 feed, §7 repo and tests, §8 sources, §9 a stranger's install only, §10 liveness |
+| `docs/design/interfaces.md` | the interfaces, under the section numbers the code's docstrings cite ("interfaces §n"): §1 shape, §2 protocol and rules, §3 shared packages, §4 topics, §5-§7 contracts, §8 services |
+| `docs/design/technology.md` | the technology choices, under the section numbers the docstrings cite ("tech §n"): §2 Bento-first ledger, §3 runtime, §4 delivery, §5 embeddings, §6 feed, §7 repo and tests, §8 sources, §9 a stranger's install only, §10 liveness |
 | `docs/configuration.md` | every setting of every service (`*_` environment variables), the source-list format with an example, the consumers file, the pipeline environment |
 | `docs/operations.md` | migrations, the liveness signals and what each alert means (tech §10), dead letters, replays and `request-replay`, retention and the costs of a long stall |
 | `docs/contracts.md` | the inside events and the published language, with JSON Schema snapshots generated from `contracts` |
@@ -27,7 +27,7 @@ a code slice is never failed on a documentation finding.
 
 1. Every environment variable each `*Settings` class declares appears in `docs/configuration.md`, and nothing else
    does (a test compares them).
-2. The quickstart runs on a clean checkout (NOT RUN in CI if it needs outside network; then by hand once).
+2. The quickstart runs on a clean checkout (by hand, once, if it needs the outside network: CI then leaves it out).
 3. A cold reader given only `README.md` can say what the project does and how to start it.
 
 ## Land
