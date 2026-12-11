@@ -1,7 +1,8 @@
 """Sourcing's tables (Alembic revisions under ``sourcing/migrations``). Every mapped class mixes in ``AuditMixin``.
 
 ``reads`` (read_id pk, source_id, outcome, accepted, refused counts) · ``items`` (item_id pk, link unique, source_id,
-publisher) · ``sightings`` ((item_id, read_id) pk, title, excerpt) · ``evidence`` (item_id pk, revision, title, text, readable, fetched_at) · the shared tables."""
+publisher) · ``sightings`` ((item_id, read_id) pk, title, excerpt) · ``evidence`` (item_id pk, revision, title, text,
+readable, fetched_at) · the shared tables."""
 
 from datetime import datetime
 from typing import Final
