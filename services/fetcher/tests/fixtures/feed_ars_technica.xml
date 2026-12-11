@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:sy="http://purl.org/rss/1.0/modules/syndication/" xmlns:slash="http://purl.org/rss/1.0/modules/slash/" xmlns:media="http://search.yahoo.com/mrss/" >
+    <channel>
+        <title>Ars Technica</title>
+        <atom:link href="https://arstechnica.com/feed/" rel="self" type="application/rss+xml" />
+        <link>https://arstechnica.com</link>
+        <description>Serving the Technologist since 1998. News, reviews, and analysis.</description>
+        <lastBuildDate>Fri, 02 Jan 2026 02:45:15 +0000</lastBuildDate>
+        <language>en-US</language>
+        
+<image>
+	<url>https://cdn.arstechnica.net/wp-content/uploads/logo-60x60.png</url>
+	<title>Ars Technica</title>
+	<link>https://arstechnica.com</link>
+	<width>32</width>
+	<height>32</height>
+</image> 
+            <item>
+                <title>Inventor says the &quot;perpetual kettle&quot; was always a lamp</title>
+                <link>https://arstechnica.com/science/2026/01/inventor-says-the-perpetual-kettle-was-always-a-lamp/</link>
+                                    <comments>https://arstechnica.com/science/2026/01/inventor-says-the-perpetual-kettle-was-always-a-lamp/#comments</comments>
+                
+                <dc:creator>
+                    <![CDATA[A Writer]]>
+                </dc:creator>
+                <pubDate>Fri, 02 Jan 2026 02:34:23 +0000</pubDate>
+                		<category><![CDATA[Science]]></category>
+		<category><![CDATA[kettles]]></category>
+                <guid isPermaLink="true">https://arstechnica.com/science/2026/01/inventor-says-the-perpetual-kettle-was-always-a-lamp/</guid>
+
+                                    <description>
+                        <![CDATA[It glows, and it never boiled.]]>
+                    </description>
+                                                                <content:encoded>
+                            <![CDATA[<p>The "perpetual kettle" has glowed in a Utrecht kitchen since 1987. On Thursday, <a href="https://kettles.example.org/statement">its inventor said</a> that it is a lamp.</p>
+<p><a href="https://arstechnica.com/science/2026/01/inventor-says-the-perpetual-kettle-was-always-a-lamp/">Read full article</a></p>
+<p><a href="https://arstechnica.com/science/2026/01/inventor-says-the-perpetual-kettle-was-always-a-lamp/#comments">Comments</a></p>
+]]>
+                        </content:encoded>
+                                    
+                                    <slash:comments>7</slash:comments>
+                
+                
+                                    <media:content url="https://cdn.arstechnica.net/wp-content/uploads/kettle-1152x648.jpg" type="image/jpeg" medium="image" width="1152" height="648">
+                        <media:credit>A Photographer</media:credit><media:text>A lamp in the shape of a kettle</media:text>
+                    </media:content>
+                            </item>
+    </channel>
+</rss>

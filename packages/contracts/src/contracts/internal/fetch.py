@@ -61,13 +61,17 @@ type FetchRequest = Annotated[
 
 @final
 class Entry(WireModel):
-    """One entry of a feed or list page. ``link`` is unchecked: Sourcing runs ``check_link`` and its link rule."""
+    """One entry of a feed or list page. Its links are unchecked: Sourcing runs ``check_link`` and its link rule."""
 
     link: str | None
+    headline_link: str | None = None
+    """The first link in the entry's text that leaves the feed's host; ``None`` when there is none, and for a list
+    page."""
     title: UntrustedText
     excerpt: UntrustedText | None = None
     """The page's own words about the entry, as plain text; ``None`` when it has none."""
     published_at: Instant | None = None
+    """When it was published, else when it was last updated (all that a releases feed says)."""
 
 
 @final
@@ -121,7 +125,8 @@ class RateLimited(WireModel):
 
 @final
 class Unparseable(WireModel):
-    """Not a feed, no extractable body, or a list page its extractor no longer matches."""
+    """Not a feed, a list page its extractor no longer matches, or a page its reader gave up (it took too long, or too
+    much memory). An article with no text to find is no error: a :class:`PageResult` that is not ``readable``."""
 
     kind: Literal["unparseable"] = "unparseable"
 

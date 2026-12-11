@@ -3,10 +3,14 @@
 import asyncio
 import importlib
 import os
+import signal
+import subprocess
 import sys
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from multiprocessing import forkserver
 from pathlib import Path
 from types import ModuleType
 from typing import Final, cast
@@ -74,7 +78,7 @@ def use_case(
     listings: dict[ExtractorName, EntriesParser] | None = None,
     *,
     seconds: float = 20,
-    at_once: int = 2,
+    at_once: int = 8,
 ) -> FetchUseCase:
     return FetchUseCase(
         client=client,
@@ -82,7 +86,8 @@ def use_case(
         listings={"github-trending": GitHubTrendingListing()} if listings is None else listings,
         articles=TrafilaturaArticles(),
         readmes=GitHubReadme(),
-        isolation=apart(seconds=seconds, at_once=at_once),
+        isolation=apart(seconds=seconds),
+        at_once=at_once,
     )
 
 
@@ -243,12 +248,31 @@ async def test_what_a_site_makes_the_fetcher_raise_is_an_outcome(caplog: pytest.
     assert "hush-hush" not in caplog.text
 
 
-@pytest.mark.parametrize("kind", ["feed", "article"])
-async def test_a_kind_with_no_reader_yet_is_an_outcome(kind: str) -> None:
-    app = FastAPI()
-    install(app, use_case(Serving(b"<rss/>")))
-    answer = await post(app, {"kind": kind, "url": "https://example.com/"})
-    assert (answer.status_code, RESPONSE.validate_json(answer.content)) == (200, FetchFailed(error=Unparseable()))
+class Waiting:
+    """Sites that answer when the test lets them."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+        self.answer = asyncio.Event()
+
+    async def get(self, url: Url, *, accept: str) -> Result[Page, FetchError]:
+        self.asked += 1
+        await self.answer.wait()
+        return Err(FetchTimeout())
+
+
+async def test_a_request_too_many_is_refused_before_its_site_is_asked() -> None:
+    sites, app = Waiting(), FastAPI()
+    install(app, use_case(sites, at_once=2))
+    before = count("readme", "unavailable")
+    held = [asyncio.create_task(post(app, readme())) for _ in range(2)]
+    while sites.asked < 2:  # noqa: ASYNC110 - both get as far as their site
+        await asyncio.sleep(0)
+    assert (await post(app, readme())).status_code == 503
+    assert (sites.asked, count("readme", "unavailable")) == (2, before + 1)
+    sites.answer.set()
+    assert [(await each).status_code for each in held] == [200, 200]
+    assert (await post(app, readme())).status_code == 200, "a request that is done gives its place back"
 
 
 TITLE: Final = b'<meta property="og:title" content="GitHub - a/b">'
@@ -312,6 +336,7 @@ async def test_a_small_page_made_to_fill_the_memory_is_given_up() -> None:
 
 READERS: Final = """
 import gc
+import logging
 import os
 import pickle
 import time
@@ -320,6 +345,15 @@ from primitives.result import Ok
 
 def reads(page):
     return Ok(f"{page.body.decode()} in another process: {os.getpid() != int(page.content_type)}")
+
+def logs(page):
+    logging.getLogger("a.library").error("cannot read %s", page.body.decode())
+    return Ok("")
+
+def writes_who_it_is_and_never_ends(page):
+    open(page.body.decode(), "w").write(str(os.getpid()))
+    while True:
+        pass
 
 def dies(page):
     os._exit(1)
@@ -381,6 +415,56 @@ async def test_a_reader_that_dies_or_raises_is_an_outcome(
     assert (given_up("died"), given_up("raised")) == (before[0] + 1, before[1] + 1)
     assert "RecursionError at " in caplog.text
     assert "outside text" not in caplog.text
+
+
+async def test_what_a_parsers_library_logs_is_not_kept(readers: ModuleType, capfd: pytest.CaptureFixture[str]) -> None:
+    assert await apart().run(readers.logs, a_page(b"outside text"), str) == Ok("")
+    assert "outside text" not in "".join(capfd.readouterr())
+
+
+async def test_one_page_starting_while_another_ends_costs_neither(
+    readers: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both read the pipes on which the readers' ids and exit statuses come, and a slow read shows every mix-up: a good
+    page given up, or this very process killed by an id that was another's exit status."""
+    read_signed: Callable[[int], int] = forkserver.read_signed
+
+    def slowly(pipe: int) -> int:
+        time.sleep(0.002)
+        return read_signed(pipe)
+
+    monkeypatch.setattr(forkserver, "read_signed", slowly)
+    pages = apart(at_once=8)
+    read = await asyncio.gather(*(pages.run(readers.reads, a_page(b"a page"), str) for _ in range(100)))
+    assert read == [Ok("a page in another process: True")] * 100
+
+
+async def test_a_reader_whose_starter_was_killed_ends_by_itself(readers: ModuleType, tmp_path: Path) -> None:
+    """It would run on for good, and the app could not stop while it does."""
+    told = tmp_path / "reader"
+    pages = apart(seconds=1)
+    reading = asyncio.create_task(pages.run(readers.writes_who_it_is_and_never_ends, a_page(str(told).encode()), str))
+    async with asyncio.timeout(20):
+        while not (told.exists() and told.read_text()):  # noqa: ASYNC110 - no event for it
+            await asyncio.sleep(0.01)
+        starter = forkserver._forkserver._forkserver_pid  # type: ignore[attr-defined]
+        os.kill(starter, signal.SIGKILL)
+        while True:
+            try:
+                another = await pages.run(readers.reads, a_page(b"another"), str)
+                break
+            except Unavailable:  # the starter is not quite gone; a caller asks again too
+                await asyncio.sleep(0.01)
+        assert another == Ok("another in another process: True")
+        assert await reading == Err(Unparseable())
+        while _runs(int(told.read_text())):  # noqa: ASYNC110 - another process, not ours to wait for
+            await asyncio.sleep(0.05)
+
+
+def _runs(process: int) -> bool:
+    """Whether it still does anything: one that ended may stay listed (``Z``) where nobody collects it."""
+    asked = subprocess.run(["ps", "-o", "stat=", "-p", str(process)], capture_output=True, text=True, check=False)  # noqa: S603, S607
+    return asked.stdout.strip()[:1] not in {"", "Z"}
 
 
 @pytest.mark.parametrize(

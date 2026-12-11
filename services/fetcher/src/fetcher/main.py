@@ -31,6 +31,10 @@ class FetcherSettings(BaseSettings):
     container's own limit."""
     pages_at_once: PositiveInt = 2
     """How many pages are read at a time; the others wait."""
+    fetches_at_once: PositiveInt = 32
+    """How many requests may be in hand, each holding a page of up to ``max_bytes`` until it is read; one more is
+    answered 503 and comes again. Sourcing's hop has up to 8 events in hand for each partition of its topic: 24 with
+    the 3 that ``compose.yaml`` makes."""
 
 
 def create_app(settings: FetcherSettings) -> FastAPI:
@@ -61,6 +65,7 @@ def create_app(settings: FetcherSettings) -> FastAPI:
             articles=TrafilaturaArticles(),
             readmes=GitHubReadme(),
             isolation=isolation,
+            at_once=settings.fetches_at_once,
         ),
     )
     app.include_router(observability_router)

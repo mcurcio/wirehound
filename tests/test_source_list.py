@@ -49,6 +49,7 @@ async def test_every_source_the_check_accepts_has_its_readers(tmp_path: Path) ->
         articles=TrafilaturaArticles(),
         readmes=GitHubReadme(),
         isolation=InPlace(),
+        at_once=1,
     )
     accepted = 0
     for kind, extractor, link in COMBINATIONS:
