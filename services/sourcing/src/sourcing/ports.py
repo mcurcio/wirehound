@@ -53,7 +53,7 @@ class ReadRepository(Protocol):
     async def record(
         self, read_id: ReadId, source_id: SourceId, outcome: ReadSucceeded | ReadFailed
     ) -> Literal["recorded", "held"]:
-        """Insert once per ``read_id``. S3 adds: also updates the source's health (last good read, failures)."""
+        """Insert once per ``read_id``."""
         ...
 
 

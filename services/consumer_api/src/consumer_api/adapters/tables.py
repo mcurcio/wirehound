@@ -1,5 +1,5 @@
 """Consumer API's tables (``consumer_api/migrations``), with audit columns: ``view_stories`` (story_id pk, version,
-headline, lead, first/last seen) · ``feed_reads`` (consumer pk, last fetched; S4) · the shared tables."""
+headline, lead, first/last seen) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final

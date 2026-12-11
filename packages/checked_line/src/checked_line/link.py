@@ -43,8 +43,8 @@ def check_link(raw: str) -> Result[CheckedLink, LinkRefusal]:
     """Normalise, drop what only says how a reader came (:data:`_TRACKING`, :func:`_place_in_page`), then check.
 
     ``not-https`` any other scheme (``http`` is refused, never upgraded); ``credentials-or-port`` user info or an
-    explicit port; ``not-public-host`` an IP literal, ``localhost`` or a single-label or reserved name (no DNS: that
-    is the Fetcher's guard); ``bad-characters`` whitespace or control characters; ``too-long`` over
+    explicit port; ``not-public-host`` an IP literal, ``localhost`` or a single-label or reserved name (by the name
+    alone: it is not looked up); ``bad-characters`` whitespace or control characters; ``too-long`` over
     :data:`MAX_LINK_LENGTH` once normalised, or over twice that as given. Pure; no I/O.
 
     Normalising is RFC 3986 §6.2.2-6.2.3: lower-case scheme and host (an international name in its ``xn--`` form, no

@@ -18,7 +18,7 @@ from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
 type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit"]
-"""Counted per source (source health), never an event."""
+"""Counted per source, never an event."""
 
 MAX_ENTRIES_PER_READ: Final = 500
 """Entries of one read that are looked at (placeholder; a list page has about 25, a feed seldom over 100): each costs a
