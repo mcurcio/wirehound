@@ -2,10 +2,11 @@
 then the route, and the composed app over HTTP."""
 
 import re
+import shutil
 from base64 import b64encode
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any, Final, cast
 from uuid import UUID
 
 import httpx
+import psycopg
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
@@ -71,11 +73,16 @@ class MemoryView:
     def __init__(self, transaction: MemoryTransaction) -> None:
         self._stories = transaction.rows(VIEW)
 
-    async def apply_story(self, story: StoryChanged) -> UpsertResult:
-        return upsert_if_newer(self._stories, story.story_id, viewed(story))
+    async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult:
+        return upsert_if_newer(self._stories, story.story_id, viewed(story, changed_at))
 
     async def feed(self, limit: int) -> FeedPage:
-        held = [each.row for _, each in self._stories.items() if in_feed(each.row)]
+        rows = {story_id: each.row for story_id, each in self._stories.items()}
+        held = [
+            replace(row, earlier=rows[row.follows].headline) if row.follows in rows else row
+            for row in rows.values()
+            if in_feed(row)
+        ]
         return FeedPage.of(sorted(held, key=lambda each: (each.first_seen, each.story_id), reverse=True)[:limit])
 
 
@@ -146,11 +153,11 @@ def changed(number: int, headline: str = "A headline", *, version: int = 1, hour
     )
 
 
-async def handle(units: UnitOfWork[ConsumerApiScope], *stories: StoryChanged) -> None:
+async def handle(units: UnitOfWork[ConsumerApiScope], *stories: StoryChanged, at: datetime = NOW) -> None:
     handler = StoryChangedHandler()
     for story in stories:
         event = Envelope[StoryChanged](
-            id=EVENT, source="story-desk", type=story.event_type, subject=story.subject(), time=NOW, data=story
+            id=EVENT, source="story-desk", type=story.event_type, subject=story.subject(), time=at, data=story
         )
 
         async def apply(scope: ConsumerApiScope, event: Envelope[StoryChanged] = event) -> object:
@@ -167,7 +174,35 @@ async def page(units: UnitOfWork[ConsumerApiScope], limit: int = 200) -> FeedPag
 async def test_the_view_keeps_the_newest_version_of_each_story(units: UnitOfWork[ConsumerApiScope]) -> None:
     newest = changed(1, "Second", version=2, hours=1)
     await handle(units, changed(1, "First"), newest, changed(1, "First"), changed(2, "Other"))
-    assert (await page(units)).stories == (viewed(newest), viewed(changed(2, "Other")))
+    assert (await page(units)).stories == (viewed(newest, NOW), viewed(changed(2, "Other"), NOW))
+
+
+async def test_an_entry_shows_the_headline_its_earlier_story_has_now(units: UnitOfWork[ConsumerApiScope]) -> None:
+    """Whichever of the two arrives first, and the page is another one when only that headline changes."""
+    follower = changed(2, "What is new", hours=1).model_copy(update={"follows": changed(1).story_id})
+    await handle(units, follower)
+    assert [story.earlier for story in (await page(units)).stories] == [None]
+    await handle(units, changed(1, "First told"))
+    before = await page(units)
+    assert [(story.headline, story.earlier) for story in before.stories] == [
+        ("What is new", "First told"),
+        ("First told", None),
+    ]
+    await handle(units, changed(1, "Told better", version=2))
+    (shown, _) = (after := await page(units)).stories
+    assert (shown.version, shown.earlier) == (1, "Told better")
+    assert after.etag != before.etag
+
+
+async def test_a_storys_other_links_and_its_last_change_are_kept(units: UnitOfWork[ConsumerApiScope]) -> None:
+    story, joined = changed(1), changed(2).members[0]
+    grown = story.model_copy(update={"version": 2, "members": (*story.members, joined), "summary": (story.headline,)})
+    later = NOW + timedelta(hours=5)
+    await handle(units, story)
+    await handle(units, grown, at=later)
+    (shown,) = (await page(units)).stories
+    assert (shown.folded_in, shown.summary, shown.changed_at) == ((joined.link,), (story.headline,), later)
+    assert shown.first_seen == story.first_seen
 
 
 async def test_the_feed_is_newest_first_up_to_its_limit(units: UnitOfWork[ConsumerApiScope]) -> None:
@@ -213,11 +248,12 @@ async def test_a_stored_headline_that_fails_its_check_is_left_out(caplog: pytest
         upgrade_to_head(url, MIGRATIONS)
         database = connect(url)
         units = SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope)
-        await handle(units, changed(1, "Kept"), changed(2))
+        kept = changed(1, "Kept").model_copy(update={"follows": changed(2).story_id})
+        await handle(units, kept, changed(2))
         async with database.engine.begin() as connection:
             bad = update(ViewStoryRow).where(ViewStoryRow.story_id == changed(2).story_id)
             await connection.execute(bad.values(headline="<b>not checked</b>"))
-        assert [story.headline for story in (await page(units)).stories] == ["Kept"]
+        assert [(story.headline, story.earlier) for story in (await page(units)).stories] == [("Kept", None)]
         async with database.sessions() as session:
             authors = (await session.scalars(select(ViewStoryRow.created_by).distinct())).all()
         await database.dispose()
@@ -233,6 +269,25 @@ def test_the_revisions_make_the_mapped_tables() -> None:
         with engine.connect() as connection:
             assert compare_metadata(MigrationContext.configure(connection), ConsumerApiBase.metadata) == []
         engine.dispose()
+
+
+async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path: Path) -> None:
+    first = tmp_path / "migrations"
+    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*"))
+    held = changed(1, "Told before")
+    with fresh_database() as url:
+        upgrade_to_head(url, first)
+        with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
+            connection.execute(
+                "INSERT INTO view_stories (story_id, version, headline, lead, first_seen, created_at, created_by,"
+                " updated_at, updated_by) VALUES (%s, 1, %s, %s, %s, now(), 'a test', now(), 'a test')",
+                (held.story_id, held.headline, held.lead.model_dump_json(), held.first_seen),
+            )
+        upgrade_to_head(url, MIGRATIONS)
+        database = connect(url)
+        shown = await page(SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope))
+        await database.dispose()
+    assert shown.stories == (viewed(held, changed_at=held.first_seen),)
 
 
 # --- HTTP
