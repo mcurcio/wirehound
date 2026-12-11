@@ -12,6 +12,7 @@ LINK = TypeAdapter(CheckedLink)
 
 PIECES = [
     *("a", "b", "A", "com", "example", "xn--", "utm_source=x", "ref=1", "ref", "fbclid", "%75tm_a", "q=1"),
+    *("at_medium=RSS", "xtor=RSS-1", "UTM_ID=1", ":~:text=a", "comments", "atom-x"),
     *("%", "%2", "%2e", "%41", "%0a", "%25", "41", ".", "..", "/", "//", "/../", "/./", "?", "&", "&&", "=", "#"),
     *("<b>", '"', "`", "\\", "@", ":", "[", "]", "|", "\u00e9", "\u00df", "\u3002", "\uff0f", "\u200d", " ", "\n"),
 ]
@@ -135,6 +136,60 @@ def test_refusals(raw: str, expected: LinkRefusal) -> None:
 )
 def test_normal_form(raw: str, expected: str) -> None:
     assert check_link(raw) == Ok(expected)
+
+
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        *("utm_source=x", "UTM_Medium=rss", "at_medium=RSS", "at_campaign=rss", "at_custom1=x", "at_link_id=1"),
+        *("xtor=RSS-1", "fbclid=1", "igshid=1", "gclid=1", "gbraid=1", "wbraid=1", "srsltid=1", "msclkid=1"),
+        *("twclid=1", "ttclid=1", "yclid=1", "dclid=1", "mc_cid=1", "mc_eid=1", "_hsenc=1", "_hsmi=1", "mkt_tok=1"),
+        *("hsCtaTracking=1", "guccounter=1", "guce_referrer_sig=1", "ref=hn", "ref_src=x", "ref"),
+    ],
+)
+def test_a_tracking_parameter_is_no_part_of_the_address(parameter: str) -> None:
+    assert check_link(f"https://example.com/a?b=2&{parameter}&a=1") == Ok("https://example.com/a?b=2&a=1")
+    assert check_link(f"https://example.com/a?{parameter}") == Ok("https://example.com/a")
+
+
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        *("id=1", "source=x", "src=x", "from=x", "s=1", "cmp=a", "cid=1", "share=1", "partner=x", "amp=1", "p=1"),
+        *("reference=1", "ref_type=tags", "at_version=2", "at_=1", "utm=1", "fbclid2=1", "a=utm_source"),
+    ],
+)
+def test_a_parameter_that_may_choose_the_page_stays(parameter: str) -> None:
+    link = f"https://example.com/a?{parameter}"
+    assert check_link(link) == Ok(link)
+
+
+@pytest.mark.parametrize(
+    ("fragment", "kept"),
+    [
+        ("1-2-305", "#1-2-305"),
+        ("block-65f1", "#block-65f1"),
+        ("/posts/7", "#/posts/7"),
+        ("!/posts/7?utm=1", "#!/posts/7?utm=1"),
+        ("ref", "#ref"),
+        ("comment-12", "#comment-12"),
+        ("", ""),
+        (":~:text=a%20quotation", ""),
+        ("notes:~:text=a,b&text=c", "#notes"),
+        ("xtor=RSS-1", ""),
+        ("notes&utm_source=feed&at_medium=RSS", "#notes"),
+        ("comments", ""),
+        ("Respond", ""),
+        ("atom-everything", ""),
+        ("rss", ""),
+    ],
+)
+def test_a_fragment_stays_when_it_may_name_news(fragment: str, kept: str) -> None:
+    assert check_link(f"https://example.com/log#{fragment}") == Ok(f"https://example.com/log{kept}")
+
+
+def test_the_releases_of_one_change_log_are_different_addresses() -> None:
+    assert check_link("https://example.com/changelog#1-2-304") != check_link("https://example.com/changelog#1-2-305")
 
 
 def test_length_is_judged_after_tracking_parameters_go() -> None:

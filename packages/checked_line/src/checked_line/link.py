@@ -22,9 +22,10 @@ type LinkRefusal = Literal["not-https", "credentials-or-port", "not-public-host"
 
 @final
 class CheckedLink(str):
-    """An ``https`` URL to a public host, tracking parameters stripped, normalised. Only ``check_link`` builds one.
+    """An ``https`` URL to a public host, normalised, without what only says how a reader came. Only ``check_link``
+    builds one.
 
-    The normalised form is identity: ``ItemId`` is a hash of it, so normalisation changes are breaking changes.
+    The normalised form is identity: ``ItemId`` is a hash of it, so once ids exist no rule here can change.
     """
 
     __slots__ = ()
@@ -39,7 +40,7 @@ class CheckedLink(str):
 
 
 def check_link(raw: str) -> Result[CheckedLink, LinkRefusal]:
-    """Strip tracking parameters (``utm_*``, ``fbclid``, ``gclid``, ``ref``), normalise, then check.
+    """Normalise, drop what only says how a reader came (:data:`_TRACKING`, :func:`_place_in_page`), then check.
 
     ``not-https`` any other scheme (``http`` is refused, never upgraded); ``credentials-or-port`` user info or an
     explicit port; ``not-public-host`` an IP literal, ``localhost`` or a single-label or reserved name (no DNS: that
@@ -48,7 +49,10 @@ def check_link(raw: str) -> Result[CheckedLink, LinkRefusal]:
 
     Normalising is RFC 3986 §6.2.2-6.2.3: lower-case scheme and host (an international name in its ``xn--`` form, no
     root dot), percent-encoding in one form, dot segments resolved, an empty path as ``/``. Everything else that
-    may name another page is kept: ``www.``, a trailing slash, parameter order, the fragment.
+    may name another page is kept: ``www.``, a trailing slash, parameter order, an unknown parameter, a fragment.
+
+    In doubt, keep: the two mistakes do not cost the same. A link kept too long gives one article two items, which the
+    judge of same stories can still join. One cut too short makes two articles one item, and the second is never seen.
     """
     if len(raw) > _MAX_RAW_LENGTH:
         return Err("too-long")
@@ -68,7 +72,7 @@ def check_link(raw: str) -> Result[CheckedLink, LinkRefusal]:
         return Err("not-public-host")
     path = _without_dot_segments(_encoded(parts.path, safe=_PATH_SAFE)) or "/"
     query = _without_tracking(_encoded(parts.query, safe=_QUERY_SAFE))
-    fragment = _encoded(parts.fragment, safe=_QUERY_SAFE)
+    fragment = _place_in_page(_encoded(parts.fragment, safe=_QUERY_SAFE))
     link = f"https://{host}{path}{query and f'?{query}'}{fragment and f'#{fragment}'}"
     if len(link) > MAX_LINK_LENGTH:
         return Err("too-long")
@@ -145,9 +149,51 @@ def _without_dot_segments(path: str) -> str:
     return "".join(f"/{segment}" for segment in kept)
 
 
-_TRACKING: Final = re.compile(r"utm_[^=]*|fbclid|gclid|ref")
+_TRACKING: Final = re.compile(
+    r"""
+      utm_.*                                  # Urchin, now Google Analytics: in most feeds' links
+    | at_(?:medium|campaign|custom\d+|link_.+|format|ptr_name|bbc_team)  # AT Internet: every link of a BBC feed
+    | xtor                                    # AT Internet's older form, also as a fragment
+    | fbclid | igshid | igsh                  # Facebook, Instagram
+    | gclid | gclsrc | dclid | gbraid | wbraid | srsltid | _gl  # Google's advertisements, search and cross-site links
+    | msclkid | yclid | twclid | ttclid | li_fat_id  # Microsoft, Yandex, X, TikTok and LinkedIn advertisements
+    | mc_cid | mc_eid                         # Mailchimp: the campaign and the subscriber
+    | _hsenc | _hsmi | __hstc | __hssc | __hsfp | hsctatracking  # HubSpot
+    | mkt_tok                                 # Marketo
+    | vero_id | oly_anon_id | oly_enc_id      # Vero, Omeda
+    | guccounter | guce_referrer(?:_sig)?     # Yahoo's and TechCrunch's consent page
+    | ref | ref_src | ref_url                 # the referring site: Product Hunt, Hacker News readers, X
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+"""Parameters that say how a reader came and never which page is meant, by name, in any letter case.
+
+One rule admits a name: a product made for tracking documents it, so no site uses it for its own pages. ``ref`` is the
+one exception, for how common it is; a few sites name a branch by it, on pages no source lists. Left out on purpose,
+because some sites choose a page by them: ``source``, ``src``, ``from``, ``s``, ``cmp``, ``cid``, ``id``, ``share``,
+``partner``, ``campaign_id``, ``lang``, ``amp``."""
+
+
+def _is_tracking(pair: str) -> bool:
+    return _TRACKING.fullmatch(pair.partition("=")[0]) is not None
 
 
 def _without_tracking(query: str) -> str:
     """Drop the tracking parameters; the others keep their order and spelling."""
-    return "&".join(pair for pair in query.split("&") if not _TRACKING.fullmatch(pair.partition("=")[0]))
+    return "&".join(pair for pair in query.split("&") if not _is_tracking(pair))
+
+
+_NO_PLACE: Final = re.compile(r"comments|respond|disqus_thread|rss|atom-[a-z0-9-]+", re.IGNORECASE)
+"""Fragments that name no part of what an article says: its discussion (WordPress, Disqus), or the feed that the link
+was copied from."""
+
+
+def _place_in_page(fragment: str) -> str:
+    """The fragment, kept when it may name news of its own.
+
+    Kept: any name (``#1-2-305``), because one page can hold many news: a change log's releases, a live page's posts;
+    and a route (``#/posts/7``, ``#!/posts/7``), which is the whole address on some sites. Dropped: what a browser added
+    to find a quotation (``#:~:text=``), tracking written as a fragment (``#xtor=RSS-1``), and :data:`_NO_PLACE`."""
+    named = fragment.partition(":~:")[0]
+    kept = "&".join(pair for pair in named.split("&") if not ("=" in pair and _is_tracking(pair)))
+    return "" if _NO_PLACE.fullmatch(kept) else kept
