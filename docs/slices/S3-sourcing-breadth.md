@@ -40,17 +40,19 @@ entry's date is its publish date, else the date it was updated (a releases feed 
 `linked-article` is deleted: with a text post allowed to keep its page, it is `entry`.
 
 **An unreadable page is a story too.** At the first `FetchError`, or a page with no readable text, Sourcing sends
-`ItemEvidence` that is not `readable`, with the source's own title, and parks the fetch if it was an error. A later
-success is the next revision, with a text: the same story, improved. The title is the source's, because an unreadable
-page's own is often its sign-in wall's.
+`ItemEvidence` that is not `readable`, with the source's own title (`source_title`), and parks the fetch if it was an
+error. A later success is the next revision, with a text: the same story, improved. The Fetcher gives no `title` for an
+article it cannot read, because that is often its sign-in wall's; for a fetch error Sourcing has none either.
 
 **When a known address is read again.** `add_sighting` answers `returned`, and the item is fetched, when
 
 - no source's last good read before this one held the item (it was gone, and is back), or
 - this source's title for it is not the one it gave last time (`Tool 1.2.304`, then `Tool 1.2.305`, at one address).
 
-`revision_of` says whether the address says something else; Story desk decides whether that is news. For a page that
-still cannot be read, the title it compares is this source's newest one, so `Tool 1.2.305` is told without its page.
+`revision_of` (done in S1) notices that the address says something different: its page, or the title the same source gave
+it before. It never asks what the difference means, so any renaming is a revision, and Story desk decides whether it is
+news. So `Tool 1.2.305` is told also when its page is unchanged, cannot be read, or answers with an error: a `FetchError`
+goes through `save_evidence` too, as a page with no title and no text. An address held with a text keeps it.
 
 **A repository's releases** are not in what is read of it: its evidence is its description and its README, and its page
 names no release. A repository that trends again because of a new release, with both unchanged, says nothing new, and no
@@ -83,7 +85,6 @@ type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a
 def plan_sightings(source: SourceConfig, entries: Sequence[Entry], *, now: datetime) -> SightingPlan   # `now` added
 # sourcing.ports
 SourceList.all(self) -> Sequence[SourceConfig]                                      # replaces `due(slot)`
-StoredItem.title: UntrustedText                                                     # added: as its source last had it
 ItemRepository.add_sighting(self, sighting: ItemSeen) -> Literal["first", "returned", "again", "held"]   # "returned"
 ItemRepository.take_over(self, item_id: ItemId, source_id: SourceId) -> None        # added
 # sourcing.app.handlers.TickHandler(sources, emitter, clock)                        # `clock` added
@@ -135,7 +136,9 @@ read rather than the last good one (1); send no evidence on a `FetchError` (4).
 
 ## What it costs
 
-- A repository's new release is not seen unless its README or description changes, or its release feed is listed.
+- A repository that trends again for a release its README and title do not mention is missed, unless its release feed is
+  listed.
+- Every title a source edits is a revision, and one more question to Story desk's judge.
 - A page that changes while it stays listed under the same title is not read again until it leaves and returns.
 - An entry dated up to a week ago is new to the feed on the day it is first seen, and is shown under that day.
 - While the Fetcher is down, each tick asks again for the read that is due. All carry the read's one id, so the first to

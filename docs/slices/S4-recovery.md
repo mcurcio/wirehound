@@ -39,7 +39,7 @@ settings in `compose.yaml`, `tests/e2e/test_recovery.py`,
 | Items and stories older than the backup | the backup |
 | Stories told since the backup | from `stories`, as they were told: ids, words, members |
 | Items seen since the backup | from `items`; the ones in no story yet are placed |
-| What new items are compared with | from `items`: an item found in a story that has no vector gives it its own, and its title's versions, without a judge. Also when its evidence is already held |
+| What new items are compared with | from `items`: an item found in a story that has no vector gives it its own, and its titles' versions, without a judge. Also when its evidence is already held |
 | The feed since the backup | from `stories` |
 | Items the sources still list | Sourcing sees them as first seen and sends them again; what is held changes nothing |
 

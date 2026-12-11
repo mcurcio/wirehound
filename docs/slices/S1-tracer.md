@@ -55,10 +55,10 @@ contracts.protocol: PROTOCOL_VERSION = "v1"; ServiceName (a checked form, no lis
     RenderedReply = NewType(bytes); HopHeader (header names); def render_reply(reply: Handled) -> RenderedReply
 contracts.published: Lead(url: CheckedLink, publisher: Host, readable: bool)
 contracts.internal.events: Tick, ReadDue, ArticleTarget, ReadmeTarget, FetchDue, ItemSeen(.., title, excerpt),
-    ItemEvidence(.., revision: from 1, +1 each time the address says something else; readable),
+    ItemEvidence(.., revision: from 1, +1 each time the address says something different; source_title,
+    source_title_since: the revision that brought it; title, text, readable: the page's),
     Member(.., revision, readable, link),
     StoryChanged(.., summary: up to MAX_SUMMARY_LINES, written from S2)
-contracts.versions: Version, versions_named(title), told_apart(one, other): two titles that name different versions
 contracts._wire.WireModel: a field the reader does not know is ignored, nested ones too; a later field is optional
 contracts.internal.fetch: GitHubRepo; FeedRequest | ListingRequest | ArticleRequest | ReadmeRequest = FetchRequest;
     Entry(.., excerpt); EntriesResult | PageResult = FetchResult; FetchTimeout | TooLarge | HttpStatus |
@@ -106,6 +106,7 @@ class EventHandler[D: EventPayload, P, S: TransactionScope](Protocol):
 Delivery[S](Protocol): event_id, subject (properties); async def prepare(self, attempt) -> its `apply`, given a scope
 Route[S](payload: type[D], handler: EventHandler[D, P, S]); def decode(self, headers, body) -> Delivery[S]
 Emitter(service, clock).emit[C](payload, *, cause: Envelope[C]) -> OutgoingEvent
+HopToken: a SecretStr that is not empty, for a service's settings
 Intake[S](*, service, token: SecretStr, routes: Sequence[Route[S]], unit_of_work: UnitOfWork[S], clock: Clock)
     async def receive(self, headers: dict[str, str], body: bytes) -> tuple[int, bytes]
     def authorized(self, headers: dict[str, str]) -> bool       # asked first: a stranger's body is never read
@@ -128,8 +129,10 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   ReadDueHandler(sources, fetcher, units, emitter, clock): its `prepare` asks `status` in a unit of work of its own.
 #   EntryRefusal has "over-limit": of a read, the first MAX_ENTRIES_PER_READ entries are looked at.
 #   kept_text(text, *, max_bytes): outside text as evidence holds it.
-#   HeldEvidence(revision, title, text, readable);
-#     revision_of(title, text, *, readable, held: HeldEvidence | None) -> int | None
+#   PageSaid(title, text, readable), PageSaid.of(page: PageResult); SourceTitle(source_id, first, now);
+#   Evidence(revision, page, source_title, source_title_since, source_titles);
+#     revision_of(page, called: Sequence[SourceTitle], held: Evidence | None) -> Evidence | None
+#     ItemRepository.save_evidence(item_id, page, *, fetched_at) -> Evidence | None
 #   load_source_list refuses `feed` sources and every link rule but `repo`, until S3
 #   HttpFetcher answers `too-large` for an answer of the Fetcher's over MAX_ANSWER_BYTES
 # fetcher (S1 part): FetchLimits(max_bytes, timeout_seconds, max_redirects, parse_seconds, parse_memory_bytes);
@@ -147,7 +150,8 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   PlacementStep (Sighting | NewStory | AskJudge),
 #   PlacementError; first_step (link step); cleaned_title, ANY_ITEM_EVENT; HeldItemRepository (hold_sighting,
 #   hold_evidence, ready(item_id, *, arriving=None): `arriving` is the event in hand, counted as if held);
-#   ReadyItem(sighting, revision, title, text, readable, last_sighted_at), ReadyItem.of(sightings, evidence);
+#   ReadyItem(sighting, evidence, last_sighted_at), its `title`, ReadyItem.of(sightings, evidence);
+#   versions: Version, versions_named(title), titles_of(evidence), told_apart(some, others);
 #   StoryRepository (story_of_item, get, save(story) -> None); Placement, Placer;
 #   StoryDeskScope (replies, held, stories, waiting); NotReady | HeldSighting | Placement = Plan;
 #   ItemSeenHandler, ItemEvidenceHandler (placer, units, emitter, clock); LinkPlacer; SqlHeldItems, SqlStories,
@@ -170,9 +174,10 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
   founded it, because that depends on timing: events of one item are handled side by side, and an item can wait until a
   newer text has replaced the first. Only a later story, of an address that changed for good (S2), is named by its
   revision too.
-- **What an address says** is its title and its text: another one of either is the next revision. Of a page that could
-  not be read only the title is known, and there only another version named in it counts (`Tool 1.2.304`, then `Tool
-  1.2.305`).
+- **What an address says** is the title and the text of its page, and the title each source gives it. Sourcing notices
+  that one of them is different, which is the next revision, and never asks what it means: whether that is news is Story
+  desk's. A source's title is compared with the one the same source gave before, never with another source's. A page
+  that cannot be read changes nothing by itself: its title is often its sign-in wall's, and the text held before stays.
 - **A member** is a row per story and item, with the revision the story holds and whether that was a text; a revision
   is in one story at most.
 - **A story's version** is the clock in milliseconds, or one more than the last when that is higher: above whatever a
