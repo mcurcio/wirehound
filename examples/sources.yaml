@@ -1,7 +1,27 @@
 # What to read. `<cli> check-sources <file>` checks a list; a bad entry also stops Sourcing's start, with its line.
 #
-# every_minutes   read when the minutes since 1970-01-01T00:00Z divide by it (1440: daily at 00:00 UTC, 60: on the hour)
-# link            which link an item keeps: `repo` a GitHub repository, whose text is its README
+# id              the source's name in events, logs and figures. A new name is a new source, and reads at once
+# kind            `feed` (RSS or Atom), or `listing`, a page that an `extractor` written for it reads
+# every_minutes   read once in each period of this many minutes, counted from 1970-01-01T00:00Z (60: once in each hour,
+#                 1440: once in each day, UTC), and at once when it is new or its period's read was missed
+# max_age_days    an entry dated longer ago than this is no news and is skipped: 7 when not given. An entry's date is
+#                 when it was published, else when it was updated; one with no date is never too old
+# link            which page is the story:
+#                   entry          the one the entry links to. For a list of links, such as Hacker News, that is the
+#                                  article, or its own page for a post with no other
+#                   headline-link  the first page on another host that the entry's text links to, for a source whose
+#                                  entries link to a page of its own about each story. An entry with none is skipped
+#                   repo           the entry's own, a GitHub repository, whose text is its README
+#
+# Only articles on https are read. An entry that links to plain http is skipped, and counted as `link-refused`.
+#
+# A project's releases are not in its README, so a repository on a list page says nothing about them. List its feed:
+# https://github.com/<owner>/<name>/releases.atom with `link: entry`, as the last one below. Its titles are the project's
+# own, often the version alone.
+#
+# A feed that gives many entries one address (a change log with a single page) is not a source for this version: they
+# are one story, under the first one's title. `sourcing_entries_refused_total{reason="repeated"}` near the number of the
+# feed's entries is how that looks.
 sources:
   - id: github-trending
     url: https://github.com/trending
@@ -9,3 +29,53 @@ sources:
     extractor: github-trending
     link: repo
     every_minutes: 60
+
+  # Some of the sites it links to refuse a program that reads them; such a story is its title.
+  - id: hacker-news
+    url: https://news.ycombinator.com/rss
+    kind: feed
+    link: entry
+    every_minutes: 60
+
+  - id: techcrunch
+    url: https://techcrunch.com/feed/
+    kind: feed
+    link: entry
+    every_minutes: 60
+
+  - id: the-verge
+    url: https://www.theverge.com/rss/index.xml
+    kind: feed
+    link: entry
+    every_minutes: 60
+
+  - id: ars-technica
+    url: https://feeds.arstechnica.com/arstechnica/index
+    kind: feed
+    link: entry
+    every_minutes: 60
+
+  # An article for subscribers is its title until it is free to all.
+  - id: lwn
+    url: https://lwn.net/headlines/newrss
+    kind: feed
+    link: entry
+    every_minutes: 60
+
+  - id: cloudflare-blog
+    url: https://blog.cloudflare.com/rss/
+    kind: feed
+    link: entry
+    every_minutes: 360
+
+  - id: github-blog
+    url: https://blog.github.com/feed/
+    kind: feed
+    link: entry
+    every_minutes: 360
+
+  - id: uv-releases
+    url: https://github.com/astral-sh/uv/releases.atom
+    kind: feed
+    link: entry
+    every_minutes: 360

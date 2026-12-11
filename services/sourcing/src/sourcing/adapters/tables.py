@@ -7,7 +7,7 @@ readable, title_since, source_titles) · the shared tables."""
 from datetime import datetime
 from typing import Any, Final
 
-from sqlalchemy import DateTime, ForeignKey, MetaData, Text
+from sqlalchemy import DateTime, ForeignKey, Index, MetaData, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -26,6 +26,8 @@ class ReadRow(SourcingBase, AuditMixin):
     """One read of one source, good or failed."""
 
     __tablename__ = "reads"
+    __table_args__ = (Index("ix_reads_source_id_read_id", "source_id", "read_id"),)
+    """For "a good read of this source after that one", asked for each entry of a read."""
 
     read_id: Mapped[str] = mapped_column(primary_key=True)
     source_id: Mapped[str]
@@ -37,7 +39,8 @@ class ReadRow(SourcingBase, AuditMixin):
 
 
 class ItemRow(SourcingBase, AuditMixin):
-    """One original, by its checked link; ``source_id`` is the source that showed it first."""
+    """One original, by its checked link; ``source_id`` is the source that showed it first, until that one leaves the
+    list: then the next that shows it."""
 
     __tablename__ = "items"
 

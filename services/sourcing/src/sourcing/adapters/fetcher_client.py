@@ -45,11 +45,15 @@ class HttpFetcher:
         try:
             body = bytearray()
             async with self._client.stream(
-                "POST", "/v1/fetch", content=request.model_dump_json(), headers={"content-type": "application/json"}
+                "POST",
+                "/v1/fetch",
+                content=request.model_dump_json(),
+                # Unpacked: one that a proxy on the way had packed could be far over the limit below, once unpacked.
+                headers={"content-type": "application/json", "accept-encoding": "identity"},
             ) as answer:
                 if answer.status_code != httpx.codes.OK:
                     raise Unavailable("fetcher")
-                async for piece in answer.aiter_raw():  # the Fetcher packs nothing
+                async for piece in answer.aiter_raw():  # it was asked for unpacked
                     body += piece
                     if len(body) > MAX_ANSWER_BYTES:
                         return Err(TooLarge(limit_bytes=MAX_ANSWER_BYTES))

@@ -1,9 +1,10 @@
 """What ``check-sources`` lets through, the Fetcher can read: the two live in services that do not know each other."""
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from itertools import product
 from pathlib import Path
-from typing import get_args
+from typing import Final, get_args
 
 import pytest
 import yaml
@@ -18,7 +19,7 @@ from fetcher.ports import Page
 from primitives.result import Ok, Result
 from sourcing.adapters.source_file import SourceListError, load_source_list
 from sourcing.domain.items import evidence_target, plan_sightings
-from sourcing.domain.sources import LinkRule, SourceKind, fetch_of
+from sourcing.domain.sources import LinkRule, SourceConfig, SourceKind, fetch_of
 
 pytestmark = pytest.mark.anyio
 
@@ -63,8 +64,9 @@ async def test_every_source_the_check_accepts_has_its_readers(tmp_path: Path) ->
             continue
         assert config is not None
         accepted += 1
-        links = ("https://github.com/owner/name", "https://example.com/an-article")
-        plan = plan_sightings(config, [Entry(link=each, title=UntrustedText("")) for each in links])
+        links = ("https://github.com/owner/name", "https://example.org/an-article")
+        found = [Entry(link=each, headline_link=each, title=UntrustedText("")) for each in links]
+        plan = plan_sightings(config, found, now=datetime(2026, 1, 2, tzinfo=UTC))
         requests: list[FetchRequest] = [fetch_of(config)]
         for item in plan.accepted:
             match evidence_target(config, item.link):
@@ -76,3 +78,19 @@ async def test_every_source_the_check_accepts_has_its_readers(tmp_path: Path) ->
         for request in requests:
             await fetcher.fetch(request)
     assert accepted
+
+
+ROOT: Final = Path(__file__).parents[1]
+LISTED: Final = [source for source in load_source_list(ROOT / "examples/sources.yaml").all() if source.kind == "feed"]
+
+
+@pytest.mark.parametrize("source", LISTED, ids=lambda source: source.id)
+def test_each_feed_of_the_example_list_becomes_items_from_its_recorded_page(source: SourceConfig) -> None:
+    """A feed added to the list needs a recorded page."""
+    name = "github_releases" if source.url.endswith("/releases.atom") else source.id.replace("-", "_")
+    body = (ROOT / f"services/fetcher/tests/fixtures/feed_{name}.xml").read_bytes()
+    parsed = FeedparserFeeds().parse(Page(final_url=source.url, content_type="application/xml", body=body))
+    assert isinstance(parsed, Ok)
+    accepted = plan_sightings(source, parsed.value, now=datetime(2026, 1, 2, 12, tzinfo=UTC)).accepted
+    assert accepted
+    assert all(item.title.untrusted_str() and item.published_at for item in accepted)

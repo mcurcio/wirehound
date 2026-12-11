@@ -17,9 +17,12 @@ from contracts.internal.fetch import Entry, GitHubRepo, PageResult
 from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
-type EntryRefusal = Literal["no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "repeated"]
-"""Counted per source, never an event. ``repeated``: an entry before it in the read has the same address, so whatever
-else this one says is dropped."""
+type EntryRefusal = Literal[
+    "no-link", "link-refused", "aggregator-link", "not-a-repo", "over-limit", "repeated", "too-old"
+]
+"""Counted per source, never an event, and not stored as seen: another source that shows the same thing may be the first
+to. ``aggregator-link``: its text has no link that leaves the source's host. ``repeated``: an entry before it in the
+read has the same address, so whatever else this one says is dropped."""
 
 MAX_ENTRIES_PER_READ: Final = 500
 """Entries of one read that are looked at (placeholder; a list page has about 25, a feed seldom over 100): each costs a
@@ -47,9 +50,9 @@ class SightingPlan:
     refused: Mapping[EntryRefusal, int]
 
 
-def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPlan:
-    """Apply ``check_link`` and the source's link rule to every entry; those past :data:`MAX_ENTRIES_PER_READ` are
-    refused ``over-limit`` unseen."""
+def plan_sightings(source: SourceConfig, entries: Sequence[Entry], *, now: datetime) -> SightingPlan:
+    """Apply ``check_link``, the source's link rule and its ``max_age_days`` to every entry (one without a date passes);
+    those past :data:`MAX_ENTRIES_PER_READ` are refused ``over-limit`` unseen."""
     accepted: dict[ItemId, AcceptedEntry] = {}
     refused: Counter[EntryRefusal] = Counter()
     if len(entries) > MAX_ENTRIES_PER_READ:
@@ -58,6 +61,8 @@ def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPl
         match _link_of(source, entry):
             case Err(error=refusal):
                 refused[refusal] += 1
+            case Ok() if _too_old(source, entry, now):
+                refused["too-old"] += 1
             case Ok(value=link):
                 item_id = item_id_of(link)
                 if item_id in accepted:
@@ -74,16 +79,27 @@ def plan_sightings(source: SourceConfig, entries: Sequence[Entry]) -> SightingPl
     return SightingPlan(accepted=tuple(accepted.values()), refused=dict(refused))
 
 
+def _too_old(source: SourceConfig, entry: Entry, now: datetime) -> bool:
+    return entry.published_at is not None and (
+        (now - entry.published_at).total_seconds() > source.max_age_days * _SECONDS_PER_DAY
+    )
+
+
+_SECONDS_PER_DAY: Final = 24 * 60 * 60
+
+
 def _link_of(source: SourceConfig, entry: Entry) -> Result[CheckedLink, EntryRefusal]:
     """The link the entry's item keeps, by the source's rule."""
-    if entry.link is None:
-        return Err("no-link")
-    match check_link(entry.link):
+    by_headline = source.link == "headline-link"
+    found = entry.headline_link if by_headline else entry.link
+    if found is None:
+        return Err("aggregator-link" if by_headline else "no-link")
+    match check_link(found):
         case Err():
             return Err("link-refused")
         case Ok(value=link):
-            if source.link == "linked-article" and publisher_of(link) == _host_of(source.url):
-                return Err("aggregator-link")
+            if by_headline and publisher_of(link) == _host_of(source.url):
+                return Err("aggregator-link")  # the feed answers from another host than the list names
             if source.link == "repo" and _repo_of(link) is None:
                 return Err("not-a-repo")
             return Ok(link)
@@ -147,6 +163,10 @@ class PageSaid:
             text=kept_text(page.text, max_bytes=MAX_TEXT_BYTES) if page.readable else UntrustedText(""),
             readable=page.readable,
         )
+
+
+NO_PAGE: Final = PageSaid(title=UntrustedText(""), text=UntrustedText(""), readable=False)
+"""What an item's address says when its fetch failed."""
 
 
 @final

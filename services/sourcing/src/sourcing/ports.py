@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Literal, Protocol, final
 
 from checked_line.link import CheckedLink
@@ -18,7 +17,7 @@ from sourcing.domain.sources import SourceConfig
 class SourceList(Protocol):
     """The install's source list, parsed and checked at start (a bad entry stops the start with its line)."""
 
-    def due(self, slot: datetime) -> Sequence[SourceConfig]: ...
+    def all(self) -> Sequence[SourceConfig]: ...
 
     def get(self, source_id: SourceId) -> SourceConfig | None:
         """``None`` for a source removed from the list since its events were written."""
@@ -70,9 +69,15 @@ class ItemRepository(Protocol):
         """``None`` for an item not held, or held with a link that no longer passes its check (logged, counted)."""
         ...
 
-    async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
-        """``first`` creates the item; ``again`` a new read of a known item; ``held`` the ``(itemId, readId)``
-        natural key is already stored by another event (no event: rule 6)."""
+    async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "returned", "again", "held"]:
+        """``first`` creates the item. A known one is ``returned`` when its address may say something new: no source's
+        last good read before this one held it, or this source gave it another title last time (by the time a read is
+        for, not when it was answered; a read that gives no title does not count). Else it is there ``again``.
+        ``held``: the ``(itemId, readId)`` natural key is already stored by another event (no event: rule 6)."""
+        ...
+
+    async def take_over(self, item_id: ItemId, source_id: SourceId) -> None:
+        """The item is this source's from now on, and so is its waiting work, if it has any."""
         ...
 
     async def save_evidence(self, item_id: ItemId, page: PageSaid) -> Evidence | None:

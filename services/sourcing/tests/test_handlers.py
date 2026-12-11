@@ -3,8 +3,10 @@ the schema its revisions build): one set of behaviour holds for both."""
 
 import asyncio
 import json
+import logging
 import secrets
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -12,6 +14,7 @@ from typing import Final, Literal
 from uuid import UUID
 
 import pytest
+from prometheus_client import REGISTRY
 from pydantic import SecretStr
 from sqlalchemy import select, update
 from sqlalchemy import text as sql
@@ -20,10 +23,20 @@ import sourcing
 from checked_line.untrusted import UntrustedText
 from contracts.catalog import payload_model
 from contracts.ids import EventId, ItemId, ReadId, SourceId, Url
-from contracts.internal.events import FetchDue, ItemEvidence, ItemSeen, ReadDue, ReadmeTarget, SourceTitle, Tick
+from contracts.internal.events import (
+    ArticleTarget,
+    FetchDue,
+    ItemEvidence,
+    ItemSeen,
+    ReadDue,
+    ReadmeTarget,
+    SourceTitle,
+    Tick,
+)
 from contracts.internal.fetch import (
     EntriesResult,
     Entry,
+    FeedRequest,
     FetchError,
     FetchRequest,
     FetchResult,
@@ -43,6 +56,7 @@ from persistence.sqlalchemy.database import Database, connect
 from persistence.sqlalchemy.migrations import upgrade_to_head
 from persistence.sqlalchemy.uow import SqlUnitOfWork
 from persistence.testing.memory import (
+    _WAITING,
     InMemoryStoredReplies,
     InMemoryUnitOfWork,
     InMemoryWaitingWork,
@@ -59,7 +73,7 @@ from sourcing.adapters.source_file import FileSourceList
 from sourcing.adapters.tables import ItemRow, ReadRow, SightingRow
 from sourcing.app.handlers import FetchDueHandler, ReadDueHandler, TickHandler
 from sourcing.domain.items import MAX_TEXT_BYTES, Called, Evidence, PageSaid, revision_of
-from sourcing.domain.sources import SourceConfig, next_read_of
+from sourcing.domain.sources import SourceConfig, next_read_of, period_of, read_id_of
 from sourcing.ports import ReadFailed, ReadSucceeded, SourcingScope, StoredItem
 
 pytestmark = pytest.mark.anyio
@@ -78,9 +92,12 @@ REPOS: Final = SourceConfig(
     every_minutes=60,
 )
 OTHERS: Final = REPOS.model_copy(update={"id": SourceId("others"), "every_minutes": 7})
+FEED: Final = SourceConfig(
+    id=SourceId("feed"), url=Url("https://news.example.com/feed"), kind="feed", link="entry", every_minutes=30
+)
 
 
-READS: Final = Table[ReadId, ReadSucceeded | ReadFailed]("reads")
+READS: Final = Table[ReadId, tuple[SourceId, ReadSucceeded | ReadFailed]]("reads")
 ITEMS: Final = Table[ItemId, StoredItem]("items")
 SIGHTINGS: Final = Table[tuple[ItemId, ReadId], ItemSeen]("sightings")
 EVIDENCE: Final = Table[ItemId, Evidence]("evidence")
@@ -98,7 +115,7 @@ class MemoryReads:
     ) -> Literal["recorded", "held"]:
         if self._reads.get(read_id) is not None:
             return "held"
-        self._reads.insert(read_id, outcome)
+        self._reads.insert(read_id, (source_id, outcome))
         return "recorded"
 
 
@@ -107,22 +124,49 @@ class MemoryItems:
         self._items = transaction.rows(ITEMS)
         self._sightings = transaction.rows(SIGHTINGS)
         self._evidence = transaction.rows(EVIDENCE)
+        self._reads = transaction.rows(READS)
+        self._waiting = transaction.rows(_WAITING)  # the same rows as the scope's waiting work
 
     async def find(self, item_id: ItemId) -> StoredItem | None:
         return self._items.get(item_id)
 
-    async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
+    async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "returned", "again", "held"]:
         key = (sighting.item_id, sighting.read_id)
         if self._sightings.get(key) is not None:
             return "held"
+        earlier = [held.row for (item_id, _), held in self._sightings.items() if item_id == sighting.item_id]
         self._sightings.insert(key, sighting)
         if self._items.get(sighting.item_id) is not None:
-            return "again"
+            return "returned" if self._renamed(sighting, earlier) or not self._shown_before(sighting) else "again"
         self._items.insert(
             sighting.item_id,
             StoredItem(sighting.item_id, sighting.link, sighting.source_id, sighting.publisher),
         )
         return "first"
+
+    @staticmethod
+    def _renamed(sighting: ItemSeen, earlier: list[ItemSeen]) -> bool:
+        none = UntrustedText("")
+        mine = [each for each in earlier if each.source_id == sighting.source_id and each.read_id < sighting.read_id]
+        named = [each for each in mine if each.title != none] or mine
+        last = max(named, key=lambda each: each.read_id, default=None)
+        return last is not None and sighting.title not in (none, last.title)
+
+    def _shown_before(self, sighting: ItemSeen) -> bool:
+        last_good: dict[SourceId, ReadId] = {}
+        for read_id, held in self._reads.items():
+            source_id, outcome = held.row
+            late = source_id == sighting.source_id and read_id >= sighting.read_id
+            if isinstance(outcome, ReadSucceeded) and not late:
+                last_good[source_id] = max(read_id, last_good.get(source_id, read_id))
+        return any(self._sightings.get((sighting.item_id, read_id)) is not None for read_id in last_good.values())
+
+    async def take_over(self, item_id: ItemId, source_id: SourceId) -> None:
+        held, parked = self._items.get(item_id), self._waiting.get(item_id)
+        assert held is not None
+        self._items.put(item_id, replace(held, source_id=source_id))
+        if parked is not None:
+            self._waiting.put(item_id, replace(parked, trigger=next_read_of(source_id)))
 
     async def save_evidence(self, item_id: ItemId, page: PageSaid) -> Evidence | None:
         seen = [held.row for (each, _), held in self._sightings.items() if each == item_id]
@@ -176,11 +220,12 @@ class FakeFetcher:
         await asyncio.sleep(0)  # an outside call lets other events in
         if self.down:
             raise Unavailable("fetcher")
-        return self.listing if request.kind == "listing" else self.page
+        return self.listing if request.kind in {"listing", "feed"} else self.page
 
 
-def entries(*links: str | None, title: str = "a title") -> Ok[FetchResult]:
-    found = tuple(Entry(link=link, title=UntrustedText(title), excerpt=UntrustedText("a\x00 line")) for link in links)
+def entries(*links: str | None, title: str = "a title", dated: datetime | None = None) -> Ok[FetchResult]:
+    excerpt = UntrustedText("a\x00 line")
+    found = tuple(Entry(link=link, title=UntrustedText(title), excerpt=excerpt, published_at=dated) for link in links)
     return Ok(EntriesResult(kind="listing", final_url=REPOS.url, entries=found))
 
 
@@ -216,7 +261,7 @@ class App:
             service="sourcing",
             token=SecretStr(TOKEN),
             routes=[
-                Route(Tick, TickHandler(listed, emitter)),
+                Route(Tick, TickHandler(listed, emitter, self.clock)),
                 Route(ReadDue, ReadDueHandler(listed, self.fetcher, self.units, emitter, self.clock)),
                 Route(FetchDue, FetchDueHandler(self.fetcher, emitter)),
             ],
@@ -287,13 +332,33 @@ def only_fetch(payloads: list[EventPayload]) -> FetchDue:
     return fetch
 
 
-async def test_a_tick_makes_one_read_per_due_source(app: App) -> None:
-    assert await app.deliver(Tick(slot=SLOT)) == [read_at(3)]
-    assert await app.deliver(Tick(slot=SLOT + timedelta(minutes=1))) == []
-    seventh = next(slot for n in range(1, 8) if int((slot := SLOT + timedelta(minutes=n)).timestamp()) // 60 % 7 == 0)
-    [due] = await app.deliver(Tick(slot=seventh))
-    assert isinstance(due, ReadDue)
-    assert (due.source_id, due.read_id) == ("others", f"others@{seventh:%Y-%m-%dT%H:%MZ}")
+def now_due(app: App, source: SourceConfig) -> ReadDue:
+    return ReadDue(read_id=read_id_of(source.id, period_of(source, app.clock.now())), source_id=source.id)
+
+
+async def test_a_tick_asks_for_each_read_its_sources_period_has_not_had(app: App) -> None:
+    """Also when the period began before the source was listed."""
+    app.use(REPOS)
+    app.clock.advance(timedelta(minutes=20))
+    tick = Tick(slot=SLOT + timedelta(minutes=20))
+    assert await app.deliver(tick) == await app.deliver(tick) == [read_at(3)], "until the read is recorded"
+    await app.deliver(read_at(3))
+    app.use(REPOS, OTHERS)
+    other = now_due(app, OTHERS)
+    assert await app.deliver(tick) == [other], "a new one is read at once"
+    app.fetcher.listing = Err(FetchTimeout())
+    await app.deliver(other)
+    assert await app.deliver(tick) == [], "a failed read is the period's one too"
+    app.clock.advance(timedelta(minutes=40))
+    assert await app.deliver(Tick(slot=SLOT + timedelta(hours=1))) == [read_at(4), now_due(app, OTHERS)]
+
+
+async def test_a_backlog_of_ticks_asks_for_one_read_and_a_missed_one_skips_none(app: App) -> None:
+    """The period is the clock's. What the ticks are for is hours ago."""
+    app.use(REPOS)
+    app.clock.advance(timedelta(hours=5, minutes=7))
+    asked = [read for hour in range(5) for read in await app.deliver(Tick(slot=SLOT + timedelta(hours=hour)))]
+    assert set(asked) == {read_at(8)}
 
 
 async def test_a_read_gives_a_sighting_per_item_and_a_fetch_per_new_one(app: App) -> None:
@@ -307,6 +372,15 @@ async def test_a_read_gives_a_sighting_per_item_and_a_fetch_per_new_one(app: App
     assert (seen_a.title, seen_a.excerpt) == (UntrustedText("a title"), UntrustedText("a line"))
     assert fetch_a == FetchDue(item_id=seen_a.item_id, what=ReadmeTarget(repo=GitHubRepo(owner="owner", name="a")))
     assert fetch_b == FetchDue(item_id=seen_b.item_id, what=ReadmeTarget(repo=GitHubRepo(owner="owner", name="b")))
+
+
+async def test_a_feed_is_read_as_one(app: App) -> None:
+    app.use(FEED)
+    app.fetcher.listing = entries("https://example.com/a")
+    [_, fetch] = await app.deliver(read_at(3, FEED))
+    assert app.fetcher.requests == [FeedRequest(url=FEED.url)]
+    assert isinstance(fetch, FetchDue)
+    assert fetch.what == ArticleTarget(url=Url("https://example.com/a"))
 
 
 async def test_a_known_item_is_seen_again_and_not_fetched_again(app: App) -> None:
@@ -549,10 +623,23 @@ async def test_evidence_is_cut_to_its_cap_and_holds_no_control_characters(app: A
     assert MAX_TEXT_BYTES - 1 <= len(text.encode()) <= MAX_TEXT_BYTES
 
 
-async def test_a_failed_fetch_waits_for_the_next_read_of_its_source(app: App) -> None:
+def without_a_page(item_id: ItemId) -> ItemEvidence:
+    return ItemEvidence(
+        item_id=item_id,
+        revision=1,
+        source_titles=(since(1, "a title"),),
+        title=UntrustedText(""),
+        title_since=1,
+        text=UntrustedText(""),
+        readable=False,
+    )
+
+
+async def test_a_failed_fetch_is_told_and_waits_for_the_next_read_of_its_source(app: App) -> None:
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
     app.fetcher.page = Err(HttpStatus(status=500))
+    assert await app.deliver(fetch) == [without_a_page(fetch.item_id)]
     assert await app.deliver(fetch) == []
 
     app.fetcher.listing = entries(B)
@@ -561,7 +648,9 @@ async def test_a_failed_fetch_waits_for_the_next_read_of_its_source(app: App) ->
     assert await app.deliver(read_at(4)) == [fetch]
 
     app.fetcher.page = page("at last")
-    assert kinds(await app.deliver(fetch)) == [ItemEvidence]
+    [improved] = await app.deliver(fetch)
+    assert isinstance(improved, ItemEvidence)
+    assert (improved.revision, improved.readable, improved.text) == (2, True, UntrustedText("at last"))
     assert await app.deliver(read_at(5)) == []
 
 
@@ -570,16 +659,21 @@ async def test_a_fetch_that_keeps_failing_is_given_up_at_the_bound(app: App) -> 
     fetch = only_fetch(await app.deliver(read_at(3)))
     app.fetcher.page = Err(FetchTimeout())
     app.fetcher.listing = entries()
-    await app.deliver(fetch)
+    assert kinds(await app.deliver(fetch)) == [ItemEvidence]
     for attempt in range(MAX_ATTEMPTS):
         assert await app.deliver(read_at(4 + attempt)) == [fetch]
         assert await app.deliver(fetch) == []
     assert await app.deliver(read_at(10)) == []
 
 
-async def test_a_failed_read_is_recorded_and_the_next_one_goes_on(app: App) -> None:
+async def test_a_failed_read_is_said_and_recorded_and_the_next_one_goes_on(
+    app: App, caplog: pytest.LogCaptureFixture
+) -> None:
     app.fetcher.listing = Err(FetchTimeout())
-    assert await app.deliver(read_at(3)) == []
+    with caplog.at_level(logging.WARNING, "sourcing"):
+        assert await app.deliver(read_at(3)) == []
+        assert await app.deliver(read_at(3)) == []
+    assert [each.getMessage() for each in caplog.records] == ["a read of the source repos failed: timeout"]
     app.fetcher.listing = entries(A)
     assert await app.deliver(read_at(3)) == []
     assert kinds(await app.deliver(read_at(4))) == [ItemSeen, FetchDue]
@@ -609,6 +703,137 @@ async def test_a_source_that_left_the_list_is_not_read(app: App) -> None:
     app.use(OTHERS)
     assert await app.deliver(read_at(3)) == []
     assert app.fetcher.requests == []
+
+
+async def test_waiting_work_goes_to_the_source_that_shows_the_item_now(app: App) -> None:
+    """Its own has left the list, and nothing else would ever resume it."""
+    app.fetcher.listing = entries(A, B)
+    _, _, fetch_a, fetch_b = await app.deliver(read_at(3))
+    app.fetcher.page = Err(FetchTimeout())
+    await app.deliver(fetch_a)
+    await app.deliver(fetch_b)
+    app.fetcher.listing = entries(A)
+    assert kinds(await app.deliver(read_at(3, OTHERS))) == [ItemSeen], "the source is listed, so its item is its own"
+
+    app.use(OTHERS)
+    assert (await app.deliver(read_at(4, OTHERS)))[1:] == [fetch_a]
+    await app.deliver(fetch_a)
+    app.fetcher.listing = entries()
+    assert await app.deliver(read_at(5, OTHERS)) == [fetch_a], "from now on it waits for this source"
+    app.fetcher.page = page("at last")
+    assert kinds(await app.deliver(fetch_a)) == [ItemEvidence]
+    assert await app.deliver(read_at(6, OTHERS)) == []
+
+
+async def test_an_item_taken_over_with_nothing_waiting_is_not_fetched(app: App) -> None:
+    app.fetcher.listing = entries(A)
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    await app.deliver(fetch)
+    app.use(OTHERS)
+    assert kinds(await app.deliver(read_at(4, OTHERS))) == [ItemSeen]
+    assert await app.deliver(read_at(5, OTHERS)) != [fetch]
+
+
+async def test_an_entry_too_old_for_one_source_is_a_story_when_another_shows_it(app: App) -> None:
+    app.fetcher.listing = entries(A, dated=NOW - timedelta(days=8))
+    assert await app.deliver(read_at(3)) == []
+    app.fetcher.listing = entries(A)
+    assert kinds(await app.deliver(read_at(3, OTHERS))) == [ItemSeen, FetchDue]
+
+
+async def add(app: App, hour: int, *links: str, source: SourceConfig = REPOS, title: str = "a title") -> bool:
+    """One read of ``source``; whether it asks for a fetch of A."""
+    app.fetcher.listing = entries(*links, title=title)
+    told = await app.deliver(read_at(hour, source))
+    links_of = {each.item_id: each.link for each in told if isinstance(each, ItemSeen)}
+    return any(isinstance(each, FetchDue) and links_of[each.item_id] == A for each in told)
+
+
+async def test_an_item_that_was_gone_and_is_back_is_fetched_again(app: App) -> None:
+    assert await add(app, 3, A)
+    assert not await add(app, 4, A, B)
+    assert not await add(app, 5, B)
+    assert await add(app, 6, A)
+    assert not await add(app, 7, A)
+
+
+async def test_a_failed_read_in_between_does_not_make_an_item_absent(app: App) -> None:
+    assert await add(app, 3, A)
+    app.fetcher.listing = Err(FetchTimeout())
+    await app.deliver(read_at(4))
+    assert not await add(app, 5, A)
+
+
+async def test_an_item_another_source_still_shows_is_not_gone(app: App) -> None:
+    assert await add(app, 3, A)
+    assert not await add(app, 3, A, source=OTHERS)
+    assert not await add(app, 4, B)
+    assert not await add(app, 5, A), "the other one's last good read held it"
+    assert not await add(app, 6, B)
+    assert not await add(app, 6, B, source=OTHERS)
+    assert await add(app, 7, A, source=OTHERS)
+
+
+async def test_a_read_answered_late_does_not_make_an_item_absent(app: App) -> None:
+    """What is last goes by the time a read is for."""
+    assert await add(app, 3, A)
+    assert not await add(app, 5, A)
+    assert not await add(app, 4, B)
+    assert not await add(app, 6, A)
+
+
+async def test_an_item_its_source_renamed_is_fetched_again(app: App) -> None:
+    old, new = "Tool 1.2.304", "Tool 1.2.305"
+    assert await add(app, 3, A, title=old)
+    assert not await add(app, 3, A, source=OTHERS, title=new), "two sources' titles are not compared"
+    assert await add(app, 4, A, title=new)
+    assert not await add(app, 5, A, title="")
+    assert not await add(app, 6, A, title=new), "a read that gave none does not count"
+    assert not await add(app, 8, A, title=new)
+    assert not await add(app, 7, A, title=new)
+
+
+async def test_a_title_answered_late_renames_nothing_after_it(app: App) -> None:
+    assert await add(app, 3, A, title="Tool 1.2.304")
+    assert await add(app, 5, A, title="Tool 1.2.305")
+    assert not await add(app, 4, A, title="Tool 1.2.304")
+    assert not await add(app, 6, A, title="Tool 1.2.305")
+
+
+async def test_an_item_back_with_its_fetch_still_waiting_is_fetched_once(app: App) -> None:
+    app.fetcher.listing = entries(A, title="Tool 1.2.304")
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    app.fetcher.page = Err(FetchTimeout())
+    await app.deliver(fetch)
+    app.fetcher.listing = entries(A, title="Tool 1.2.305")
+    assert only_fetch(await app.deliver(read_at(4))) == fetch
+    [told] = await app.deliver(fetch)
+    assert isinstance(told, ItemEvidence)
+    assert (told.revision, told.source_titles) == (2, (since(2, "Tool 1.2.305"),)), "told, read or not"
+
+
+async def test_reads_and_refused_entries_are_counted_by_source(database: Database) -> None:
+    def figure(name: str, **labels: str) -> float:
+        return REGISTRY.get_sample_value(name, {"source": "counted"} | labels) or 0
+
+    counted = REPOS.model_copy(update={"id": SourceId("counted")})
+    app = on_postgres(database, ManualClock(NOW))
+    app.use(counted)
+    app.fetcher.listing = entries(A, None, None, "https://github.com/owner")
+    await app.deliver(read_at(3, counted))
+    await app.deliver(read_at(3, counted))
+    app.fetcher.listing = Err(FetchTimeout())
+    await app.deliver(read_at(4, counted))
+
+    async def undone(scope: SourcingScope) -> None:
+        await scope.reads.record(read_at(5, counted).read_id, counted.id, ReadSucceeded(1, {"no-link": 1}))
+        raise RuntimeError("undone")
+
+    with pytest.raises(RuntimeError, match="undone"):
+        await app.units.run(ACTOR, undone)
+    assert [figure("sourcing_reads_total", outcome=each) for each in ("ok", "timeout")] == [1, 1]
+    refused = [figure("sourcing_entries_refused_total", reason=each) for each in ("no-link", "not-a-repo")]
+    assert refused == [2, 1]
 
 
 async def test_evidence_of_an_item_not_held_is_dropped(app: App) -> None:
