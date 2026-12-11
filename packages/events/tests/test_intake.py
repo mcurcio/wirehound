@@ -192,7 +192,7 @@ async def test_a_refusal_never_reaches_the_handler(
     ],
 )
 async def test_an_event_that_fails_its_schema_is_never_handleable(
-    body: bytes, changes: dict[str, str | None], where: str
+    body: bytes, changes: dict[str, str | None], where: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     app = App()
     status, answer = await app.receive(body, **changes)
@@ -200,7 +200,8 @@ async def test_an_event_that_fails_its_schema_is_never_handleable(
     assert status == json.loads(answer)["status"] == 422
     assert reason.startswith(where)
     assert "\n" not in reason
-    assert "outside text" not in reason
+    assert f"reason={reason!r}" in caplog.text
+    assert "outside text" not in reason + caplog.text
     assert app.handler.prepared == []
     assert await app.held() == ([], None)
 

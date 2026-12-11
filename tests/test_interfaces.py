@@ -82,12 +82,16 @@ def test_fetch_contract_schemas() -> None:
     assert TypeAdapter(FetchResponse).json_schema()["discriminator"]["propertyName"] == "outcome"
 
 
-def _routes(*routers: APIRouter) -> set[tuple[str, str]]:
-    """The routers' (method, path) rows; building the OpenAPI document also proves every model has a schema."""
+def _published(*routers: APIRouter) -> set[str]:
+    """The paths in the OpenAPI document; building it also proves every model in it has a schema."""
     app = FastAPI(docs_url=None, redoc_url=None)
     for router in routers:
         app.include_router(router)
-    assert app.openapi()["paths"]
+    return set(app.openapi()["paths"])
+
+
+def _routes(*routers: APIRouter) -> set[tuple[str, str]]:
+    """The routers' (method, path) rows."""
     return {
         (method, route.path)
         for router in routers
@@ -95,6 +99,12 @@ def _routes(*routers: APIRouter) -> set[tuple[str, str]]:
         if isinstance(route, APIRoute)
         for method in route.methods or ()
     }
+
+
+def test_the_openapi_document_names_only_what_a_caller_of_the_service_uses() -> None:
+    assert _published(intake_router, observability_router) == set()
+    assert _published(fetch_router, observability_router) == {"/v1/fetch"}
+    assert _published(intake_router, consumer_router, observability_router) == {"/feed.atom"}
 
 
 def test_route_table_of_the_apps_with_an_event_route() -> None:

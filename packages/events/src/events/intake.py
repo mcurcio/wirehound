@@ -1,17 +1,17 @@
-"""``POST /v1/events``: the one door events come in by (interfaces §2). Order of checks, first that applies:
+"""``POST /v1/events``: the one door events come in by. Order of checks, first that applies:
 
 1. token (``Authorization: Bearer``) wrong or missing: 401;
 2. ``x-hop-protocol`` is not ``PROTOCOL_VERSION``: 503 ``hop-version``;
 3. ``ce_type`` has no route here: 503 ``unknown-type`` (a deploy is rolling; there is no retired type to skip yet);
 4. headers (a missing ``ce_type`` included) or body fail the envelope's or the payload's schema: 422 with the
-   validation summary;
+   validation summary, which is logged too;
 5. a reply is stored for ``ce_id``: that reply, byte for byte;
 6. the route's handler: ``prepare``; then, in one unit of work locked on ``ce_subject``, ``apply`` plus the stored
    reply; ``Stale`` loops up to ``MAX_ATTEMPTS``; ``ReplyAlreadyStored`` returns the first reply;
 7. ``primitives.errors.Unavailable`` anywhere: 503 ``unavailable``.
 
 Metrics (``observability``): handled count per type and outcome; last-handled time per topic (the hop's liveness
-signal, tech §10)."""
+signal)."""
 
 import hmac
 import logging
@@ -102,7 +102,7 @@ class Intake[S: TransactionScope]:
         except Exception:
             self._count(route, "failed", headers)
             raise
-        self._count(route, outcome, headers)
+        self._count(route, outcome, headers, refusal=reply.reason if isinstance(reply, Never) else None)
         if isinstance(reply, bytes):
             return 200, reply
         return reply.status, reply.model_dump_json().encode()
@@ -155,20 +155,24 @@ class Intake[S: TransactionScope]:
             return "handled", reply
         return "kept-stale", NotNow(reason="unavailable")
 
-    def _count(self, route: Route[S] | None, outcome: _Outcome, headers: dict[str, str]) -> None:
+    def _count(
+        self, route: Route[S] | None, outcome: _Outcome, headers: dict[str, str], *, refusal: str | None = None
+    ) -> None:
+        """``refusal``: why the event can never be handled. It goes into the log, so it never holds outside text."""
         event_type: EventType | str = _UNROUTED if route is None else route.event_type
         _HANDLED.labels(type=event_type, outcome=outcome).inc()
         if route is not None and outcome in ("handled", "repeated"):
             _LAST_HANDLED.labels(topic=route.topic).set(self._clock.now().timestamp())
             return
         _LOG.warning(
-            "event not handled: outcome=%s type=%s id=%r topic=%r partition=%r offset=%r",
+            "event not handled: outcome=%s type=%s id=%r topic=%r partition=%r offset=%r%s",
             outcome,
             event_type,
             headers.get(HopHeader.ID),
             headers.get(HopHeader.TOPIC),
             headers.get(HopHeader.PARTITION),
             headers.get(HopHeader.OFFSET),
+            "" if refusal is None else f" reason={refusal!r}",
         )
 
 
@@ -190,8 +194,8 @@ def _committing[S: TransactionScope](
 
 
 def _summary(error: ValidationError) -> str:
-    """One line for the dead letter's reason: where and what, never the refused value. A field we do not know is
-    ignored, so every name in it is one of ours."""
+    """One line for the dead letter's reason and the log: where and what, never the refused value. A field we
+    do not know is ignored, so every name in it is one of ours."""
     errors = error.errors(include_url=False, include_context=False, include_input=False)
     shown = "; ".join(f"{_place(each)}: {each['msg']}" for each in errors[:_SUMMARISED_ERRORS])
     more = len(errors) - _SUMMARISED_ERRORS
@@ -217,15 +221,7 @@ async def current_intake(request: Request) -> Intake[TransactionScope]:
 router = APIRouter()
 
 
-@router.post(
-    "/v1/events",
-    responses={
-        200: {"description": "Handled: the events to write (``Handled``)"},
-        401: {"description": "Wrong hop token (``Unauthorized``)"},
-        422: {"description": "Never handleable; dead-letter it (``Never``)"},
-        503: {"description": "Not now; deliver again (``NotNow``)"},
-    },
-)
+@router.post("/v1/events", include_in_schema=False)  # the hop's alone: no caller of the service has its token
 async def post_event(
     request: Request, intake: Annotated[Intake[TransactionScope], Depends(current_intake)]
 ) -> Response:
