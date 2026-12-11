@@ -185,6 +185,107 @@ def test_relative_links_are_of_the_page_the_feed_came_from() -> None:
     assert (entry.link, entry.headline_link) == ("https://www.news.example.com/a", "https://elsewhere.example.org/b")
 
 
+@pytest.mark.parametrize(
+    "item",
+    [
+        atom('<title>A post</title><link href=""/>'),
+        atom('<title>A post</title><link href="#post-1"/>'),
+        rss("<title>A post</title><link>#post-1</link>"),
+        rss("<title>A post</title><guid>#1</guid>"),
+        rss('<title>A post</title><link xml:base="">#1</link>'),
+    ],
+)
+def test_a_link_to_the_feed_itself_is_none_and_gives_away_no_token(item: str) -> None:
+    (entry,) = entries(feed(item, url="https://www.news.example.com/feed?token=a-token#top"))
+    assert (entry.link, entry.title.untrusted_str()) == (None, "A post")
+
+
+@pytest.mark.parametrize(
+    ("link", "resolved"),
+    [
+        ("?p=1", "https://www.news.example.com/blog/feed?p=1"),
+        ("post", "https://www.news.example.com/blog/post"),
+        ("/post#1", "https://www.news.example.com/post#1"),
+        ("https://www.news.example.com/blog/feed", "https://www.news.example.com/blog/feed"),
+    ],
+)
+def test_a_private_feeds_own_pages_are_found_without_its_token(link: str, resolved: str) -> None:
+    (entry,) = entries(feed(rss(f"<link>{link}</link>"), url="https://www.news.example.com/blog/feed?token=a-token"))
+    assert entry.link == resolved
+
+
+GOOD: Final = "<item><title>Good</title><link>https://example.com/good</link></item>"
+
+
+@pytest.mark.parametrize("broken", ["", " & more"], ids=["well-formed", "broken"])
+@pytest.mark.parametrize(
+    ("reference", "character"),
+    [
+        ("&#55357;&#56832;", "\U0001f600"),
+        ("&#xD83D;&#xde00;", "\U0001f600"),
+        ("&#x1F600;", "\U0001f600"),
+        ("&#xD800;", "\ufffd"),
+        ("&#56832;&#55357;!", "\ufffd\ufffd!"),
+        ("&#xDFFF;&#233;", "\ufffd\xe9"),
+        ("&#x110000;", "\ufffd"),
+        ("&#99999999999;", "\ufffd"),
+        (f"&#{'9' * 5000};", "\ufffd"),
+        ("&#x00000000000041;", "A"),
+        ("&#0000000000;", "\x00"),
+        ("&#xD800;&#38;", "\ufffd&"),
+    ],
+)
+def test_a_reference_to_no_character_costs_neither_its_entry_nor_the_feed(
+    reference: str, character: str, broken: str
+) -> None:
+    """Between good neighbours, in a title and in a description, however deep it is wrapped."""
+    texts = f"<title>Party {reference}</title><description>&lt;p&gt;Hello {reference}&lt;/p&gt;</description>"
+    channel = f"<title>A feed{broken}</title>{GOOD}<item>{texts}</item>{GOOD}"
+    first, bad, last = entries(feed(f'<rss version="2.0"><channel>{channel}</channel></rss>'))
+    assert first == last
+    assert (first.title.untrusted_str(), first.link) == ("Good", "https://example.com/good")
+    assert bad.title.untrusted_str() == f"Party {character}"
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "&lt;p&gt;Hello &#55357;&#56832;&lt;/p&gt;",
+        "&lt;p&gt;Hello &amp;#55357;&amp;#56832;&lt;/p&gt;",
+        "<![CDATA[<p>Hello &#55357;&#56832;</p>]]>",
+    ],
+    ids=["escaped", "escaped-twice", "cdata"],
+)
+def test_an_emoji_written_in_two_halves_is_one_in_markup_too(written: str) -> None:
+    (entry,) = entries(feed(rss(f"<description>{written}</description>")))
+    assert said(entry) == ("", "Hello \U0001f600")
+
+
+def test_a_reference_is_made_whole_in_any_encoding() -> None:
+    declared = '<?xml version="1.0" encoding="utf-16"?>' + rss("<title>\xe9 &#55357;&#56832;</title>")
+    (entry,) = entries(feed(declared.encode("utf-16")))
+    assert entry.title.untrusted_str() == "\xe9 \U0001f600"
+
+
+@pytest.mark.parametrize("broken", ["", " & more"], ids=["well-formed", "broken"])
+@pytest.mark.parametrize(
+    "element",
+    [
+        "<gml:pos>45.2 -71.9</gml:pos>",
+        "<gml:pos><a><gml:posList>1 2</gml:posList></a></gml:pos>",
+        "<image><width><b>1</b></width></image>",
+        "<textInput><author>x</author></textInput>",
+    ],
+)
+def test_an_element_the_library_fails_on_costs_only_itself(element: str, broken: str) -> None:
+    item = f"<title>A title</title>{element}<link>https://example.com/a</link>"
+    channel = f"<title>A feed{broken}</title>{GOOD}<item>{item}</item>{GOOD}"
+    spaces = 'version="2.0" xmlns:gml="http://www.opengis.net/gml"'
+    first, odd, last = entries(feed(f"<rss {spaces}><channel>{channel}</channel></rss>"))
+    assert first == last
+    assert (odd.title.untrusted_str(), odd.link) == ("A title", "https://example.com/a")
+
+
 def test_a_page_that_is_no_feed_is_unparseable_and_an_empty_feed_is_empty() -> None:
     for page in (b"", b"<!doctype html><title>Moved</title><p>We moved.", b'{"a": 1}', b"/etc/hosts"):
         assert FeedparserFeeds().parse(feed(page)) == Err(Unparseable())
