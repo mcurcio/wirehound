@@ -11,8 +11,8 @@ does not flood the feed, a missed minute skips no read, and a source that stops 
 - `services/sourcing/**`, `services/fetcher/**`
 - `packages/contracts/src/contracts/internal/fetch.py` (what the two say to each other; no other part of `contracts`)
 - `examples/sources.yaml`, `tests/test_source_list.py`
-- `tests/e2e/{conftest,web}.py`, `tests/e2e/test_tracer.py`, `tests/e2e/test_feeds.py`, recorded pages under
-  `services/fetcher/tests/fixtures/`
+- `tests/e2e/{conftest,web}.py`, `tests/e2e/test_tracer.py`, `tests/e2e/test_feeds.py`,
+  `tests/e2e/test_protocol_{a,b,c}.py`, recorded pages under `services/fetcher/tests/fixtures/`
 
 Must not touch: any `pyproject.toml` or `uv.lock` (`feedparser`, `trafilatura`, `selectolax` and `httpx` are there),
 `compose.yaml`, `tests/e2e/compose.yaml` (it already gives the recorded web a second host, `news.example.com`),
@@ -40,16 +40,22 @@ entry's date is its publish date, else the date it was updated (a releases feed 
 `linked-article` is deleted: with a text post allowed to keep its page, it is `entry`.
 
 **An unreadable page is a story too.** At the first `FetchError`, or a page with no readable text, Sourcing sends
-`ItemEvidence` at revision 0 with the source's own title, and parks the fetch if it was an error. A later success is
-revision 1: the same story, improved. The title is the source's, because an unreadable page's own is often its sign-in
-wall's.
+`ItemEvidence` that is not `readable`, with the source's own title, and parks the fetch if it was an error. A later
+success is the next revision, with a text: the same story, improved. The title is the source's, because an unreadable
+page's own is often its sign-in wall's.
 
 **When a known address is read again.** `add_sighting` answers `returned`, and the item is fetched, when
 
 - no source's last good read before this one held the item (it was gone, and is back), or
 - this source's title for it is not the one it gave last time (`Tool 1.2.304`, then `Tool 1.2.305`, at one address).
 
-A changed text is the next revision; Story desk decides whether it is news.
+`revision_of` says whether the address says something else; Story desk decides whether that is news. For a page that
+still cannot be read, the title it compares is this source's newest one, so `Tool 1.2.305` is told without its page.
+
+**A repository's releases** are not in what is read of it: its evidence is its description and its README, and its page
+names no release. A repository that trends again because of a new release, with both unchanged, says nothing new, and no
+story is made. The project's release feed has them (`https://github.com/<owner>/<name>/releases.atom`, `link: entry`),
+and the source-list reference says so; the example list has one.
 
 **Waiting work follows the item.** When an item's source has left the list, the source that shows it now takes the item
 over, and its parked fetch is resumed in that read.
@@ -85,8 +91,16 @@ ItemRepository.take_over(self, item_id: ItemId, source_id: SourceId) -> None    
 #   an entry's title and excerpt are plain text: markup removed, HTML entities decoded once
 ```
 
-Deleted: `_not_read_yet` in `sourcing.adapters.source_file`. No new table: `reads` and `sightings` hold everything these rules ask. The end-to-end source list's "never by the clock" interval
-stops meaning never once a new source is due at once; the tests then read each source by name.
+Deleted: `_not_read_yet` in `sourcing.adapters.source_file`. No new table: `reads` and `sightings` hold everything these
+rules ask.
+
+**The end-to-end tests and the clock.** The source list's "never by the clock" interval stops meaning never: the clock
+reads each new source once, within its first minute. The tests that need a source's first sight of its items (`tracer`,
+protocol a, b and c) keep it: the recorded web answers a source's list page with an error until its test opens it, and
+the test first waits for the clock's one read to be recorded as failed. Its period then has its read, so the clock does
+not come back, and the test reads the source by name. Protocol test (a) fails the README at the first fetch as before,
+but a title-only story now comes of that, so it waits for the story whose `lead.readable` is true. Test (c) keeps its
+six events: three sightings and three first fetches.
 
 ## What S1 left in the Fetcher
 
@@ -110,7 +124,7 @@ Each is closed with a test that was red, or with a measurement that shows it can
    pull request has the table: source, entries accepted and refused by reason, articles read and refused by status. A
    source whose articles mostly refuse stays listed only with a comment that says so: its stories are titles.
 4. End to end: a recorded feed with an unreadable article gives an entry for it; the page then answers, and the entry
-   keeps its id.
+   keeps its id. Protocol tests a, b and c pass, also when the clock ticks between any two of their steps.
 5. Signals: reads by source and outcome, entries refused by source and reason (both counters), fetches by kind and
    result. A source that stops is an alert on reads that are not `ok`, and on no reads at all.
 6. The five leftovers are closed.
@@ -121,6 +135,7 @@ read rather than the last good one (1); send no evidence on a `FetchError` (4).
 
 ## What it costs
 
+- A repository's new release is not seen unless its README or description changes, or its release feed is listed.
 - A page that changes while it stays listed under the same title is not read again until it leaves and returns.
 - An entry dated up to a week ago is new to the feed on the day it is first seen, and is shown under that day.
 - While the Fetcher is down, each tick asks again for the read that is due. All carry the read's one id, so the first to

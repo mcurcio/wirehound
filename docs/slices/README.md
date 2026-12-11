@@ -6,6 +6,24 @@ the tracer, its mutation probes: one-line breaks of the code that a named test h
 reads its page and the modules it names, not the whole milestone. A page is agreed before its slice starts. If it turns
 out wrong or impossible, stop and say so in an issue or on the pull request: the page is corrected first, then the code.
 
+**The words the pages use:**
+
+| Word | Is |
+|---|---|
+| item | one web address a source has shown; its id is a hash of the address |
+| sighting | one item in one read of one source (`ItemSeen`) |
+| evidence | what an item's address says: its title and, when the page could be read, its text (`ItemEvidence`) |
+| revision | counts what an address has said, from 1; one more each time it says something else |
+| story | one piece of news: the items that tell it (its members), and the headline and link a reader sees |
+| lead | the member whose link a story shows |
+| to follow | a story that moves on from another one follows it: the next release, the confirmed rumour |
+| hop | the pipeline that carries events between Kafka and one service |
+| `prepare`, `apply` | a handler's two halves: `prepare` reads and makes the outside call, `apply` writes, in one transaction |
+| `Stale` | `apply`'s answer when what `prepare` read has changed: both run again |
+| to park | to keep an item that cannot be finished now as waiting work, with the event that resumes it (its trigger) |
+| period | the stretch of time in which a source is read once (S3) |
+| judge | a question to a language model with a fixed form of answer (S2) |
+
 The interfaces are in the repository as compiling code; what is not built yet has bodies that `raise
 NotImplementedError`. A page lists the signatures, the module's docstrings carry the invariants. "interfaces §n" and
 "tech §n" in the code are sections of two design pages that slice D1 writes; "rule n" is a rule of interfaces §2, the
@@ -23,15 +41,16 @@ protocol.
 **Order:** S1 alone; then S2, S3, R1 and D1 together; S4 after S2 and S3 land; D1 lands last and closes M1.
 
 **Why S2 and S3 can start side by side:** no file belongs to both, and all that one needs from the other is in the
-contracts already: the source's title and excerpt on a sighting, the revision that tells a first text from another one, a
-member's link, a story's summary. S2 alone changes dependencies (`pyproject.toml`, `uv.lock`) and the compose files; S3
-alone changes the end-to-end tests' recorded web and source list. `README.md` is D1's: a slice that makes a line of it
-untrue says so on its pull request.
+contracts already: the source's title and excerpt on a sighting, the revision that says an address has something new,
+the versions a title names, a member's link, a story's summary. S2 alone changes dependencies (`pyproject.toml`,
+`uv.lock`) and the compose files; S3 alone changes the end-to-end tests' recorded web and source list. `README.md` is
+D1's: a slice that makes a line of it untrue says so on its pull request.
 
 | What both build on | Where it is decided |
 |---|---|
 | An address's id, and which parameters and fragments are part of it | `checked_line.link` |
-| Which text of an address this is: `ItemEvidence.revision` | `contracts.internal.events`, `sourcing.domain.items.revision_of` |
+| When an address says something new: `ItemEvidence.revision` | `contracts.internal.events`, `sourcing.domain.items.revision_of` |
+| Which versions a title names, and when two titles cannot be the same news | `contracts.versions` |
 | A story's id, and a first text told from another one | `story_desk.domain.identity` |
 | A story's version | `story_desk.domain.story.next_version` |
 | What a receiver does with a field it does not know, and what a new field has to be | `contracts._wire.WireModel` |

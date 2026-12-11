@@ -46,7 +46,8 @@ repository on the page. Every later hour adds the repositories not seen before, 
 as it is, to the byte. To see the first entries sooner, copy the list, set `every_minutes: 5` and point `SOURCE_LIST` at
 your copy.
 
-These may be set in the shell, or on the command line before `docker compose`:
+Set these in the shell with `export`, before the first `docker compose`. Every later command needs them too: one that
+runs without them takes the defaults, and an `up` then makes the containers again with those.
 
 | Variable | Is | Example |
 |---|---|---|
@@ -66,11 +67,12 @@ the databases, not from your machine or the network that is on.
 To let readers in from elsewhere, put a proxy in front that passes on `/feed.atom` and nothing else: the same port also
 answers `/v1/events`, `/metrics` and `/openapi.json`.
 
-Every handled event leaves a stored reply behind. Now and then forget the old ones, for `sourcing`, `story-desk` and
-`consumer-api` each:
+Every handled event leaves a stored reply behind, in its own service's database. Now and then forget the old ones:
 
 ```bash
-docker compose --env-file local/.env run --rm sourcing-migrate prune-replies sourcing --older-than-days 15
+for service in sourcing story-desk consumer-api; do
+    docker compose --env-file local/.env run --rm "$service-migrate" prune-replies "$service" --older-than-days 15
+done
 ```
 
 Never go below what Kafka keeps: an event that comes again after its reply is gone can lose its work. Kafka may keep an

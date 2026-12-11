@@ -32,20 +32,33 @@ Pinned exactly, like the others. The import rules in the root `pyproject.toml` t
 
 ## The rules
 
-**Which text it is.** `identity.text_arrival(member.revision, evidence.revision)` decides, for an item a story holds:
+**Which text it is.** `identity.text_arrival(member, evidence, told_apart=...)` decides, for an item a story holds, with
+`told_apart` from `near.told_apart(versions_named(evidence.title))`:
 
 | Answer | What happens |
 |---|---|
 | `held` | nothing |
 | `first-text` | the same story improves: headline, summary and `lead.readable` are written from the text. No judge is asked whether it is news |
-| `another-text` | the text is judged like a new item's, with the holding story among the offered ones |
+| `another-text` | it is judged like a new item's, with the holding story always among the offered ones. Also when only the title is new and the page could not be read, and when the first text is another version's than the title the story was made from |
 
-**Two versions are never one story.** Plain code, before any model: `told_apart(versions_named(title), near.versions)`.
-A story told apart can be followed, never joined: an answer `Same` naming one is taken as `Development` of it. Another
-text told apart from the story that holds its address founds a story that follows it, and no same-story judge is asked.
+**Two versions are never one story.** Plain code, whatever a model says: `near.told_apart(versions_named(title))`. The
+index keeps the versions of each title in a story apart, and one title about another version is enough: a story of `Tool
+1.2.304` that `Tool 1.2 is out` has joined is still not `1.2.305`'s. A story told apart can be followed, never joined:
+an answer `Same` naming one is taken as `Development` of it.
+
+That takes away one answer and no question. Another text told apart from the story that holds its address still goes
+through `nearest` and the judge: another source may have told the new version already, and then the text joins that
+story. Only when the answer is `New` does it found a story that follows the holder.
+
+**An item without a text is judged by its title and its source's excerpt** (`ItemSeen.excerpt`): both are embedded, and
+both are the judge's data. It still gets no summary.
+
+**Ready** (`HeldItemRepository.ready`) comes to mean: a sighting and evidence are held, and the newest evidence is in no
+story. So another text of a placed item is ready like a new item's, waits through an outage like one, and is resumed
+like one. Today's `ready` answers `None` as soon as the item has a story, and `_resume` would then drop the text.
 
 **What an answer does.** For another text of a held address, "same" with the holding story only moves the member's
-revision.
+revision. Every title that comes into a story, by a join or a newer text, adds its versions to the index.
 
 | Answer | Story |
 |---|---|
@@ -124,9 +137,9 @@ def words_of(answer: HeadlineAnswer | None, title: UntrustedText, *, readable: b
 # story_desk.domain.placement
 type PlacementError = ModelFailed | NotOffered                                      # LineRefused deleted
 def first_step(near: Sequence[Near]) -> NewStory | AskJudge     # `nearest` applies the distance and the number
-def accept(answer: SameStoryAnswer, offered: Sequence[Near], versions: frozenset[Version])
+def accept(answer: SameStoryAnswer, offered: Sequence[Near], named: frozenset[Version])
     -> Result[Same | Development | New, NotOffered]             # `Same` as a story told apart becomes `Development`
-# story_desk.domain.versions: versions_named, told_apart (committed as stubs)
+# contracts.versions: versions_named, told_apart; story_desk.ports.Near.told_apart (committed, done)
 # story_desk.domain.story
 Story.summary: tuple[CheckedLine, ...]                                              # added, and to `found`, `as_event`
 def joined(story: Story, item: Member, seen: datetime, *, now: datetime) -> Story
@@ -134,6 +147,8 @@ def reread(story: Story, item: Member, words: StoryWords | None, *, now: datetim
     # the item's newer text; `words` when it is the lead's first one
 def worth_telling(before: Story | None, after: Story) -> bool                       # added
 # story_desk.ports: Near, MeaningIndex (nearest, get, put, one_at_a_time, embedding_models) (committed)
+HeldItemRepository.ready(self, item_id, *, arriving=None) -> ReadyItem | None   # same signature, new meaning: above
+    # `None` while a half is missing, or once a story holds the item at the newest evidence's revision or a later one
 StoryRepository.save(self, story: Story, *, over: int | None) -> Literal["saved", "moved"]       # was: -> None
 StoryDeskScope.index: MeaningIndex (property)                                       # added
 @final @dataclass(frozen=True, slots=True) class Placement:                         # replaces the one of S1
@@ -164,7 +179,8 @@ async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> Ups
 
 Prompts are `services/story_desk/src/story_desk/prompts/<name>.v<version>.md`; `PromptRef` names them. Story desk's new
 revision adds `story_vectors` and `stories.summary`; the Consumer API's adds the four columns (`changed_at` starts as
-`first_seen`). The membership key does not change.
+`first_seen`). The membership key does not change. `story_vectors.versions` holds a list for each title, never one
+merged list.
 
 ## The feed
 
@@ -192,11 +208,15 @@ and its answer moves.
    `WaitingWork.oldest` and `failed` on the fake and on Postgres. `MeaningIndex` and `StoryRepository.save` on Postgres
    only, because their rules live in SQL: write no fake that repeats them.
 2. On Postgres, through the intake: two items joining one story at once are both its members; 30 items arriving in an
-   outage of the model are all placed after it, none lost; 25 different items at once are judged once each; two
+   outage of the model are all placed after it, none lost; another text of a placed item that arrives in the outage is
+   judged after it; 25 different items at once are judged once each; two
    waiting items resumed at once by two events are each placed once.
 3. Identity: a title-only story whose text arrives keeps its id and gains its summary. Another text judged a development
    founds a second story that follows the first. `Tool 1.2.304` and `Tool 1.2.305` are never one story, whatever the
-   model answers (the stub answers `same`).
+   model answers (the stub answers `same`): as two items; as one address whose title alone changed; as a title-only
+   story whose first text is the next version's; and as a third item, after `Tool 1.2 is out` has joined the story of
+   `1.2.304`. An address that changes to `1.2.305` when another source has told it joins that story and founds none. A
+   title-only item's excerpt is in what is embedded and in the judge's data.
 4. `headline_of` gives a line that passes `check_line` for every title (Hypothesis, and a list of real ones: host names,
    entities, markup, nothing at all, only invisible characters).
 5. Protocol test (d), end to end with the model stub, its events sent straight to `items`: the same event twice at once,
@@ -208,12 +228,15 @@ and its answer moves.
 8. `ruff`, `mypy`, `lint-imports`, `pytest -n 4` on the owned paths.
 
 Mutation probes: take the lock after the first write (2 goes red); count `unavailable` as an attempt (2); compare the
-whole index's newest change in place of the offered stories (2); skip `told_apart` (3).
+whole index's newest change in place of the offered stories (2); skip `told_apart` (3); merge a story's versions into
+one set (3); leave `ready` as it is (2).
 
 ## What it costs
 
-- A repeated judgement can come out differently. A desk rebuilt from Kafka keeps its ids but may group a few items
-  otherwise than before.
+- A desk cannot be rebuilt from `items` alone. A repeated judgement can come out differently, and even a perfect judge
+  would not help: which of two items founds the story they share, and so its id, depends on which is handled first, and
+  Kafka orders nothing across partitions. What was told is read back from `stories` instead (S4).
+- A version the rules of `contracts.versions` do not see (`Release 24`) is left to the judge.
 - Placing is one transaction at a time. Each is a query and a few writes; the model calls run side by side.
 - With tracing on, the sources' texts are stored in the operator's Langfuse.
 - Stories placed before this slice have no vector, so nothing joins them.

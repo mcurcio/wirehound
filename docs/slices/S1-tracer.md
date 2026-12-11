@@ -55,8 +55,10 @@ contracts.protocol: PROTOCOL_VERSION = "v1"; ServiceName (a checked form, no lis
     RenderedReply = NewType(bytes); HopHeader (header names); def render_reply(reply: Handled) -> RenderedReply
 contracts.published: Lead(url: CheckedLink, publisher: Host, readable: bool)
 contracts.internal.events: Tick, ReadDue, ArticleTarget, ReadmeTarget, FetchDue, ItemSeen(.., title, excerpt),
-    ItemEvidence(.., revision: 0 unreadable, 1 the first text, +1 each other text), Member(.., revision, link),
+    ItemEvidence(.., revision: from 1, +1 each time the address says something else; readable),
+    Member(.., revision, readable, link),
     StoryChanged(.., summary: up to MAX_SUMMARY_LINES, written from S2)
+contracts.versions: Version, versions_named(title), told_apart(one, other): two titles that name different versions
 contracts._wire.WireModel: a field the reader does not know is ignored, nested ones too; a later field is optional
 contracts.internal.fetch: GitHubRepo; FeedRequest | ListingRequest | ArticleRequest | ReadmeRequest = FetchRequest;
     Entry(.., excerpt); EntriesResult | PageResult = FetchResult; FetchTimeout | TooLarge | HttpStatus |
@@ -126,7 +128,8 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   ReadDueHandler(sources, fetcher, units, emitter, clock): its `prepare` asks `status` in a unit of work of its own.
 #   EntryRefusal has "over-limit": of a read, the first MAX_ENTRIES_PER_READ entries are looked at.
 #   kept_text(text, *, max_bytes): outside text as evidence holds it.
-#   HeldText(revision, text); revision_of(text, *, readable, held: HeldText | None) -> int | None
+#   HeldEvidence(revision, title, text, readable);
+#     revision_of(title, text, *, readable, held: HeldEvidence | None) -> int | None
 #   load_source_list refuses `feed` sources and every link rule but `repo`, until S3
 #   HttpFetcher answers `too-large` for an answer of the Fetcher's over MAX_ANSWER_BYTES
 # fetcher (S1 part): FetchLimits(max_bytes, timeout_seconds, max_redirects, parse_seconds, parse_memory_bytes);
@@ -138,8 +141,9 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   FetchUseCase(*, client, feeds, listings, articles, readmes, isolation) (listing, readme);
 #   HttpPageClient(*, limits, user_agent): the limits, and no address check (the operator's network decides what the
 #   Fetcher can reach); GitHubTrendingListing, GitHubReadme; router POST /v1/fetch; FetcherSettings, create_app
-# story_desk (S1 part): story_id_of(item_id, revision), text_arrival(held, arrived), STORY_NAMESPACE (identity);
-#   Story, next_version(held, now), found(item, lead, headline, seen, follows, *, now), sighted(.., *, now), as_event;
+# story_desk (S1 part): story_id_of(item_id, revision, *, held), text_arrival(held: Member, arrived: ItemEvidence, *,
+#   told_apart), STORY_NAMESPACE (identity); Story, next_version(held, now),
+#   found(item, lead, headline, seen, follows, *, held, now), sighted(.., *, now), as_event;
 #   PlacementStep (Sighting | NewStory | AskJudge),
 #   PlacementError; first_step (link step); cleaned_title, ANY_ITEM_EVENT; HeldItemRepository (hold_sighting,
 #   hold_evidence, ready(item_id, *, arriving=None): `arriving` is the event in hand, counted as if held);
@@ -162,14 +166,20 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 
 ## Decisions this page makes
 
-- **A story's id** is a UUIDv5 of what founded it: the item, and which text of the item's address. A title-only item and
-  the first text read there count as one text. So the same events found the same story, the page that becomes readable
-  improves it, and another text at the address can found a story of its own (S2).
-- **A member** is a row per story and item, with the revision the story holds; a text is in one story at most.
+- **A story's id** is a UUIDv5 of the item that founded it. An item's first story has one id whichever of its texts
+  founded it, because that depends on timing: events of one item are handled side by side, and an item can wait until a
+  newer text has replaced the first. Only a later story, of an address that changed for good (S2), is named by its
+  revision too.
+- **What an address says** is its title and its text: another one of either is the next revision. Of a page that could
+  not be read only the title is known, and there only another version named in it counts (`Tool 1.2.304`, then `Tool
+  1.2.305`).
+- **A member** is a row per story and item, with the revision the story holds and whether that was a text; a revision
+  is in one story at most.
 - **A story's version** is the clock in milliseconds, or one more than the last when that is higher: above whatever a
   consumer holds, also after Story desk's database was restored.
-- **Subject order** (rule 3): `UnitOfWork.run(..., subject=ce_subject)` takes `pg_advisory_xact_lock` on a 64-bit
-  hash of the subject; one subject's transactions never interleave, events of different subjects run in parallel.
+- **Subject order** (events of one subject are applied one after another): `UnitOfWork.run(..., subject=ce_subject)`
+  takes `pg_advisory_xact_lock` on a 64-bit hash of the subject; one subject's transactions never interleave, events of
+  different subjects run in parallel.
 - **Two-phase handlers:** `prepare` (reads, at most one outside call, no transaction) then `apply` (inside the
   locked transaction, with the stored reply). `apply` returns `Stale` when what `prepare` read has moved; the
   intake re-runs both, at most `MAX_ATTEMPTS`, then 503.
@@ -196,8 +206,8 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 - **Migrations:** revisions are written by hand, and there is no `alembic.ini`: `migrate` hands Alembic an open
   connection, so the database's URL never passes through its configuration.
 - **Bento image:** pinned once, in `pipelines/BENTO_IMAGE` (tag and digest); compose, the e2e tests and CI read it.
-- **Unknown type:** 503 `unknown-type`. M1 has no retired types, so the "old type skipped" branch of rule 8 has
-  nothing to skip yet; do not build it.
+- **Unknown type:** 503 `unknown-type`. A type that was retired is to be skipped instead, but M1 has
+  retired none, so there is nothing to skip yet; do not build it.
 
 ## Green when
 
@@ -217,7 +227,7 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
    line break, a URL, markup); every handler with in-memory fakes of its ports; the source-list loader's line
    numbers; port conformance for `StoredReplies`, `WaitingWork`, `UnitOfWork` (audit stamping, subject lock) and
    `upsert_if_newer` against the fake **and** Postgres (Testcontainers).
-7. Liveness signals of the stages S1 builds (tech §10): handled events per type and outcome and last-handled time
+7. Liveness signals of the stages S1 builds: handled events per type and outcome and last-handled time
    per topic (intake); waiting work count, oldest age, lost (persistence); fetches by result kind (Fetcher);
    feed last fetched (Consumer API). Each appears on `/metrics` in a test.
 8. `ruff`, `mypy`, `lint-imports`, `pytest -n 4` pass; `tests/typing/hard_rules.py` still type-checks.
