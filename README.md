@@ -30,16 +30,21 @@ You need Docker with Compose, and `openssl`. From a checkout:
 
 ```bash
 examples/setup.sh                                          # makes local/: passwords and a certificate of its own
-docker compose --env-file local/.env up --build --wait     # about 1.5 GB of memory
+docker compose --env-file local/.env up -d --build --wait  # about 1.5 GB of memory; returns once all of it is up
 ```
 
-The example source list, `examples/sources.yaml`, reads GitHub Trending on the hour. Once an hour has struck, add
-`http://localhost:8080/feed.atom` to a feed reader that takes a user name and password (`reader`, and `FEED_PASSWORD` in
-`local/.env`), or look at it directly:
+Add `http://localhost:8080/feed.atom` to a feed reader that takes a user name and password (`reader`, and `FEED_PASSWORD`
+in `local/.env`), or look at it directly:
 
 ```bash
 curl --user "reader:$(sed -n 's/^FEED_PASSWORD=//p' local/.env)" http://localhost:8080/feed.atom
 ```
+
+**The first hour:** the feed answers at once and is empty. The example source list, `examples/sources.yaml`, reads GitHub
+Trending on the hour, so nothing is wrong until then. About a minute after the hour the feed holds one entry for each
+repository on the page. Every later hour adds the repositories not seen before, and when there are none the feed stays
+as it is, to the byte. To see the first entries sooner, copy the list, set `every_minutes: 5` and point `SOURCE_LIST` at
+your copy.
 
 These may be set in the shell, or on the command line before `docker compose`:
 
@@ -47,7 +52,8 @@ These may be set in the shell, or on the command line before `docker compose`:
 |---|---|---|
 | `SOURCE_LIST` | your own source list (see below) | `./my-sources.yaml` |
 | `FETCHER_USER_AGENT` | what the sites you read are told; a contact address is customary | `my-news/1 (https://news.example/about)` |
-| `FEED_PORT`, `PUBLIC_URL` | the feed's port on this machine, and the address readers use | `8090`, `http://localhost:8090` |
+| `FEED_PORT` | the feed's port on this machine | `8090` |
+| `PUBLIC_URL` | the address readers use, when it is not `http://localhost:<FEED_PORT>` | `https://news.example` |
 | `FEED_ID` | the feed's permanent id; choose it once | `urn:example:my-news` |
 
 This version reads GitHub Trending pages only; feeds come in a later one.
