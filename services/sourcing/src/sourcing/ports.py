@@ -6,13 +6,12 @@ from datetime import datetime
 from typing import Literal, Protocol, final
 
 from checked_line.link import CheckedLink
-from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, ReadId, SourceId
 from contracts.internal.events import ItemSeen
 from contracts.internal.fetch import FetchError, FetchRequest, FetchResult
 from persistence.ports import TransactionScope, WaitingWork
 from primitives.result import Result
-from sourcing.domain.items import EntryRefusal
+from sourcing.domain.items import EntryRefusal, Evidence, PageSaid
 from sourcing.domain.sources import SourceConfig
 
 
@@ -68,18 +67,6 @@ class StoredItem:
     """``None`` before any fetch was answered."""
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class EvidenceChanged:
-    revision: int
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class EvidenceSame:
-    pass
-
-
 class ItemRepository(Protocol):
     async def find(self, item_id: ItemId) -> StoredItem | None:
         """``None`` for an item not held, or held with a link that no longer passes its check (logged, counted)."""
@@ -90,10 +77,9 @@ class ItemRepository(Protocol):
         natural key is already stored by another event (no event: rule 6)."""
         ...
 
-    async def save_evidence(
-        self, item_id: ItemId, *, title: UntrustedText, text: UntrustedText, readable: bool, fetched_at: datetime
-    ) -> EvidenceChanged | EvidenceSame:
-        """Kept under the revision ``sourcing.domain.items.revision_of`` gives; ``EvidenceSame`` when it gives none."""
+    async def save_evidence(self, item_id: ItemId, page: PageSaid, *, fetched_at: datetime) -> Evidence | None:
+        """Keeps, and answers, what ``sourcing.domain.items.revision_of`` makes of ``page`` and the titles in the
+        item's sightings; ``None``: the address says nothing different."""
         ...
 
 

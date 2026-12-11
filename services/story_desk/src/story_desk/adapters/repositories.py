@@ -14,7 +14,6 @@ from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, Member
 from contracts.published import Lead
-from contracts.versions import Version
 from models.port import Vector
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
@@ -22,6 +21,7 @@ from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 from story_desk.adapters.tables import SHARED, HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow
 from story_desk.domain.story import Story
+from story_desk.domain.versions import Version
 from story_desk.ports import Near, ReadyItem
 
 _LINE: Final = TypeAdapter(CheckedLine)
@@ -62,6 +62,8 @@ class SqlHeldItems:
             HeldEvidenceRow(
                 item_id=evidence.item_id,
                 version=evidence.revision,
+                source_title=storable(evidence.source_title.untrusted_str()),
+                source_title_since=evidence.source_title_since,
                 title=storable(evidence.title.untrusted_str()),
                 text=storable(evidence.text.untrusted_str()),
                 readable=evidence.readable,
@@ -117,6 +119,8 @@ def _evidence(row: HeldEvidenceRow) -> ItemEvidence:
         {
             "item_id": row.item_id,
             "revision": row.version,
+            "source_title": row.source_title,
+            "source_title_since": row.source_title_since,
             "title": row.title,
             "text": row.text,
             "readable": row.readable,

@@ -257,6 +257,8 @@ def evidence(
     return ItemEvidence(
         item_id=seen(name).item_id,
         revision=revision,
+        source_title=seen(name).title,
+        source_title_since=1,
         title=UntrustedText(title),
         text=UntrustedText(text if readable else ""),
         readable=readable,
@@ -320,21 +322,41 @@ async def test_the_same_events_make_the_same_story_in_an_empty_desk() -> None:
 
 
 @pytest.mark.parametrize(
-    "events",
+    ("events", "revision"),
     [
-        (seen(), evidence(), evidence(revision=2)),
-        (seen(), evidence(revision=2), evidence()),
-        (evidence(), evidence(revision=2), seen()),
-        (seen(), evidence(title="Ask @someone"), evidence(revision=2)),
+        ((seen(), evidence(), evidence(revision=2)), 1),
+        ((seen(), evidence(revision=2), evidence()), 2),
+        ((evidence(), evidence(revision=2), seen()), 2),
+        ((seen(), evidence(title="Ask @someone"), evidence(revision=2)), 2),
     ],
     ids=["in-order", "newer-first", "sighting-last", "waited-until-the-newer-one"],
 )
 async def test_an_items_first_story_has_one_id_whichever_text_founded_it(
-    desk: Desk, events: tuple[ItemSeen | ItemEvidence, ...]
+    desk: Desk, events: tuple[ItemSeen | ItemEvidence, ...], revision: int
 ) -> None:
-    """The order is the timing's: the hop has several events of a partition handled at once, and an item can wait."""
-    told = [story for event in events for story in await desk.take(event)]
-    assert [story.story_id for story in told] == [story_id_of(seen().item_id, 1, held=False)]
+    """The order is the timing's: the hop has several events of a partition handled at once, and an item can wait. The
+    member says which text it was: what comes later is compared with that."""
+    (story,) = [story for event in events for story in await desk.take(event)]
+    assert story.story_id == story_id_of(seen().item_id, 1, held=False)
+    assert [member.revision for member in story.members] == [revision]
+    held = await desk.story_of(seen().item_id)
+    assert held is not None
+    assert held.members == story.members
+
+
+async def test_a_page_without_a_title_of_its_own_is_headed_by_its_sources(desk: Desk) -> None:
+    await desk.take(seen())
+    named = evidence(title=" ", readable=False).model_copy(update={"source_title": UntrustedText("As listed")})
+    (story,) = await desk.take(named)
+    assert story.headline == "As listed"
+
+
+async def test_what_evidence_says_is_held_whole(desk: Desk) -> None:
+    said = evidence(revision=3).model_copy(update={"source_title_since": 2})
+    await desk.take(said)
+    ready = await desk.look(lambda scope: scope.held.ready(seen().item_id, arriving=seen()))
+    assert ready is not None
+    assert ready.evidence == said
 
 
 async def test_a_page_that_could_not_be_read_founds_a_story_by_its_title(desk: Desk) -> None:
@@ -394,7 +416,7 @@ async def test_what_the_source_says_is_held_with_the_sighting(desk: Desk) -> Non
     await desk.take(seen())
     ready = await desk.look(lambda scope: scope.held.ready(seen().item_id, arriving=evidence(readable=False)))
     assert ready is not None
-    assert (ready.revision, ready.readable) == (1, False)
+    assert ready.evidence == evidence(readable=False)
     said = ready.sighting
     assert said.title.untrusted_str() == "a <b>as listed</b>"
     assert said.excerpt is not None
@@ -531,7 +553,8 @@ class LaterRelease:
     """Places what ``LinkPlacer`` refuses, as a release that reads titles otherwise would."""
 
     async def place(self, item: ReadyItem, held_story: StoryId | None, attempt: int) -> Placement:
-        return await LinkPlacer().place(replace(item, title=UntrustedText("A title")), held_story, attempt)
+        readable = item.evidence.model_copy(update={"title": UntrustedText("A title")})
+        return await LinkPlacer().place(replace(item, evidence=readable), held_story, attempt)
 
 
 async def test_any_item_event_resumes_a_waiting_item(units: UnitOfWork[StoryDeskScope]) -> None:

@@ -81,7 +81,8 @@ class EntriesResult(WireModel):
 
 @final
 class PageResult(WireModel):
-    """An article's or a README's text. ``text`` is empty and ``readable`` false when extraction found no body."""
+    """An article's or a README's text. ``text`` is empty and ``readable`` false when extraction found no body. A
+    ``title`` is then given only when it is known to be the page's, never when it could be a sign-in wall's."""
 
     kind: Literal["article", "readme"]
     final_url: Url

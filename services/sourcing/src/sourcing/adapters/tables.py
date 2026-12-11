@@ -2,7 +2,7 @@
 
 ``reads`` (read_id pk, source_id, outcome, accepted, refused counts) · ``items`` (item_id pk, link unique, source_id,
 publisher) · ``sightings`` ((item_id, read_id) pk, title, excerpt) · ``evidence`` (item_id pk, revision, title, text,
-readable, fetched_at) · the shared tables."""
+readable, source_title, source_title_since, source_titles, fetched_at) · the shared tables."""
 
 from datetime import datetime
 from typing import Final
@@ -72,4 +72,8 @@ class EvidenceRow(SourcingBase, AuditMixin):
     title: Mapped[str] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text)
     readable: Mapped[bool]
+    source_title: Mapped[str] = mapped_column(Text)
+    source_title_since: Mapped[int]
+    source_titles: Mapped[dict[str, str]] = mapped_column(JSONB)
+    """What each source called the item at this revision, by the source's id."""
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

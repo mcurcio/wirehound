@@ -150,13 +150,13 @@ class _Desk:
         story = found(
             Member(
                 item_id=first.item_id,
-                revision=item.revision,
-                readable=item.readable,
+                revision=item.evidence.revision,
+                readable=item.evidence.readable,
                 source_id=first.source_id,
                 publisher=first.publisher,
                 link=first.link,
             ),
-            Lead(url=first.link, publisher=first.publisher, readable=item.readable),
+            Lead(url=first.link, publisher=first.publisher, readable=item.evidence.readable),
             headline,
             first.sighted_at,
             follows,

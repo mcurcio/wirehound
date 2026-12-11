@@ -1,5 +1,6 @@
 """Which sources are due, and which entries of a read become items."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -17,7 +18,9 @@ from sourcing.domain.items import (
     MAX_EXCERPT_BYTES,
     MAX_TITLE_BYTES,
     EntryRefusal,
-    HeldEvidence,
+    Evidence,
+    PageSaid,
+    SourceTitle,
     evidence_target,
     item_id_of,
     kept_text,
@@ -173,31 +176,76 @@ def test_what_a_source_says_of_an_entry_is_kept_to_a_bound() -> None:
     assert (second.title, second.excerpt) == (UntrustedText(""), None)
 
 
-def held(revision: int, title: str, text: str | None) -> HeldEvidence:
-    return HeldEvidence(revision, UntrustedText(title), UntrustedText(text or ""), readable=text is not None)
+def said(title: str, text: str | None) -> PageSaid:
+    """``text`` is ``None`` for a page that could not be read."""
+    return PageSaid(UntrustedText(title), UntrustedText(text or ""), readable=text is not None)
+
+
+A_SOURCE, ANOTHER = SourceId("a-source"), SourceId("another")
+
+
+def called(title: str, *, first: str | None = None, by: SourceId = A_SOURCE) -> SourceTitle:
+    return SourceTitle(by, first=UntrustedText(first or title), now=UntrustedText(title))
+
+
+def held(page: PageSaid, revision: int = 4) -> Evidence:
+    """Of an item its source called ``As listed`` from revision 2 on."""
+    listed = UntrustedText("As listed")
+    return Evidence(revision, page, listed, 2, {A_SOURCE: listed})
+
+
+READ, UNREAD = said("A title", "a text"), said("A title", None)
 
 
 @pytest.mark.parametrize(
-    ("before", "title", "text", "revision"),
+    ("before", "now", "moves"),
     [
-        (None, "Tool 1.2.304", None, 1),
-        (None, "Tool 1.2.304", "a text", 1),
-        (held(1, "Tool 1.2.304", "a text"), "Tool 1.2.304", "a text", None),
-        (held(1, "Tool 1.2.304", "a text"), "Tool 1.2.304", "another", 2),
-        (held(7, "Tool 1.2.304", "a text"), "Tool 1.2.305", "a text", 8),
-        (held(1, "A title", "a text"), "Another title", "a text", 2),
-        (held(1, "Tool 1.2.304", None), "Tool 1.2.304", "a text", 2),
-        (held(1, "Tool 1.2.304", None), "Tool 1.2.304", "", 2),
-        (held(1, "Tool 1.2.304", None), "Tool 1.2.305", None, 2),
-        (held(1, "Sign in", None), "Sign in, please", None, None),
-        (held(1, "Tool 1.2.304", None), "Sign in", None, None),
-        (held(1, "Tool 1.2.304", "a text"), "Sign in", None, None),
-        (held(1, "Tool 1.2.304", "a text"), "Tool 1.2.305", None, 2),
+        (READ, READ, False),
+        (READ, said("A title", "another"), True),
+        (READ, said("Another title", "a text"), True),
+        (READ, said("Sign in", None), False),
+        (UNREAD, READ, True),
+        (UNREAD, said("A title", ""), True),
+        (UNREAD, UNREAD, False),
+        (UNREAD, said("Tool 1.2.305", None), False),
     ],
 )
-def test_a_revision_counts_what_an_address_has_said(
-    before: HeldEvidence | None, title: str, text: str | None, revision: int | None
+def test_a_page_that_was_read_is_compared_whole_and_another_not_at_all(
+    before: PageSaid, now: PageSaid, moves: bool
 ) -> None:
-    """``text`` is ``None`` for a page that could not be read."""
-    given = UntrustedText(title), UntrustedText(text or "")
-    assert revision_of(*given, readable=text is not None, held=before) == revision
+    found = revision_of(now, [called("As listed")], held(before))
+    assert found == (replace(held(now), revision=5) if moves else None)
+
+
+@pytest.mark.parametrize(
+    ("titles", "source_title"),
+    [
+        ([called("As listed")], None),
+        ([called("Renamed")], "Renamed"),
+        ([called("Another's name", by=ANOTHER), called("As listed")], None),
+        ([called("Another's name", by=ANOTHER), called("Renamed")], "Renamed"),
+        ([called("Renamed", first="Another's name", by=ANOTHER), called("As listed")], "Renamed"),
+        ([called("Renamed later", first="x", by=ANOTHER), called("Renamed")], "Renamed later"),
+    ],
+    ids=["same", "renamed", "another-source", "not-the-other-sources", "renamed-before-any-fetch", "both"],
+)
+@pytest.mark.parametrize("now", [READ, said("Sign in", None)], ids=["read", "unread"])
+def test_a_sources_title_is_compared_with_its_own_last_one(
+    titles: list[SourceTitle], source_title: str | None, now: PageSaid
+) -> None:
+    found = revision_of(now, titles, held(READ))
+    if source_title is None:
+        assert found is None
+        return
+    assert found is not None
+    assert (found.revision, found.source_title_since) == (5, 5)
+    assert found.source_title == UntrustedText(source_title)
+    assert found.page == READ, "a page that cannot be read any more takes nothing away"
+    assert revision_of(now, titles, found) is None
+
+
+def test_the_first_revision_of_an_address_is_one_read_or_not() -> None:
+    titles = [called("Newest", by=ANOTHER), called("As listed")]
+    for page in (READ, UNREAD):
+        both = {ANOTHER: UntrustedText("Newest"), A_SOURCE: UntrustedText("As listed")}
+        assert revision_of(page, titles, None) == Evidence(1, page, UntrustedText("Newest"), 1, both)

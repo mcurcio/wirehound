@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, final
 
-from checked_line.untrusted import UntrustedText
 from contracts.ids import ItemId
 from contracts.internal.events import ArticleTarget, FetchDue, ItemEvidence, ItemSeen, ReadDue, ReadmeTarget, Tick
 from contracts.internal.fetch import (
@@ -23,18 +22,9 @@ from persistence.ports import Actor, EventCause, UnitOfWork
 from primitives.clock import Clock
 from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
-from sourcing.domain.items import (
-    MAX_TEXT_BYTES,
-    MAX_TITLE_BYTES,
-    AcceptedEntry,
-    evidence_target,
-    kept_text,
-    plan_sightings,
-)
+from sourcing.domain.items import AcceptedEntry, PageSaid, evidence_target, plan_sightings
 from sourcing.domain.sources import SourceConfig, fetch_of, next_read_of, read_id_of
 from sourcing.ports import (
-    EvidenceChanged,
-    EvidenceSame,
     FetcherPort,
     ReadFailed,
     ReadSucceeded,
@@ -165,8 +155,9 @@ class ReadDueHandler:
 
 
 class FetchDueHandler:
-    """``prepare``: fetch the article or README. ``apply``: save the evidence (``ItemEvidence`` when changed,
-    waiting work ``done``), or park it (trigger ``next_read_of`` the item's source) on a ``FetchError``."""
+    """``prepare``: fetch the article or README. ``apply``: save the evidence (``ItemEvidence`` when it is
+    a new revision; waiting work ``done``), or park it (trigger ``next_read_of`` the item's source) on a
+    ``FetchError``."""
 
     def __init__(self, fetcher: FetcherPort, emitter: Emitter, clock: Clock) -> None:
         self._fetcher = fetcher
@@ -200,22 +191,18 @@ class FetchDueHandler:
 
     async def _keep(self, event: Envelope[FetchDue], page: PageResult, scope: SourcingScope) -> Applied:
         item_id, fetched_at = event.data.item_id, self._clock.now()
-        title = kept_text(page.title, max_bytes=MAX_TITLE_BYTES)
-        text = kept_text(page.text, max_bytes=MAX_TEXT_BYTES) if page.readable else UntrustedText("")
-        saved = await scope.items.save_evidence(
-            item_id, title=title, text=text, readable=page.readable, fetched_at=fetched_at
-        )
+        saved = await scope.items.save_evidence(item_id, PageSaid.of(page), fetched_at=fetched_at)
         await scope.waiting.done(item_id)
-        match saved:
-            case EvidenceSame():
-                return Applied(emit=())
-            case EvidenceChanged(revision=revision):
-                evidence = ItemEvidence(
-                    item_id=item_id,
-                    revision=revision,
-                    title=title,
-                    text=text,
-                    readable=page.readable,
-                    fetched_at=fetched_at,
-                )
-                return Applied(emit=(self._emitter.emit(evidence, cause=event),))
+        if saved is None:
+            return Applied(emit=())
+        evidence = ItemEvidence(
+            item_id=item_id,
+            revision=saved.revision,
+            source_title=saved.source_title,
+            source_title_since=saved.source_title_since,
+            title=saved.page.title,
+            text=saved.page.text,
+            readable=saved.page.readable,
+            fetched_at=fetched_at,
+        )
+        return Applied(emit=(self._emitter.emit(evidence, cause=event),))

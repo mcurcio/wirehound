@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Final
 from uuid import UUID
 
 import pytest
@@ -15,10 +15,9 @@ from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, Member, StoryChanged
 from contracts.published import Lead
-from contracts.versions import versions_named
 from primitives.result import Ok
 from story_desk.domain.headline import cleaned_title
-from story_desk.domain.identity import story_id_of, text_arrival
+from story_desk.domain.identity import TextArrival, story_id_of, text_arrival
 from story_desk.domain.placement import (
     LineRefused,
     ModelFailed,
@@ -30,7 +29,6 @@ from story_desk.domain.placement import (
     reason_of,
 )
 from story_desk.domain.story import as_event, found, next_version, sighted
-from story_desk.ports import Near
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
 STORY = StoryId(UUID("01890000-0000-7000-8000-000000000001"))
@@ -149,54 +147,35 @@ def test_an_items_first_story_has_one_id_and_each_later_one_its_own() -> None:
 
 
 @pytest.mark.parametrize(
-    ("held", "arrived", "what"),
+    ("held", "arrived", "renamed_at", "apart", "what"),
     [
-        ((1, "Tool 1.2.304", False), (1, "Tool 1.2.304", False), "held"),
-        ((2, "Tool 1.2.304", True), (1, "Tool 1.2.304", False), "held"),
-        ((1, "Tool 1.2.304", False), (2, "Tool 1.2.304", True), "first-text"),
-        ((1, "A title", False), (4, "Another title", True), "first-text"),
-        ((1, "Tool 1.2.304", False), (2, "Tool 1.2.305", True), "another-text"),
-        ((1, "Tool 1.2.304", False), (2, "Tool 1.2.305", False), "another-text"),
-        ((1, "Tool 1.2.304", True), (2, "Tool 1.2.305", True), "another-text"),
-        ((1, "Tool 1.2.304", True), (2, "Tool 1.2.305", False), "another-text"),
-        ((2, "A title", True), (5, "A title", True), "another-text"),
+        (_member(1, readable=False), (1, False), 1, False, "held"),
+        (_member(2), (1, False), 1, False, "held"),
+        (_member(1, readable=False), (2, True), 1, False, "first-text"),
+        (_member(2, readable=False), (4, True), 2, False, "first-text"),
+        (_member(1, readable=False), (2, True), 2, False, "another-text"),
+        (_member(1, readable=False), (3, True), 2, False, "another-text"),
+        (_member(1, readable=False), (2, True), 1, True, "another-text"),
+        (_member(1, readable=False), (2, False), 2, False, "another-text"),
+        (_member(2), (5, True), 1, False, "another-text"),
     ],
 )
 def test_the_first_text_is_told_from_another_one(
-    held: tuple[int, str, bool], arrived: tuple[int, str, bool], what: Literal["held", "first-text", "another-text"]
+    held: Member, arrived: tuple[int, bool], renamed_at: int, apart: bool, what: TextArrival
 ) -> None:
-    """Each a revision, its title, and whether the page was read."""
-    revision, title, readable = arrived
+    """What arrived: a revision, and whether the page was read. ``renamed_at``: the revision of its source's title."""
+    revision, readable = arrived
     evidence = ItemEvidence(
         item_id=ITEM,
         revision=revision,
-        title=UntrustedText(title),
+        source_title=UntrustedText("Firefox 146"),
+        source_title_since=renamed_at,
+        title=UntrustedText(""),
         text=UntrustedText("a text" if readable else ""),
         readable=readable,
         fetched_at=NOW,
     )
-    apart = _near(held[1]).told_apart(versions_named(evidence.title))
-    assert text_arrival(_member(held[0], readable=held[2]), evidence, told_apart=apart) == what
-
-
-def _near(*titles: str) -> Near:
-    return Near(STORY, tuple(versions_named(UntrustedText(title)) for title in titles))
-
-
-@pytest.mark.parametrize(
-    ("titles", "apart"),
-    [
-        (("Tool 1.2.304",), True),
-        (("Tool 1.2.304", "Tool 1.2 is out"), True),
-        (("Tool 1.2 is out", "A new Tool", "Tool 1.2.304"), True),
-        (("Tool 1.2 is out", "A new Tool"), False),
-        (("Tool 1.2.305", "Tool 1.2 is out"), False),
-        (("A new Tool",), False),
-        ((), False),
-    ],
-)
-def test_a_story_is_told_apart_by_any_one_of_its_titles(titles: tuple[str, ...], apart: bool) -> None:
-    assert _near(*titles).told_apart(versions_named(UntrustedText("Tool 1.2.305"))) is apart
+    assert text_arrival(held, evidence, told_apart=apart) == what
 
 
 def test_a_restored_storys_version_is_above_what_consumers_hold() -> None:

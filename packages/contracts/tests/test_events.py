@@ -71,7 +71,9 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
     (
         ItemEvidence(
             item_id=ITEM,
-            revision=1,
+            revision=2,
+            source_title=UntrustedText("The title a source gives"),
+            source_title_since=1,
             title=UntrustedText("A <b>title</b>"),
             text=UntrustedText("line one\nline two é"),
             readable=True,
@@ -179,7 +181,8 @@ FIRST_RELEASE: tuple[tuple[EventType, dict[str, Any]], ...] = (
     ),
     (
         "news.item.evidence.v1",
-        {"itemId": ITEM, "revision": 1, "title": "A title", "text": "", "readable": False, "fetchedAt": AT},
+        {"itemId": ITEM, "revision": 1, "sourceTitle": "A title", "sourceTitleSince": 1}
+        | {"title": "", "text": "", "readable": False, "fetchedAt": AT},
     ),
     (
         "news.story.changed.v1",
@@ -230,11 +233,15 @@ def test_a_newer_senders_event_is_understood(event_type: EventType, data: dict[s
     assert model.model_validate_json(json.dumps(_with_more(data))) == model.model_validate_json(json.dumps(data))
 
 
-@pytest.mark.parametrize(("revision", "text", "readable"), [(0, "", True), (-1, "", False), (1, "a text", False)])
-def test_evidence_that_cannot_be_is_refused(revision: int, text: str, readable: bool) -> None:
-    fields = {"itemId": ITEM, "revision": revision, "title": "", "text": text, "readable": readable, "fetchedAt": AT}
+@pytest.mark.parametrize(
+    "wrong", [{"revision": 0}, {"readable": False}, {"sourceTitleSince": 0}, {"sourceTitleSince": 3}], ids=str
+)
+def test_evidence_that_cannot_be_is_refused(wrong: dict[str, Any]) -> None:
+    fields = {"itemId": ITEM, "revision": 2, "sourceTitle": "", "sourceTitleSince": 2}
+    fields |= {"title": "", "text": "a text", "readable": True, "fetchedAt": AT}
+    ItemEvidence.model_validate_json(json.dumps(fields))
     with pytest.raises(ValidationError):
-        ItemEvidence.model_validate_json(json.dumps(fields))
+        ItemEvidence.model_validate_json(json.dumps(fields | wrong))
 
 
 @pytest.mark.parametrize("name", ["sourcing", "another-reader", "reader2", "a" * 63])

@@ -60,6 +60,9 @@ def upgrade() -> None:
         sa.Column("title", sa.Text(), nullable=False),
         sa.Column("text", sa.Text(), nullable=False),
         sa.Column("readable", sa.Boolean(), nullable=False),
+        sa.Column("source_title", sa.Text(), nullable=False),
+        sa.Column("source_title_since", sa.Integer(), nullable=False),
+        sa.Column("source_titles", JSONB(), nullable=False),
         sa.Column("fetched_at", sa.DateTime(timezone=True), nullable=False),
         *_stamps("created", "updated"),
     )

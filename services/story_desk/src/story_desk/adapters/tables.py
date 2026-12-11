@@ -1,7 +1,8 @@
 """Story desk's tables (``story_desk/migrations``), all with audit columns: ``held_sightings`` ((item_id, read_id)
-pk) · ``held_evidence`` (item_id pk, version: the evidence's revision) · ``stories`` (story_id pk, version, headline,
-lead, first/last seen) · ``members`` ((story_id, item_id) pk, (item_id, revision) unique, readable, link) ·
-``story_vectors`` (story_id pk, vector, model, versions: a list per title; S2) · the shared tables."""
+pk) · ``held_evidence`` (item_id pk, version: the evidence's revision, source_title, title, text) · ``stories``
+(story_id pk, version, headline, lead, first/last seen) · ``members`` ((story_id, item_id) pk, (item_id, revision)
+unique, readable, link) · ``story_vectors`` (story_id pk, vector, model, versions: a list per title; S2) · the shared
+tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
@@ -44,6 +45,8 @@ class HeldEvidenceRow(StoryDeskBase, AuditMixin, VersionedMixin):
     __tablename__ = "held_evidence"
 
     item_id: Mapped[str] = mapped_column(primary_key=True)
+    source_title: Mapped[str]
+    source_title_since: Mapped[int]
     title: Mapped[str]
     text: Mapped[str]
     readable: Mapped[bool]

@@ -12,6 +12,8 @@ def upgrade() -> None:
     op.create_table(
         "held_evidence",
         sa.Column("item_id", sa.String(), nullable=False),
+        sa.Column("source_title", sa.String(), nullable=False),
+        sa.Column("source_title_since", sa.Integer(), nullable=False),
         sa.Column("title", sa.String(), nullable=False),
         sa.Column("text", sa.String(), nullable=False),
         sa.Column("readable", sa.Boolean(), nullable=False),

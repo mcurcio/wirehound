@@ -47,6 +47,8 @@ def test_an_invalid_payload_is_dead_lettered_and_the_partition_moves_on(stack: "
         ItemEvidence(
             item_id=item_id,
             revision=1,
+            source_title=valid.title,
+            source_title_since=1,
             title=UntrustedText("protocol-f/valid: a title"),
             text=UntrustedText("a text"),
             readable=True,

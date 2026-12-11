@@ -11,10 +11,9 @@ from urllib.parse import urlsplit
 
 from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText, storable
-from contracts.ids import Host, ItemId, Url
+from contracts.ids import Host, ItemId, SourceId, Url
 from contracts.internal.events import ArticleTarget, ReadmeTarget
-from contracts.internal.fetch import Entry, GitHubRepo
-from contracts.versions import told_apart, versions_named
+from contracts.internal.fetch import Entry, GitHubRepo, PageResult
 from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
@@ -132,25 +131,65 @@ def kept_text(text: UntrustedText, *, max_bytes: int) -> UntrustedText:
 
 @final
 @dataclass(frozen=True, slots=True)
-class HeldEvidence:
-    """What is held of an item's evidence, as far as the next revision depends on it."""
+class PageSaid:
+    """What a fetch found at an item's address, as evidence holds it."""
 
-    revision: int
     title: UntrustedText
     text: UntrustedText
     readable: bool
 
+    @classmethod
+    def of(cls, page: PageResult) -> "PageSaid":
+        return cls(
+            title=kept_text(page.title, max_bytes=MAX_TITLE_BYTES),
+            text=kept_text(page.text, max_bytes=MAX_TEXT_BYTES) if page.readable else UntrustedText(""),
+            readable=page.readable,
+        )
 
-def revision_of(title: UntrustedText, text: UntrustedText, *, readable: bool, held: HeldEvidence | None) -> int | None:
-    """The ``ItemEvidence.revision`` of what a fetch found, or ``None`` when the address says nothing new.
 
-    The first of an address is 1, read or not. After that a page that was read is compared whole, title and text. One
-    that could not be read changes nothing, unless its title names another version: an unreadable page's title is often
-    its sign-in wall's, and only a version says by itself that something new is there."""
+@final
+@dataclass(frozen=True, slots=True)
+class SourceTitle:
+    """What one source calls an item: in its first sighting of it, and in its newest."""
+
+    source_id: SourceId
+    first: UntrustedText
+    now: UntrustedText
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """What an item's address says at ``revision``. The fields are ``ItemEvidence``'s."""
+
+    revision: int
+    page: PageSaid
+    source_title: UntrustedText
+    source_title_since: int
+    source_titles: Mapping[SourceId, UntrustedText]
+    """What each source called it at this revision: the next title of a source is compared with its own last one."""
+
+
+def revision_of(page: PageSaid, called: Sequence[SourceTitle], held: Evidence | None) -> Evidence | None:
+    """The next revision of an address, or ``None`` when it says what it said. ``called``: each source's title for it,
+    the source that showed it last first.
+
+    The first of an address is 1, read or not. After that it notices a difference and never asks what it means, so
+    nothing is dropped here that could be news. Different is: a page that was read, when its title or text is not the
+    held one; and a source's title, when the same source gave another one before. Two sources call one thing by two
+    names, so their titles are not compared with each other. The title of a page that could not be read is not compared
+    either, and such a page never takes the place of a text."""
+    titles = {each.source_id: each.now for each in called}
     if held is None:
-        return 1
-    if readable:
-        new = not held.readable or (title, text) != (held.title, held.text)
-    else:
-        new = told_apart(versions_named(title), versions_named(held.title))
-    return held.revision + 1 if new else None
+        return Evidence(1, page, next(iter(titles.values()), UntrustedText("")), 1, titles)
+    renamed = [each.now for each in called if each.now != held.source_titles.get(each.source_id, each.first)]
+    if not renamed and (not page.readable or page == held.page):
+        return None
+    revision = held.revision + 1
+    return Evidence(
+        revision=revision,
+        page=held.page if held.page.readable and not page.readable else page,
+        source_title=renamed[0] if renamed else held.source_title,
+        source_title_since=revision if renamed else held.source_title_since,
+        source_titles=titles,
+    )

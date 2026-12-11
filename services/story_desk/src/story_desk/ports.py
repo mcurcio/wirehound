@@ -1,7 +1,7 @@
 """Story desk's ports (interfaces §8), and ``HeldItemRepository``: an item's sighting and its evidence are two events,
 so the first to come has to be kept until the other does."""
 
-from collections.abc import Sequence, Set
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol, final
@@ -10,11 +10,11 @@ from checked_line.line import CheckedLine
 from checked_line.untrusted import UntrustedText
 from contracts.ids import ItemId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen
-from contracts.versions import Version, told_apart
 from models.port import Vector
 from persistence.ports import TransactionScope, WaitingWork
 from story_desk.domain.placement import PlacementError, PlacementStep
 from story_desk.domain.story import Story
+from story_desk.domain.versions import Version
 
 
 @final
@@ -24,26 +24,25 @@ class ReadyItem:
 
     sighting: ItemSeen
     """The first one, by the time of the sighting."""
-    revision: int
-    """The evidence's: which of the things its address has said this is."""
-    title: UntrustedText
-    text: UntrustedText
-    readable: bool
+    evidence: ItemEvidence
+    """The newest."""
     last_sighted_at: datetime
     """An item can be seen again before its evidence comes (a fetch that failed first)."""
+
+    @property
+    def title(self) -> UntrustedText:
+        """What a headline is made from: the page's own title, or its source's when the page has none."""
+        own = self.evidence.title
+        return own if own.untrusted_str().strip() else self.evidence.source_title
 
     @classmethod
     def of(cls, sightings: Sequence[ItemSeen], evidence: Sequence[ItemEvidence]) -> "ReadyItem | None":
         """One item's sightings and evidence, in any order; ``None`` while either is missing."""
         if not sightings or not evidence:
             return None
-        newest = max(evidence, key=lambda each: each.revision)
         return cls(
             sighting=min(sightings, key=lambda seen: (seen.sighted_at, seen.read_id)),
-            revision=newest.revision,
-            title=newest.title,
-            text=newest.text,
-            readable=newest.readable,
+            evidence=max(evidence, key=lambda each: each.revision),
             last_sighted_at=max(seen.sighted_at for seen in sightings),
         )
 
@@ -88,12 +87,8 @@ class Near:
 
     story_id: StoryId
     versions: tuple[frozenset[Version], ...]
-    """The versions each title in it names, a set per title and never one set of them all: see :meth:`told_apart`."""
-
-    def told_apart(self, named: Set[Version]) -> bool:
-        """Whether a title naming ``named`` cannot be this story's news: one of its titles is about another version. One
-        is enough. A story of ``1.2.304`` that a looser title (``1.2``) has joined is still not ``1.2.305``'s."""
-        return any(told_apart(named, title) for title in self.versions)
+    """The versions each title in it names, its sources' and its pages', for ``story_desk.domain.versions.told_apart``:
+    a set per title, never one set of them all."""
 
 
 class MeaningIndex(Protocol):

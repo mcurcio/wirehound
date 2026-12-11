@@ -92,7 +92,7 @@ class ItemSeen(EventPayload):
 
 @final
 class ItemEvidence(EventPayload):
-    """State: the reply to a ``FetchDue``, what the item's address says now. Key: ``itemId``.
+    """State: what the item's address says now, by its page and by the source that shows it. Key: ``itemId``.
 
     The only payload carrying an original's text; ``items`` is read by the judging services only."""
 
@@ -100,22 +100,30 @@ class ItemEvidence(EventPayload):
     event_topic: ClassVar[LogicalTopic] = "items"
     item_id: ItemId
     revision: int = Field(ge=1)
-    """Counts what the address has said, from 1: one more each time a fetch finds that it says something else
-    (``sourcing.domain.items.revision_of``). A page that was read says its title and its text, so another one of either
-    is something else. Of a page that could not be read only a title is known: it is something else when it names
-    another version (``contracts.versions.told_apart``), and nothing new otherwise, so a page that can no longer be read
-    sends no event. Whether something else is news is Story desk's to decide."""
+    """Counts what the address has said, from 1: one more each time a fetch finds that anything it says is different
+    (``sourcing.domain.items.revision_of``): the title or the text of a page that was read, or the title a source gives
+    it. Nobody has asked yet what the difference means: whether it is news is Story desk's to decide."""
+    source_title: UntrustedText
+    """What a source calls the item: the title that changed last, so two sources that call it differently never take
+    turns here. Empty when the source gave none."""
+    source_title_since: int = Field(ge=1)
+    """The revision that brought ``source_title``. Later than a story's :attr:`Member.revision`, the source has renamed
+    the item since, and a text that comes with it is not simply the first one."""
     title: UntrustedText
+    """The page's own; empty when it has none that can be trusted. A page that cannot be read any more keeps the title
+    and the text it had."""
     text: UntrustedText
-    """Capped (placeholder 256 KiB) below the broker's message limit; empty when the page could not be read."""
+    """Capped (placeholder 256 KiB) below the broker's message limit; empty when the page could never be read."""
     readable: bool
     """Whether ``text`` was read. With :attr:`Member.readable` it tells the first text of an address from another."""
     fetched_at: Instant
 
     @model_validator(mode="after")
-    def _a_text_was_read(self) -> Self:
+    def _holds_together(self) -> Self:
         if not self.readable and self.text.untrusted_str():
             raise ValueError("a page that could not be read has no text")
+        if self.source_title_since > self.revision:
+            raise ValueError("a title cannot be newer than the revision it is in")
         return self
 
     def subject(self) -> str:
@@ -134,7 +142,7 @@ class Member(WireModel):
     revision: int = Field(ge=1)
     """``ItemEvidence.revision`` of the newest of the item this story holds."""
     readable: bool
-    """Whether that was a text. ``False``: the item is here by its title alone, so a text that arrives is its first."""
+    """Whether that was a text. ``False``: the item is here by its titles alone."""
     source_id: SourceId
     publisher: Host
     link: CheckedLink

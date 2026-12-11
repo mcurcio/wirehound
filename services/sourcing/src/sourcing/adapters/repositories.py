@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import TypeAdapter
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checked_line.link import CheckedLink
@@ -16,8 +16,8 @@ from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
 from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
-from sourcing.domain.items import HeldEvidence, revision_of
-from sourcing.ports import EvidenceChanged, EvidenceSame, ReadFailed, ReadSucceeded, StoredItem
+from sourcing.domain.items import Evidence, PageSaid, SourceTitle, revision_of
+from sourcing.ports import ReadFailed, ReadSucceeded, StoredItem
 
 _LINK: TypeAdapter[CheckedLink] = TypeAdapter(CheckedLink)
 """A link read back is checked again, as every stored checked value is."""
@@ -110,28 +110,48 @@ class SqlItemRepository:
             return "held"
         return "again" if created is None else "first"
 
-    async def save_evidence(
-        self, item_id: ItemId, *, title: UntrustedText, text: UntrustedText, readable: bool, fetched_at: datetime
-    ) -> EvidenceChanged | EvidenceSame:
-        held = await self._session.get(EvidenceRow, item_id)
-        kept = (
-            None
-            if held is None
-            else HeldEvidence(held.revision, UntrustedText(held.title), UntrustedText(held.text), held.readable)
-        )
-        revision = revision_of(title, text, readable=readable, held=kept)
-        if revision is None:
-            return EvidenceSame()
-        if held is None:
-            held = EvidenceRow(item_id=item_id)
-            self._session.add(held)
-        held.revision = revision
-        held.title = title.untrusted_str()
-        held.text = text.untrusted_str()
-        held.readable = readable
-        held.fetched_at = fetched_at
+    async def save_evidence(self, item_id: ItemId, page: PageSaid, *, fetched_at: datetime) -> Evidence | None:
+        row = await self._session.get(EvidenceRow, item_id)
+        new = revision_of(page, await self._called(item_id), None if row is None else _evidence(row))
+        if new is None:
+            return None
+        if row is None:
+            row = EvidenceRow(item_id=item_id)
+            self._session.add(row)
+        row.revision = new.revision
+        row.title = new.page.title.untrusted_str()
+        row.text = new.page.text.untrusted_str()
+        row.readable = new.page.readable
+        row.source_title = new.source_title.untrusted_str()
+        row.source_title_since = new.source_title_since
+        row.source_titles = {source_id: title.untrusted_str() for source_id, title in new.source_titles.items()}
+        row.fetched_at = fetched_at
         await self._session.flush()
-        return EvidenceChanged(revision=revision)
+        return new
+
+    async def _called(self, item_id: ItemId) -> list[SourceTitle]:
+        """By the time of the sighting, and of one moment by the read, whose id ends in its time."""
+        row, when = SightingRow, (SightingRow.sighted_at, SightingRow.read_id)
+        of_item = select(row.source_id, row.title, *when).where(row.item_id == item_id).ext(distinct_on(row.source_id))
+        newest = (
+            await self._session.execute(of_item.order_by(row.source_id, *(column.desc() for column in when)))
+        ).all()
+        oldest = (await self._session.execute(of_item.order_by(row.source_id, *when))).all()
+        first = {source_id: title for source_id, title, *_ in oldest}
+        return [
+            SourceTitle(SourceId(source_id), first=UntrustedText(first[source_id]), now=UntrustedText(title))
+            for source_id, title, *_ in sorted(newest, key=lambda seen: (seen.sighted_at, seen.read_id), reverse=True)
+        ]
+
+
+def _evidence(row: EvidenceRow) -> Evidence:
+    return Evidence(
+        revision=row.revision,
+        page=PageSaid(UntrustedText(row.title), UntrustedText(row.text), row.readable),
+        source_title=UntrustedText(row.source_title),
+        source_title_since=row.source_title_since,
+        source_titles={SourceId(source_id): UntrustedText(title) for source_id, title in row.source_titles.items()},
+    )
 
 
 class SqlSourcingScope:
