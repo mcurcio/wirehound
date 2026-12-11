@@ -63,8 +63,12 @@ def _entries(text: str) -> Iterator[tuple[int, SourceConfig]]:
         for node in _entry_nodes(loader.get_single_node()):
             line = _line(node)
             try:
+                given = loader.construct_object(node, deep=True)
+            except ValueError as error:  # PyYAML's own, for what is written like a date and is none
+                raise _BadEntry(line, "a value is written like a date or a number, and is neither") from error
+            try:
                 # Strict: a quoted number or a ``yes`` is a typo here, not a number.
-                source = SourceConfig.model_validate(loader.construct_object(node, deep=True), strict=True)
+                source = SourceConfig.model_validate(given, strict=True)
             except ValidationError as error:
                 raise _BadEntry(line, _summary(error)) from error
             if (unread := _not_read_yet(source)) is not None:

@@ -56,6 +56,8 @@ def load_consumers(path: Path) -> tuple[ConsumerCredential, ...]:
         problems = error.errors(include_url=False, include_context=False, include_input=False)
         shown = "; ".join(f"{'.'.join(map(str, each['loc'])) or 'file'}: {each['msg']}" for each in problems)
         raise ConsumersFileError(f"{path}: {shown}") from None
+    except ValueError:  # PyYAML's own, for what is written like a date and is none; the ones above are kinds of it
+        raise ConsumersFileError(f"{path}: a value is written like a date or a number, and is neither") from None
 
 
 class ConfiguredConsumers:

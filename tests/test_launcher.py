@@ -72,6 +72,8 @@ def test_unusable_settings_are_named_and_never_shown(
         ("sourcing", "SOURCING_SOURCE_LIST", None, "{file}: cannot be read: "),
         ("consumer-api", "CONSUMER_API_CONSUMERS_FILE", "- {name: a, password: hunter2}\n", "{file}: 0.scope: "),
         ("consumer-api", "CONSUMER_API_CONSUMERS_FILE", None, "{file}: cannot be read: "),
+        ("sourcing", "SOURCING_SOURCE_LIST", "sources:\n  - id: 2026-99-99\n", "{file}:2: "),
+        ("consumer-api", "CONSUMER_API_CONSUMERS_FILE", "- {name: 2026-99-99, password: hunter2}\n", "{file}: "),
         (
             "consumer-api",
             "CONSUMER_API_CONSUMERS_FILE",
@@ -79,7 +81,15 @@ def test_unusable_settings_are_named_and_never_shown(
             "two consumers have one name",
         ),
     ],
-    ids=["bad-sources", "no-sources", "bad-consumers", "no-consumers", "one-name-twice"],
+    ids=[
+        "bad-sources",
+        "no-sources",
+        "bad-consumers",
+        "no-consumers",
+        "sources-no-date",
+        "consumers-no-date",
+        "one-name-twice",
+    ],
 )
 def test_an_unusable_file_is_told_in_one_line(
     service: str,
