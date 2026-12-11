@@ -1,0 +1,11 @@
+# What to read. `<cli> check-sources <file>` checks a list; a bad entry also stops Sourcing's start, with its line.
+#
+# every_minutes   read when the minutes since 1970-01-01T00:00Z divide by it (1440: daily at 00:00 UTC, 60: on the hour)
+# link            which link an item keeps: `repo` a GitHub repository, whose text is its README
+sources:
+  - id: github-trending
+    url: https://github.com/trending
+    kind: listing
+    extractor: github-trending
+    link: repo
+    every_minutes: 60

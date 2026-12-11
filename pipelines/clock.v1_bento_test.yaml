@@ -1,0 +1,18 @@
+tests:
+  - name: a tick names its minute and carries the envelope as headers
+    input_batch:
+      - json_content: { fired: "2026-03-01T09:30:00.004Z" }
+    output_batches:
+      - - json_equals: { slot: "2026-03-01T09:30:00Z" }
+          metadata_equals:
+            ce_source: clock
+            ce_type: news.tick.v1
+            ce_subject: tick
+            ce_time: "2026-03-01T09:30:00.004Z"
+          bloblang: 'metadata("ce_id").length() == 36'
+
+  - name: a clock that fires a moment early still names the minute it fired for
+    input_batch:
+      - json_content: { fired: "2026-03-01T09:29:59.998Z" }
+    output_batches:
+      - - json_equals: { slot: "2026-03-01T09:30:00Z" }

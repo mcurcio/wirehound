@@ -1,0 +1,14 @@
+[project]
+name = "contracts"
+version = "0.0.0"
+description = "The protocol between services, the published language and the inside events"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "primitives",
+    "checked-line",
+    "pydantic==2.14.4",
+]
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"

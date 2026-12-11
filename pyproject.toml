@@ -1,0 +1,370 @@
+[project]
+# The project's name lives here and in [project.scripts] only: a rename is this file.
+name = "wirehound"
+version = "0.0.0"
+description = "Collects news from public sources, folds repeats into stories and publishes a feed"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "sourcing",
+    "fetcher",
+    "story-desk",
+    "consumer-api",
+    "uvicorn==0.56.0",
+]
+
+[project.scripts]
+wirehound = "launcher:main"
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "hypothesis==6.170.40",
+    "import-linter==2.17",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+    "pytest-timeout==2.4.0",
+    "pytest-xdist==3.8.0",
+    "ruff==0.17.6",
+    "testcontainers[postgres]==4.15.0",
+    "types-pyyaml==6.0.12.20261206",
+]
+
+[tool.uv]
+required-version = ">=0.8.18"
+
+[tool.uv.workspace]
+members = ["packages/*", "services/*"]
+
+[tool.uv.sources]
+primitives = { workspace = true }
+checked-line = { workspace = true }
+contracts = { workspace = true }
+events = { workspace = true }
+persistence = { workspace = true }
+models = { workspace = true }
+observability = { workspace = true }
+sourcing = { workspace = true }
+fetcher = { workspace = true }
+story-desk = { workspace = true }
+consumer-api = { workspace = true }
+
+[tool.uv.build-backend]
+# The import name stays neutral, so renaming the project never touches code.
+module-name = "launcher"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+src = ["src", "packages/*/src", "services/*/src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "S", "PT", "C4", "PIE", "RET", "TID", "TC", "ASYNC"]
+ignore = [
+    "TC001", # runtime imports of our own types: Pydantic and FastAPI resolve annotations at runtime
+    "TC002",
+    "TC003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+"**/tests/**" = ["S101"]
+# The one clock: the only place that may read the system time or mint ids.
+"packages/primitives/src/primitives/clock.py" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"datetime.datetime.now".msg = "read the time from primitives.clock.Clock (injected), never the system clock"
+"datetime.datetime.utcnow".msg = "read the time from primitives.clock.Clock (injected), never the system clock"
+"datetime.datetime.today".msg = "read the time from primitives.clock.Clock (injected), never the system clock"
+"datetime.date.today".msg = "read the time from primitives.clock.Clock (injected), never the system clock"
+"time.time".msg = "read the time from primitives.clock.Clock (injected), never the system clock"
+"uuid.uuid4".msg = "mint ids with primitives.clock.Clock.new_id (UUIDv7), never uuid4"
+"uuid6".msg = "mint ids with primitives.clock.Clock.new_id"
+# Bento holds every Kafka login: no app speaks Kafka (tech §2, design rule 1).
+"confluent_kafka".msg = "apps never speak Kafka: the hop (pipelines/hop.v1.yaml) carries every event"
+"aiokafka".msg = "apps never speak Kafka: the hop (pipelines/hop.v1.yaml) carries every event"
+"kafka".msg = "apps never speak Kafka: the hop (pipelines/hop.v1.yaml) carries every event"
+"faststream".msg = "apps never speak Kafka: the hop (pipelines/hop.v1.yaml) carries every event"
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+explicit_package_bases = true
+mypy_path = [
+    "src",
+    "packages/primitives/src",
+    "packages/checked_line/src",
+    "packages/contracts/src",
+    "packages/observability/src",
+    "packages/persistence/src",
+    "packages/events/src",
+    "packages/models/src",
+    "services/sourcing/src",
+    "services/fetcher/src",
+    "services/story_desk/src",
+    "services/consumer_api/src",
+]
+files = ["src", "packages", "services", "tests"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+# These parsers ship no type information; each is imported by exactly one Fetcher adapter module.
+module = ["feedparser", "feedparser.*", "trafilatura", "trafilatura.*", "feedgen", "feedgen.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "packages", "services"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
+xfail_strict = true
+timeout = 60
+
+# Import contracts, enforced by `lint-imports` (CI). Pure modules (every `domain`, `ports` and `app`, and the shared
+# packages' port modules) may not reach any I/O or wire library, even indirectly; only adapters and the persistence
+# adapter import SQLAlchemy or httpx; only the Fetcher parses outside markup; no module imports a Kafka client
+# (ruff TID251 bans those imports too).
+[tool.importlinter]
+root_packages = [
+    "launcher",
+    "primitives",
+    "checked_line",
+    "contracts",
+    "observability",
+    "persistence",
+    "events",
+    "models",
+    "sourcing",
+    "fetcher",
+    "story_desk",
+    "consumer_api",
+]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+id = "shared-layers"
+name = "shared packages: events > persistence | models > observability > contracts > checked_line > primitives"
+type = "layers"
+layers = [
+    "events",
+    "persistence | models",
+    "observability",
+    "contracts",
+    "checked_line",
+    "primitives",
+]
+
+[[tool.importlinter.contracts]]
+id = "shared-not-services"
+name = "no shared package imports a service or the launcher"
+type = "forbidden"
+source_modules = ["primitives", "checked_line", "contracts", "observability", "persistence", "events", "models"]
+forbidden_modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "launcher"]
+
+[[tool.importlinter.contracts]]
+id = "services-independent"
+name = "no service imports another"
+type = "independence"
+modules = ["sourcing", "fetcher", "story_desk", "consumer_api"]
+
+[[tool.importlinter.contracts]]
+id = "sourcing-layers"
+name = "sourcing: main > adapters > app > ports > domain"
+type = "layers"
+containers = ["sourcing"]
+layers = ["main", "adapters", "app", "ports", "domain"]
+
+[[tool.importlinter.contracts]]
+id = "fetcher-layers"
+name = "fetcher: main > adapters > app > ports > domain"
+type = "layers"
+containers = ["fetcher"]
+layers = ["main", "adapters", "app", "ports", "domain"]
+
+[[tool.importlinter.contracts]]
+id = "story-desk-layers"
+name = "story_desk: main > adapters > app > ports > domain"
+type = "layers"
+containers = ["story_desk"]
+layers = ["main", "adapters", "app", "ports", "domain"]
+
+[[tool.importlinter.contracts]]
+id = "consumer-api-layers"
+name = "consumer_api: main > adapters > app > ports > domain"
+type = "layers"
+containers = ["consumer_api"]
+layers = ["main", "adapters", "app", "ports", "domain"]
+
+[[tool.importlinter.contracts]]
+id = "pure-no-io"
+name = "domain, ports, app and the shared port modules reach no I/O or wire library, even indirectly"
+type = "forbidden"
+source_modules = [
+    "primitives.result",
+    "checked_line",
+    "contracts",
+    "persistence.ports",
+    "models.port",
+    "observability.port",
+    "events.handler",
+    "events.emitter",
+    "sourcing.domain",
+    "sourcing.ports",
+    "sourcing.app",
+    "fetcher.domain",
+    "fetcher.ports",
+    "fetcher.app",
+    "story_desk.domain",
+    "story_desk.ports",
+    "story_desk.app",
+    "consumer_api.domain",
+    "consumer_api.ports",
+    "consumer_api.app",
+]
+forbidden_modules = [
+    "sqlalchemy",
+    "psycopg",
+    "alembic",
+    "pgvector",
+    "httpx",
+    "fastapi",
+    "starlette",
+    "uvicorn",
+    "openai",
+    "langfuse",
+    "prometheus_client",
+    "feedparser",
+    "trafilatura",
+    "selectolax",
+    "feedgen",
+    "yaml",
+    "pydantic_settings",
+    "uuid6",
+    "persistence.sqlalchemy",
+    "events.intake",
+    "observability.http",
+    "observability.langfuse",
+    "models.openai_compatible",
+]
+
+[[tool.importlinter.contracts]]
+id = "db-in-adapters"
+name = "only the persistence adapter and service adapters import the database libraries"
+type = "forbidden"
+source_modules = [
+    "launcher",
+    "primitives",
+    "checked_line",
+    "contracts",
+    "observability",
+    "events",
+    "models",
+    "persistence.ports",
+    "sourcing.domain",
+    "sourcing.ports",
+    "sourcing.app",
+    "sourcing.main",
+    "fetcher",
+    "story_desk.domain",
+    "story_desk.ports",
+    "story_desk.app",
+    "story_desk.main",
+    "consumer_api.domain",
+    "consumer_api.ports",
+    "consumer_api.app",
+    "consumer_api.main",
+]
+forbidden_modules = ["sqlalchemy", "psycopg", "alembic", "pgvector"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+id = "http-client-in-adapters"
+name = "only adapters import httpx"
+type = "forbidden"
+source_modules = [
+    "launcher",
+    "primitives",
+    "checked_line",
+    "contracts",
+    "observability",
+    "persistence",
+    "events",
+    "models.port",
+    "sourcing.domain",
+    "sourcing.ports",
+    "sourcing.app",
+    "sourcing.main",
+    "fetcher.domain",
+    "fetcher.ports",
+    "fetcher.app",
+    "fetcher.main",
+    "story_desk",
+    "consumer_api",
+]
+forbidden_modules = ["httpx"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+id = "markup-only-in-fetcher"
+name = "outside markup is parsed only in the Fetcher"
+type = "forbidden"
+source_modules = [
+    "launcher",
+    "primitives",
+    "checked_line",
+    "contracts",
+    "observability",
+    "persistence",
+    "events",
+    "models",
+    "sourcing",
+    "story_desk",
+    "consumer_api",
+]
+forbidden_modules = ["feedparser", "trafilatura", "selectolax", "lxml", "bs4"]
+
+[[tool.importlinter.contracts]]
+id = "fetcher-isolated"
+name = "the Fetcher holds no event route and no database: it never imports events or persistence"
+type = "forbidden"
+source_modules = ["fetcher"]
+forbidden_modules = ["events", "persistence", "models"]
+
+[[tool.importlinter.contracts]]
+id = "witness-private"
+name = "only checked_line's constructors hold the witness"
+type = "forbidden"
+source_modules = [
+    "launcher",
+    "primitives",
+    "contracts",
+    "observability",
+    "persistence",
+    "events",
+    "models",
+    "sourcing",
+    "fetcher",
+    "story_desk",
+    "consumer_api",
+]
+forbidden_modules = ["checked_line._witness"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+id = "published-not-internal"
+name = "the published language does not depend on inside contracts"
+type = "forbidden"
+source_modules = ["contracts.published", "contracts.ids"]
+forbidden_modules = ["contracts.internal", "contracts.protocol"]

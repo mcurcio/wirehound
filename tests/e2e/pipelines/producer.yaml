@@ -1,0 +1,18 @@
+# One post, one event; answered once the broker has it.
+input:
+  http_server:
+    path: /events
+    sync_response: { status: "200" }
+pipeline:
+  processors:
+    - mapping: |
+        meta = this.headers.assign({"to": this.topic, "key": this.key})
+        root = this.data
+output:
+  kafka_franz:
+    seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
+    topic: '${! @to }'
+    key: '${! @key }'
+    metadata: { include_prefixes: ["ce_"] }
+    tls: { enabled: true, root_cas_file: "${KAFKA_CA_CERT}" }
+    sasl: [{ mechanism: "${KAFKA_SASL_MECHANISM}", username: "${KAFKA_USERNAME}", password: "${KAFKA_PASSWORD}" }]

@@ -1,0 +1,138 @@
+# Every check, on every pull request and on every push to main. Nothing here publishes: no job has a secret or a login.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request cancels the run before it; every push to main is checked to the end.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.8.18 # the one the Dockerfile builds with
+      - &sync # with the Python that .python-version names
+        run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *uv
+      - *sync
+      - run: uv run mypy
+
+  imports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *uv
+      - *sync
+      - run: uv run lint-imports
+
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *uv
+      - *sync
+      # Ahead of the tests: a slow registry would use up the first test's time limit.
+      - name: Pull the test database
+        run: docker pull --quiet "$(uv run python -c 'from persistence.testing.postgres import POSTGRES_IMAGE as i; print(i)')"
+      - run: uv run pytest -n 4 --ignore tests/e2e
+
+  pipelines:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - name: Lint and test the pipeline files
+        run: |
+          bento() {
+            docker run --rm --env-file pipelines/lint.env --volume "$PWD/pipelines:/pipelines:ro" \
+              "$(cat pipelines/BENTO_IMAGE)" "$@"
+          }
+          bento lint /pipelines/hop.v1.yaml /pipelines/clock.v1.yaml
+          bento test /pipelines/...
+
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *uv
+      - *sync
+      - name: Pull the stack's images
+        run: |
+          grep -ohE '[a-z][a-z0-9./-]*:[A-Za-z0-9.-]+@sha256:[0-9a-f]{64}' compose.yaml pipelines/BENTO_IMAGE |
+            sort -u | xargs -n 1 -P 3 docker pull --quiet
+      - name: Run the end-to-end tests
+        id: tests
+        timeout-minutes: 20
+        run: |
+          # The tests remove the stack when they end, also when it never became healthy. So what each container did and
+          # wrote is recorded while it runs, for the step below.
+          record() {
+            docker events --filter type=container \
+              --filter event=start --filter event=health_status --filter event=oom --filter event=die \
+              --format '{{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}' |
+              while read -r name state; do
+                echo "$(date +%T) $name $state" >>"$RUNNER_TEMP/record/states"
+                if [[ $state == start* ]]; then
+                  docker logs --follow --timestamps "$name" >"$RUNNER_TEMP/record/$name.log" 2>&1 &
+                fi
+              done
+          }
+          mkdir "$RUNNER_TEMP/record"
+          touch "$RUNNER_TEMP/record/states"
+          record >"$RUNNER_TEMP/record/recorder" 2>&1 &
+          # Short tracebacks: the long ones print the arguments of calls, and some of those are passwords.
+          uv run pytest tests/e2e --tb=short --basetemp="$RUNNER_TEMP/pytest"
+      - name: Print the containers' states and logs
+        if: failure() && steps.tests.outcome == 'failure'
+        run: |
+          # A password can reach a log in one way: Postgres quotes a statement that fails, and its first start sets the
+          # logins' passwords. These lines have GitHub hide every password of the stack.
+          while IFS='=' read -r _ secret; do
+            echo "::add-mask::$secret"
+          done < <(cat "$RUNNER_TEMP"/pytest/stack*/secrets.env)
+          # In time order: started, healthy or not, out of memory, and died with which status.
+          cat "$RUNNER_TEMP/record/recorder" "$RUNNER_TEMP/record/states"
+          docker ps --all
+          for log in "$RUNNER_TEMP"/record/*.log; do
+            echo "::group::$(basename "$log" .log)"
+            cat "$log"
+            echo "::endgroup::"
+          done
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - run: docker build .

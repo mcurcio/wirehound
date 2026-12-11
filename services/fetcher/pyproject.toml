@@ -1,0 +1,23 @@
+[project]
+name = "fetcher"
+version = "0.0.0"
+description = "Fetcher: fetches and parses public pages; holds no credential"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "primitives",
+    "checked-line",
+    "contracts",
+    "observability",
+    "fastapi==0.166.0",
+    "httpx==0.29.0",
+    "feedparser==6.0.14",
+    "trafilatura==2.4.0",
+    "selectolax==1.0.2",
+    "pydantic-settings==2.16.4",
+    "prometheus-client==0.26.0",
+    "pydantic==2.14.4",
+]
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"

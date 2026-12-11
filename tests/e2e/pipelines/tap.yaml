@@ -1,0 +1,14 @@
+input:
+  kafka_franz:
+    seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
+    topics: ["${TAP_TOPICS}"]
+    consumer_group: "" # none: it reads every partition from the start, and Bento refuses a file without the field
+    tls: { enabled: true, root_cas_file: "${KAFKA_CA_CERT}" }
+    sasl: [{ mechanism: "${KAFKA_SASL_MECHANISM}", username: "${KAFKA_USERNAME}", password: "${KAFKA_PASSWORD}" }]
+pipeline:
+  processors:
+    - mapping: 'root = {"tapped": content().string(), "headers": @}'
+output:
+  stdout: {}
+logger:
+  level: ERROR

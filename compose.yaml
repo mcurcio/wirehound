@@ -1,0 +1,220 @@
+# The whole service on one machine: Kafka, Postgres, the four apps, and one Bento per hop plus the clock.
+# `examples/setup.sh` first (it makes the passwords and certificates), then:
+#
+#   docker compose --env-file local/.env up -d --build --wait
+name: news
+
+x-kafka-login: &kafka-login
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9093
+  KAFKA_USERNAME: &kafka-user pipelines
+  KAFKA_PASSWORD: &kafka-password ${KAFKA_PASSWORD:?run examples/setup.sh first}
+  KAFKA_SASL_MECHANISM: SCRAM-SHA-512
+  KAFKA_CA_CERT: /certs/ca.pem
+
+x-topics: &topics
+  KAFKA_TOPIC_READS: reads
+  KAFKA_TOPIC_ITEMS: items
+  KAFKA_TOPIC_STORIES: stories
+  KAFKA_TOPIC_DEAD_LETTER: dead-letter
+
+x-pipeline: &pipeline
+  image: ${BENTO_IMAGE:?run examples/setup.sh first}
+  user: "65534:65534"
+  restart: unless-stopped
+  volumes:
+    - ./pipelines:/pipelines:ro
+    - ${STACK_DIR}/certs/ca.pem:/certs/ca.pem:ro
+
+x-hop: &hop
+  <<: *pipeline
+  command: ["-c", "/pipelines/hop.v1.yaml"]
+  networks: [kafka, events]
+  depends_on:
+    topics: { condition: service_completed_successfully }
+
+x-app: &app
+  build: .
+  image: ${COMPOSE_PROJECT_NAME}-app
+  restart: unless-stopped
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+    interval: 10s
+    timeout: 5s
+    start_period: 60s
+    start_interval: 1s
+
+x-migration: &migration
+  build: .
+  image: ${COMPOSE_PROJECT_NAME}-app
+  networks: [data]
+  depends_on:
+    postgres: { condition: service_healthy }
+
+services:
+  kafka:
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+    entrypoint: ["/bin/bash", "/example/broker.sh"]
+    restart: unless-stopped
+    environment:
+      KAFKA_USERNAME: *kafka-user
+      KAFKA_PASSWORD: *kafka-password
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      - ./examples/kafka:/example:ro
+      - ${STACK_DIR}/certs:/certs:ro
+      - kafka:/var/lib/kafka/data
+    networks: [kafka]
+    healthcheck:
+      test: [CMD, bash, -c, "</dev/tcp/localhost/9093"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 1s
+
+  topics:
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+    entrypoint: ["/bin/bash", "/example/topics.sh"]
+    command: [reads, items, stories, dead-letter]
+    environment: *kafka-login
+    volumes:
+      - ./examples/kafka:/example:ro
+      - ${STACK_DIR}/certs/ca.pem:/certs/ca.pem:ro
+    networks: [kafka]
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      SOURCING_DATABASE_PASSWORD: ${SOURCING_DATABASE_PASSWORD}
+      STORY_DESK_DATABASE_PASSWORD: ${STORY_DESK_DATABASE_PASSWORD}
+      CONSUMER_API_DATABASE_PASSWORD: ${CONSUMER_API_DATABASE_PASSWORD}
+    volumes:
+      - ./examples/postgres:/docker-entrypoint-initdb.d:ro
+      - postgres:/var/lib/postgresql
+    networks: [data]
+    healthcheck:
+      # Over TCP: the server that runs the first-start scripts answers on its socket only.
+      test: [CMD, pg_isready, --host=127.0.0.1, --username=postgres]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 1s
+
+  sourcing-migrate:
+    <<: *migration
+    command: [migrate, sourcing]
+    environment:
+      SOURCING_DATABASE_URL: &sourcing-database postgresql+psycopg://sourcing:${SOURCING_DATABASE_PASSWORD}@postgres/sourcing
+
+  story-desk-migrate:
+    <<: *migration
+    command: [migrate, story-desk]
+    environment:
+      STORY_DESK_DATABASE_URL: &story-desk-database postgresql+psycopg://story_desk:${STORY_DESK_DATABASE_PASSWORD}@postgres/story_desk
+
+  consumer-api-migrate:
+    <<: *migration
+    command: [migrate, consumer-api]
+    environment:
+      CONSUMER_API_DATABASE_URL: &consumer-api-database postgresql+psycopg://consumer_api:${CONSUMER_API_DATABASE_PASSWORD}@postgres/consumer_api
+
+  sourcing:
+    <<: *app
+    command: [serve, sourcing, --host, 0.0.0.0]
+    environment:
+      SOURCING_DATABASE_URL: *sourcing-database
+      SOURCING_HOP_TOKEN: ${SOURCING_HOP_TOKEN}
+      SOURCING_FETCHER_URL: http://fetcher:8000
+      SOURCING_SOURCE_LIST: /config/sources.yaml
+    volumes:
+      - ${SOURCE_LIST:-./examples/sources.yaml}:/config/sources.yaml:ro
+    networks: [events, data, fetch]
+    depends_on:
+      sourcing-migrate: { condition: service_completed_successfully }
+
+  # Reads whatever address a source or a page names, and refuses none, so it holds no secret and shares no network with
+  # Kafka or a database. What else it can reach (this machine, the network it is on) is the operator's to restrict.
+  fetcher:
+    <<: *app
+    command: [serve, fetcher, --host, 0.0.0.0]
+    environment:
+      FETCHER_USER_AGENT: ${FETCHER_USER_AGENT:-news-reader/0 (a private feed reader)}
+    # For the app and the two pages it reads at a time, each in a process of its own that gets 384 MB and no more.
+    mem_limit: 1g
+    networks: [fetch]
+
+  story-desk:
+    <<: *app
+    command: [serve, story-desk, --host, 0.0.0.0]
+    environment:
+      STORY_DESK_DATABASE_URL: *story-desk-database
+      STORY_DESK_HOP_TOKEN: ${STORY_DESK_HOP_TOKEN}
+    networks: [events, data]
+    depends_on:
+      story-desk-migrate: { condition: service_completed_successfully }
+
+  consumer-api:
+    <<: *app
+    command: [serve, consumer-api, --host, 0.0.0.0]
+    environment:
+      CONSUMER_API_DATABASE_URL: *consumer-api-database
+      CONSUMER_API_HOP_TOKEN: ${CONSUMER_API_HOP_TOKEN}
+      CONSUMER_API_CONSUMERS_FILE: /config/consumers.yaml
+      CONSUMER_API_FEED_ID: ${FEED_ID:-urn:example:news}
+      CONSUMER_API_PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${FEED_PORT:-8080}}
+    ports: ["127.0.0.1:${FEED_PORT:-8080}:8000"]
+    volumes:
+      - ${STACK_DIR}/consumers.yaml:/config/consumers.yaml:ro
+    networks: [events, data]
+    depends_on:
+      consumer-api-migrate: { condition: service_completed_successfully }
+
+  clock:
+    <<: *pipeline
+    command: ["-c", "/pipelines/clock.v1.yaml"]
+    environment:
+      <<: *kafka-login
+      KAFKA_TOPIC_READS: reads
+    networks: [kafka]
+    depends_on:
+      topics: { condition: service_completed_successfully }
+
+  sourcing-hop:
+    <<: *hop
+    environment:
+      <<: [*kafka-login, *topics]
+      KAFKA_GROUP: sourcing
+      HOP_INPUT_TOPICS: reads
+      HOP_APP_URL: http://sourcing:8000
+      HOP_TOKEN: ${SOURCING_HOP_TOKEN}
+
+  story-desk-hop:
+    <<: *hop
+    environment:
+      <<: [*kafka-login, *topics]
+      KAFKA_GROUP: story-desk
+      HOP_INPUT_TOPICS: items
+      HOP_APP_URL: http://story-desk:8000
+      HOP_TOKEN: ${STORY_DESK_HOP_TOKEN}
+
+  consumer-api-hop:
+    <<: *hop
+    environment:
+      <<: [*kafka-login, *topics]
+      KAFKA_GROUP: consumer-api
+      HOP_INPUT_TOPICS: stories
+      HOP_APP_URL: http://consumer-api:8000
+      HOP_TOKEN: ${CONSUMER_API_HOP_TOKEN}
+
+networks:
+  kafka: # the broker and the pipelines: no app is on it
+  events: # each hop and its app
+  data: # the apps and their databases
+  fetch: # Sourcing and the Fetcher, and the Fetcher's way out
+
+volumes:
+  kafka:
+  postgres:

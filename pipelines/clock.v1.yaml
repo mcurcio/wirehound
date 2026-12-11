@@ -1,0 +1,38 @@
+# The clock: one tick a minute onto the `reads` topic. It carries no install data, so one file serves every install;
+# which sources are due at a slot is the app's decision. Two clocks may run at once: both send the same slot.
+#
+# Environment contract (a missing value stops the start):
+#   KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD, KAFKA_SASL_MECHANISM, KAFKA_CA_CERT (a file)
+#   KAFKA_TOPIC_READS           the topic's physical name
+input:
+  generate:
+    interval: "TZ=UTC 0 * * * * *"
+    mapping: "root.fired = now()"
+
+pipeline:
+  processors:
+    - mapping: |
+        # The nearest minute, not the one that has begun: a clock set back a moment fires just before its minute.
+        root.slot = this.fired.ts_round("1m".parse_duration()).ts_format("2006-01-02T15:04:05Z07:00", "UTC")
+        meta ce_id = uuid_v4()
+        meta ce_source = "clock"
+        meta ce_type = "news.tick.v1"
+        meta ce_subject = "tick"
+        meta ce_time = this.fired
+
+output:
+  label: ticks
+  kafka_franz:
+    seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
+    topic: "${KAFKA_TOPIC_READS}"
+    key: '${! metadata("ce_subject") }'
+    idempotent_write: true
+    metadata:
+      include_prefixes: ["ce_"]
+    tls:
+      enabled: true
+      root_cas_file: "${KAFKA_CA_CERT}"
+    sasl:
+      - mechanism: "${KAFKA_SASL_MECHANISM}"
+        username: "${KAFKA_USERNAME}"
+        password: "${KAFKA_PASSWORD}"
