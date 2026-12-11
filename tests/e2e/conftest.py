@@ -332,7 +332,7 @@ def _prepare(directory: Path) -> dict[str, str]:
     request = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2", "-subj", "/CN=github.com"]
     certificate = [
         "-addext",
-        "subjectAltName=DNS:github.com",
+        "subjectAltName=DNS:github.com,DNS:news.example.com",
         "-keyout",
         str(web / "key.pem"),
         "-out",

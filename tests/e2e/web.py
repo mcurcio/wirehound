@@ -1,7 +1,8 @@
 """The outside world, recorded, and an app that answers as told. Runs in the app image, on the standard library alone.
 
-https://github.com (port 443): ``/trending`` the recorded page; ``/trending?rows=3&of=x`` its first three rows with
-every owner renamed ``x-<owner>``, so each test reads repositories of its own; ``/<owner>/<name>`` a repository page.
+https://github.com and https://news.example.com (port 443, one answer for both): ``/trending`` the recorded page;
+``/trending?rows=3&of=x`` its first three rows with every owner renamed ``x-<owner>``, so each test reads repositories
+of its own; ``/<owner>/<name>`` a repository page.
 http port 8000, the tests' own: ``GET /requests`` every page asked for; ``POST /fail`` ``{"path", "times"}`` answers
 500 for a page that often; ``POST /v1/events`` answers each event from the list of answers in its own body, the last one
 again and again; ``GET /calls`` each event's calls."""

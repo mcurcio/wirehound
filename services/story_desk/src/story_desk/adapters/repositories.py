@@ -21,7 +21,8 @@ from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 from story_desk.adapters.tables import SHARED, HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow
 from story_desk.domain.story import Story
-from story_desk.ports import ReadyItem
+from story_desk.domain.versions import Version
+from story_desk.ports import Near, ReadyItem
 
 _LINE: Final = TypeAdapter(CheckedLine)
 """A stored headline is checked again on every read."""
@@ -194,10 +195,13 @@ class PgVectorIndex:
     def __init__(self, session: AsyncSession, *, model: str) -> None:
         raise NotImplementedError
 
-    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[StoryId, ...]:
+    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[Near, ...]:
         raise NotImplementedError
 
-    async def put(self, story_id: StoryId, vector: Vector) -> None:
+    async def get(self, story_id: StoryId) -> Near | None:
+        raise NotImplementedError
+
+    async def put(self, story_id: StoryId, vector: Vector, versions: frozenset[Version]) -> None:
         raise NotImplementedError
 
     async def one_at_a_time(self) -> None:

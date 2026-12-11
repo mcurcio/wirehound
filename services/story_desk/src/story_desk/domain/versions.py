@@ -10,7 +10,7 @@ Version = NewType("Version", tuple[int, ...])
 """A version's numbers, most significant first: ``1.2.305`` is ``(1, 2, 305)``."""
 
 
-def versions_named(title: UntrustedText) -> Set[Version]:
+def versions_named(title: UntrustedText) -> frozenset[Version]:
     """Every version ``title`` names: numbers joined by dots, two or more (``1.2``, ``v1.2.305``, ``2026.1.0``), or one
     number behind a ``v`` (``v5``); a pre-release suffix belongs to the version but is not compared. Not a version: an
     amount of money, a percentage, a number with a unit or a scale behind it (``1.5 billion``, ``2.4 GHz``), a date with

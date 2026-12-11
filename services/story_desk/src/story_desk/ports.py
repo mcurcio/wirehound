@@ -14,6 +14,7 @@ from models.port import Vector
 from persistence.ports import TransactionScope, WaitingWork
 from story_desk.domain.placement import PlacementError, PlacementStep
 from story_desk.domain.story import Story
+from story_desk.domain.versions import Version
 
 
 @final
@@ -80,14 +81,30 @@ class StoryRepository(Protocol):
         ...
 
 
-class MeaningIndex(Protocol):
-    """The only owner of story vectors (S2)."""
+@final
+@dataclass(frozen=True, slots=True)
+class Near:
+    """A story an item could belong to."""
 
-    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[StoryId, ...]:
+    story_id: StoryId
+    versions: frozenset[Version]
+    """Every version named in a title of its members: what ``domain.versions.told_apart`` asks about."""
+
+
+class MeaningIndex(Protocol):
+    """What an item is compared with: one vector and the named versions per story (S2). Its only owner."""
+
+    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[Near, ...]:
         """The ``k`` stories nearest to ``vector``, the nearest first, none farther than ``max_distance``."""
         ...
 
-    async def put(self, story_id: StoryId, vector: Vector) -> None: ...
+    async def get(self, story_id: StoryId) -> Near | None:
+        """``None`` for a story with no vector: one placed before there was an index, or without a model."""
+        ...
+
+    async def put(self, story_id: StoryId, vector: Vector, versions: frozenset[Version]) -> None:
+        """Insert or replace."""
+        ...
 
     async def one_at_a_time(self) -> None:
         """Wait until no other transaction is placing an item, and keep others waiting until this one ends: what

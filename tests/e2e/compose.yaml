@@ -12,7 +12,7 @@ services:
     ports: ["127.0.0.1::8000"]
     networks:
       events:
-      fetch: { aliases: [github.com] }
+      fetch: { aliases: [github.com, news.example.com] }
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/requests')"]
       start_period: 60s
