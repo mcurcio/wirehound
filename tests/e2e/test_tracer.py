@@ -1,6 +1,7 @@
-"""Green-when 1 and 2: a tick becomes one feed entry per repository, and a second read changes not a byte."""
+"""Green-when 1 and 2: a read becomes one feed entry per repository, and a second read changes not a byte."""
 
-from datetime import UTC, datetime, timedelta
+import re
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
 import feedparser
@@ -8,7 +9,6 @@ import pytest
 
 from checked_line.line import check_line
 from checked_line.untrusted import UntrustedText
-from contracts.internal.events import Tick
 from primitives.result import Ok
 
 if TYPE_CHECKING:
@@ -16,16 +16,13 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.timeout(400)
 
-EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
-EVERY_MINUTES: Final = 29_000_000
-"""As the stack's source list says of ``trending``."""
 REPOSITORIES: Final = 25
 
 
 def _entries(feed: str) -> dict[str, Any]:
-    """The feed's entries by id, without the other tests' repositories (their owners are renamed)."""
+    """The feed's entries by id, without the other tests' (their repositories' owners are renamed)."""
     entries = feedparser.parse(feed).entries
-    return {entry.id: entry for entry in entries if not entry.link.startswith("https://github.com/protocol-")}
+    return {entry.id: entry for entry in entries if re.match(r"https://github\.com/(?!protocol-)", entry.link)}
 
 
 def _fetches(stack: "Stack") -> dict[tuple[str, str], float]:
@@ -41,11 +38,10 @@ def _made(after: dict[tuple[str, str], float], before: dict[tuple[str, str], flo
     return {call: after[call] - before[call] for call in after if after[call] != before[call]}
 
 
-def test_a_tick_becomes_the_feed_and_the_next_read_changes_nothing(stack: "Stack") -> None:
+def test_a_read_becomes_the_feed_and_the_next_one_changes_nothing(stack: "Stack") -> None:
+    stack.open_list("trending")
     before = _fetches(stack)
-    stack.emit(Tick(slot=EPOCH + timedelta(minutes=EVERY_MINUTES)))
-
-    first = stack.tap.until(1, "reads", "news.read.due.v1", sourceId="trending")[0].data["readId"]
+    _, first = stack.read("trending", "2026-01-01T00:00Z")
     seen = stack.tap.until(REPOSITORIES, "items", "news.item.seen.v1", readId=first)
     links = {event.data["link"] for event in seen}
     assert len(seen) == len(links) == REPOSITORIES
@@ -66,9 +62,7 @@ def test_a_tick_becomes_the_feed_and_the_next_read_changes_nothing(stack: "Stack
     assert stack.feed(if_none_match=answer.headers["etag"]).status_code == 304
 
     before = _fetches(stack)
-    stack.emit(Tick(slot=EPOCH + timedelta(minutes=2 * EVERY_MINUTES)))
-    reads = stack.tap.until(2, "reads", "news.read.due.v1", sourceId="trending")
-    second = next(event.data["readId"] for event in reads if event.data["readId"] != first)
+    _, second = stack.read("trending", "2026-01-02T00:00Z")
     assert len(stack.tap.until(REPOSITORIES, "items", "news.item.seen.v1", readId=second)) == REPOSITORIES
 
     stack.until_caught_up("story-desk")

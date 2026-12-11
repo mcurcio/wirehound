@@ -16,6 +16,7 @@ ROUNDS: Final = 3
 
 
 def test_a_reply_in_flight_outlives_the_broker(stack: "Stack") -> None:
+    stack.open_list("protocol-c")
     with stack.replies_held() as held:
         event_id, read_id = stack.read("protocol-c", "2026-01-01T00:00Z")
         held.until_stopped("protocol-c")

@@ -2,16 +2,20 @@
 
 https://github.com and https://news.example.com (port 443, one answer for both): ``/trending`` the recorded page;
 ``/trending?rows=3&of=x`` its first three rows with every owner renamed ``x-<owner>``, so each test reads repositories
-of its own; ``/<owner>/<name>`` a repository page.
-http port 8000, the tests' own: ``GET /requests`` every page asked for; ``POST /fail`` ``{"path", "times"}`` answers
-500 for a page that often; ``POST /v1/events`` answers each event from the list of answers in its own body, the last one
-again and again; ``GET /calls`` each event's calls."""
+of its own; ``/feed`` a recorded feed, its news made today's and its links this host's; the articles it links to, the
+one about aquariums as a page with nothing to read; ``/worst/<kind>`` five megabytes that cost a reader much memory;
+``/<owner>/<name>`` a repository page. A list page or a feed answers 503 until the test that reads it opens it, because
+the clock reads every new source once by itself.
+http port 8000, the tests' own: ``GET /requests`` every page asked for; ``POST /open`` ``{"path"}`` opens a list;
+``POST /fail`` ``{"path", "times"}`` answers 500 for a page that often; ``POST /v1/events`` answers each event from the
+list of answers in its own body, the last one again and again; ``GET /calls`` each event's calls."""
 
 import json
 import re
 import ssl
 import threading
 from collections import Counter
+from email.utils import formatdate
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,10 +24,30 @@ from urllib.parse import parse_qs, urlsplit
 PAGES = Path("/web/pages")
 TRENDING = (PAGES / "github_trending.html").read_text(encoding="utf-8")
 REPOSITORY = (PAGES / "github_readme.html").read_text(encoding="utf-8")
+FEED = (
+    (PAGES / "feed_techcrunch.xml")
+    .read_text(encoding="utf-8")
+    .replace("https://techcrunch.com", "https://news.example.com")
+)
+ARTICLE = (PAGES / "article.html").read_text(encoding="utf-8")
+WALLED = (PAGES / "article_walled.html").read_text(encoding="utf-8")
+
+PAGE_BYTES = 5 * 1024 * 1024
+"""The Fetcher's own limit."""
+WORST = {
+    "article": ("<html><body><article>", "<p>a b<b>c</b></p>", ""),
+    "links": ("<html><body><article>", f"<p>{'lorem ipsum dolor ' * 8}<a href='/a'>x</a></p>", ""),
+    "feed": (
+        "<rss version='2.0'><channel>",
+        "<item><title>a b</title><link>https://example.com/a</link></item>",
+        "</channel></rss>",
+    ),
+}
 
 lock = threading.Lock()
 requests: list[str] = []
 failures: Counter[str] = Counter()
+opened: set[str] = set()
 calls: dict[str, list[dict[str, str]]] = {}
 
 
@@ -54,12 +78,24 @@ class GitHub(Answering):
             requests.append(self.path)
             failing = failures[address.path] > 0
             failures[address.path] -= failing
+            closed = address.path in {"/trending", "/feed"} and self.path not in opened
+        if closed:
+            return self.answer(HTTPStatus.SERVICE_UNAVAILABLE, "", "text/html")
         if failing:
             return self.answer(HTTPStatus.INTERNAL_SERVER_ERROR, "", "text/html")
         if address.path == "/trending":
             query = parse_qs(address.query)
             page = first_rows(int(query["rows"][0]), query["of"][0]) if query else TRENDING
             return self.answer(HTTPStatus.OK, page, "text/html; charset=utf-8")
+        if address.path == "/feed":
+            today = re.sub(r"(?<=<pubDate>)[^<]+", formatdate(usegmt=True), FEED)
+            return self.answer(HTTPStatus.OK, today, "application/rss+xml; charset=utf-8")
+        if address.path.startswith("/worst/"):
+            start, unit, end = WORST[address.path.removeprefix("/worst/")]
+            page = start + unit * ((PAGE_BYTES - len(start + end)) // len(unit)) + end
+            return self.answer(HTTPStatus.OK, page, "text/html; charset=utf-8")
+        if address.path.count("/") > 3:  # /2026/01/01/<name>/
+            return self.answer(HTTPStatus.OK, WALLED if "aquariums" in address.path else ARTICLE, "text/html")
         page = REPOSITORY.replace("sable-otter/otterlint", address.path.strip("/"))
         return self.answer(HTTPStatus.OK, page, "text/html; charset=utf-8")
 
@@ -71,6 +107,10 @@ class Control(Answering):
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if self.path == "/open":
+            with lock:
+                opened.add(body["path"])
+            return self.answer(HTTPStatus.OK, "{}")
         if self.path == "/fail":
             with lock:
                 failures[body["path"]] = body["times"]

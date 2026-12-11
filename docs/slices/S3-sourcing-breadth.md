@@ -100,7 +100,8 @@ ItemRepository.take_over(self, item_id: ItemId, source_id: SourceId) -> None    
 ```
 
 Deleted: `_not_read_yet` in `sourcing.adapters.source_file`. No new table: `reads` and `sightings` hold everything these
-rules ask.
+rules ask. Revision `0002` adds an index on `reads`, for "a good read of this source after that one": without it each
+entry of each read would cost a walk through every read ever made.
 
 **The end-to-end tests and the clock.** The source list's "never by the clock" interval stops meaning never: the clock
 reads each new source once, within its first minute. The tests that need a source's first sight of its items (`tracer`,
@@ -157,6 +158,10 @@ read rather than the last good one (1); send no evidence on a `FetchError` (4).
 - While the Fetcher is down, each tick asks again for the read that is due. All carry the read's one id, so the first to
   succeed is the only one to fetch.
 - A source whose titles change at every read (a counter in them) has each listed page fetched at every read.
+- A repository without a README whose first fetch fails keeps the source's title alone. Its description comes with the
+  later fetch, but as the title of a page that is not readable, and `revision_of` does not compare those.
+- A source that left the list keeps its last good read, so an item that read held never counts as gone, and another
+  source that shows it again has it fetched only when it renames it.
 
 ## Steps
 
