@@ -9,7 +9,7 @@ from typing import Final, final
 
 from pydantic import BaseModel, ConfigDict
 
-from checked_line.line import MAX_WORDS, CheckedLine, LineRefusal, check_line
+from checked_line.line import MAX_CHARACTERS, MAX_WORDS, CheckedLine, LineRefusal, check_line
 from checked_line.pruning import pruned
 from checked_line.untrusted import UntrustedText
 from contracts.internal.events import MAX_SUMMARY_LINES
@@ -116,6 +116,8 @@ def _word_by_word(text: str) -> str:
 
 
 def _word(word: str) -> str:
+    if len(word) > MAX_CHARACTERS:  # else it is refused for its length, and not for the host it can name
+        word = f"{word[: MAX_CHARACTERS - 1]}\u2026"
     if html.unescape(word) != word:
         word = word.replace("&", " ")
     word = _AT.sub(lambda at: "" if at["joined"] is None else " ", word)
@@ -124,9 +126,14 @@ def _word(word: str) -> str:
 
 def _cut(text: str) -> str:
     words = text.split()
-    if len(words) <= MAX_WORDS:
-        return " ".join(words)
-    return f"{' '.join(words[:MAX_WORDS]).rstrip(_TRAILING)}\u2026"
+    line = " ".join(words[:MAX_WORDS])
+    if len(line) > MAX_CHARACTERS:
+        # At a word, if there is more than one. A cut inside one can leave half of an emoji: what is hidden in it goes.
+        start = line[:MAX_CHARACTERS]
+        line = start.rpartition(" ")[0] or pruned(UntrustedText(start[:-1])).untrusted_str()
+    elif len(words) <= MAX_WORDS:
+        return line
+    return f"{line.rstrip(_TRAILING)}\u2026"
 
 
 _SITE_SEPARATORS: Final = frozenset({"|", "-"})

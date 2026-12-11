@@ -2,20 +2,19 @@
 so the first to come has to be kept until the other does."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal, Protocol, final
 
 from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import ItemId, StoryId
-from contracts.internal.events import ItemEvidence, ItemSeen
+from contracts.internal.events import ItemEvidence, ItemSeen, SourceTitle
 from models.port import Vector
 from persistence.ports import TransactionScope, WaitingWork
 from story_desk.domain.headline import StoryWords
 from story_desk.domain.placement import Development, Near, New, PlacementError, Same
 from story_desk.domain.story import Story
 from story_desk.domain.titles import newest_title
-from story_desk.domain.versions import Version
 
 
 @final
@@ -29,8 +28,10 @@ class ReadyItem:
     """The newest."""
     last_sighted_at: datetime
     """An item can be seen again before its evidence comes (a fetch that failed first)."""
-    excerpt: UntrustedText | None
-    """The source's own words that came with its newest title: one from before a renaming tells of the last release."""
+    excerpts: tuple[UntrustedText | None, ...]
+    """The sources' own words, one for each of ``evidence.source_titles``: those that came with that title."""
+    told_by: UntrustedText | None = None
+    """The title that tells it apart from the story it moves on from, once that is known."""
 
     @property
     def item_id(self) -> ItemId:
@@ -38,8 +39,22 @@ class ReadyItem:
 
     @property
     def title(self) -> UntrustedText:
-        """What a headline is made from."""
-        return newest_title(self.evidence)
+        """The one its news goes by, which a headline is made from: the newest, unless it is an older one that tells it
+        apart. A title that still names the last version can have been edited since."""
+        return newest_title(self.evidence) if self.told_by is None else self.told_by
+
+    @property
+    def excerpt(self) -> UntrustedText | None:
+        """The one that came with :attr:`title`, or else with the newest source title: one from before a renaming tells
+        of the last release."""
+        titles = [each.title for each in self.evidence.source_titles]
+        place = titles.index(self.told_by) if self.told_by in titles else 0
+        return self.excerpts[place] if self.excerpts else None
+
+    def apart_from(self, near: Near) -> "ReadyItem":
+        """As news that moves on from ``near``: it goes by the newest title that tells it apart, if one does."""
+        telling = near.titles_telling(self.evidence)
+        return replace(self, told_by=telling[0]) if telling and self.told_by is None else self
 
     @classmethod
     def of(cls, sightings: Sequence[ItemSeen], evidence: Sequence[ItemEvidence]) -> "ReadyItem | None":
@@ -51,15 +66,12 @@ class ReadyItem:
             sighting=min(sightings, key=lambda seen: (seen.sighted_at, seen.read_id)),
             evidence=newest,
             last_sighted_at=max(seen.sighted_at for seen in sightings),
-            excerpt=_excerpt(sightings, newest),
+            excerpts=tuple(_excerpt(sightings, named) for named in newest.source_titles),
         )
 
 
-def _excerpt(sightings: Sequence[ItemSeen], evidence: ItemEvidence) -> UntrustedText | None:
-    """Of the sightings by the source of the newest source title that show this title, the latest read's."""
-    if not evidence.source_titles:
-        return None
-    named = evidence.source_titles[0]
+def _excerpt(sightings: Sequence[ItemSeen], named: SourceTitle) -> UntrustedText | None:
+    """Of the sightings by the source of that title that show it, the latest read's."""
     title = storable(named.title.untrusted_str())
     showing = [
         seen
@@ -104,17 +116,18 @@ class StoryRepository(Protocol):
 
 
 class MeaningIndex(Protocol):
-    """What an item is compared with: one vector and its titles' versions per story. Its only owner."""
+    """What an item is compared with: one vector per story. Its only owner."""
 
-    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[Near, ...]:
-        """The ``k`` stories nearest to ``vector``, the nearest first, none farther than ``max_distance``."""
+    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[StoryId, ...]:
+        """The ``k`` stories nearest to ``vector``, the nearest first, none farther than ``max_distance``. A vector of
+        another length is from another model, whatever its name, and is not compared (logged)."""
         ...
 
-    async def get(self, story_id: StoryId) -> Near | None:
+    async def get(self, story_id: StoryId) -> Vector | None:
         """``None`` for a story with no vector: one placed before there was an index, or without a model."""
         ...
 
-    async def put(self, story_id: StoryId, vector: Vector, versions: tuple[frozenset[Version], ...]) -> None:
+    async def put(self, story_id: StoryId, vector: Vector) -> None:
         """Insert or replace."""
         ...
 
@@ -125,6 +138,20 @@ class MeaningIndex(Protocol):
 
     async def embedding_models(self) -> frozenset[str]:
         """The models the held vectors are from, for the check at start: vectors of two models cannot be compared."""
+        ...
+
+
+class ModelAnswers(Protocol):
+    """When the models last answered: what tells an endpoint that is down from an item it gives no answer for. Kept with
+    the records, because several pods place items. Asked and noted under :meth:`MeaningIndex.one_at_a_time`."""
+
+    async def note(self) -> None:
+        """They have placed an item."""
+        ...
+
+    async def since_tried(self, item_id: ItemId) -> bool:
+        """Whether they have placed one since the waiting ``item_id`` was last tried; ``False`` for an item that does
+        not wait yet."""
         ...
 
 
@@ -150,6 +177,9 @@ class StoryDeskScope(TransactionScope, Protocol):
     @property
     def waiting(self) -> WaitingWork: ...
 
+    @property
+    def answers(self) -> ModelAnswers: ...
+
 
 @final
 @dataclass(frozen=True, slots=True)
@@ -157,6 +187,8 @@ class Placement:
     """What ``prepare`` decided for a ready item, and what it rests on."""
 
     item_id: ItemId
+    title: UntrustedText
+    """The one its news goes by (``ReadyItem.title``)."""
     outcome: Same | Development | New | PlacementError
     vector: Vector | None
     """The item's meaning; ``None`` when it says nothing, or was not asked for."""

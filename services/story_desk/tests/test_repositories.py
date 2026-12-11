@@ -9,6 +9,9 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, text
 
 import story_desk
 from checked_line.line import check_line
@@ -24,13 +27,13 @@ from persistence.sqlalchemy.uow import SqlUnitOfWork
 from persistence.testing.postgres import fresh_database
 from primitives.result import Ok
 from story_desk.adapters.repositories import SqlStoryDeskScope
-from story_desk.domain.placement import Near
 from story_desk.domain.story import Story, joined, sighted
 from story_desk.domain.versions import Version
 from story_desk.ports import StoryDeskScope
 
 pytestmark = pytest.mark.anyio
 
+MIGRATIONS = Path(story_desk.__file__).parent / "migrations"
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
 ACTOR = Actor("story-desk", EventCause(EventId(UUID(int=1))))
 
@@ -38,7 +41,7 @@ ACTOR = Actor("story-desk", EventCause(EventId(UUID(int=1))))
 @pytest.fixture
 async def database() -> AsyncIterator[Database]:
     with fresh_database() as url:
-        upgrade_to_head(url, Path(story_desk.__file__).parent / "migrations")
+        upgrade_to_head(url, MIGRATIONS)
         made = connect(url)
         yield made
         await made.dispose()
@@ -76,6 +79,7 @@ def story(number: int) -> Story:
         lead=Lead(url=first.link, publisher=first.publisher, readable=True),
         lead_item_id=first.item_id,
         members=(first,),
+        versions=(frozenset({Version("1.2.3"), Version("v2.0")}), frozenset({Version("1.2.4")})),
         first_seen=NOW,
         last_seen=NOW,
     )
@@ -87,26 +91,25 @@ def towards(degrees: float) -> tuple[float, ...]:
 
 async def test_the_nearest_stories_come_first_and_none_too_far(database: Database) -> None:
     units = scopes(database)
-    titles = (frozenset({Version("1.2.3"), Version("v2.0")}), frozenset({Version("1.2.4")}))
 
     async def fill(scope: StoryDeskScope) -> None:
         for number, degrees in ((1, 80), (2, 10), (3, 40), (4, 0), (5, 180)):
             assert await scope.stories.save(story(number), over=None) == "saved"
-            await scope.index.put(StoryId(UUID(int=number)), towards(degrees), titles if number == 2 else ())
+            await scope.index.put(StoryId(UUID(int=number)), towards(degrees))
 
     await units.run(ACTOR, fill)
 
     async def nearest(k: int, max_distance: float, length: float = 1.0) -> list[int]:
         asked = tuple(length * each for each in towards(0))
         found = await units.run(ACTOR, lambda scope: scope.index.nearest(asked, k=k, max_distance=max_distance))
-        return [near.story_id.int for near in found]
+        return [each.int for each in found]
 
     assert await nearest(5, 2.0) == [4, 2, 3, 1, 5]
     assert await nearest(2, 2.0) == [4, 2]
     assert await nearest(5, 0.3) == [4, 2, 3], "1 - cos 40 degrees is 0.23, 1 - cos 80 degrees 0.83"
     assert await nearest(5, 0.3, length=7.0) == [4, 2, 3], "a vector's length says nothing"
     found = await units.run(ACTOR, lambda scope: scope.index.get(StoryId(UUID(int=2))))
-    assert found == Near(StoryId(UUID(int=2)), vector=pytest.approx(towards(10)), versions=titles)  # type: ignore[arg-type]
+    assert found == pytest.approx(towards(10))
 
 
 async def test_a_vector_is_replaced_and_is_of_one_model(database: Database) -> None:
@@ -115,17 +118,53 @@ async def test_a_vector_is_replaced_and_is_of_one_model(database: Database) -> N
     async def write(scope: StoryDeskScope) -> None:
         assert await scope.index.embedding_models() == frozenset()
         await scope.stories.save(story(1), over=None)
-        await scope.index.put(held, towards(0), ())
-        await scope.index.put(held, towards(90), ())
+        await scope.index.put(held, towards(0))
+        await scope.index.put(held, towards(90))
 
     await scopes(database).run(ACTOR, write)
     near = await scopes(database).run(ACTOR, lambda scope: scope.index.nearest(towards(90), k=5, max_distance=0.1))
-    assert [each.story_id for each in near] == [held]
+    assert near == (held,)
 
     other = scopes(database, "embed-2")
     assert await other.run(ACTOR, lambda scope: scope.index.nearest(towards(90), k=5, max_distance=2.0)) == ()
     assert await other.run(ACTOR, lambda scope: scope.index.get(held)) is None
     assert await other.run(ACTOR, lambda scope: scope.index.embedding_models()) == {"embed-1"}
+
+
+async def test_vectors_of_another_length_are_not_compared(database: Database, caplog: pytest.LogCaptureFixture) -> None:
+    """The endpoint serves another model under the old name: its vectors cannot be compared, and nothing stops."""
+    old, now = StoryId(UUID(int=1)), StoryId(UUID(int=2))
+
+    async def work(scope: StoryDeskScope) -> tuple[StoryId, ...]:
+        for number, vector in ((1, (*towards(0), 0.0)), (2, towards(0))):
+            await scope.stories.save(story(number), over=None)
+            await scope.index.put(StoryId(UUID(int=number)), vector)
+        assert await scope.index.nearest((*towards(0), 0.0), k=5, max_distance=2.0) == (old,)
+        return await scope.index.nearest(towards(0), k=5, max_distance=2.0)
+
+    assert await scopes(database).run(ACTOR, work) == (now,)
+    assert "another model under that name" in caplog.text
+
+
+def test_stories_made_before_versions_were_kept_have_those_of_their_headline() -> None:
+    with fresh_database() as url:
+        engine = create_engine(url.get_secret_value())
+        with engine.begin() as connection:
+            config = Config()
+            config.set_main_option("script_location", str(MIGRATIONS))
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0001")
+            connection.execute(
+                text(
+                    "INSERT INTO stories (story_id, version, headline, lead, lead_item_id, first_seen, last_seen,"
+                    " created_at, created_by, updated_at, updated_by) SELECT gen_random_uuid(), 1, 'Tool 1.2.304',"
+                    " '{}', 'x', now(), now(), now(), 'a test', now(), 'a test'"
+                )
+            )
+        upgrade_to_head(url, MIGRATIONS)
+        with engine.begin() as connection:
+            assert connection.execute(text("SELECT versions FROM stories")).scalar_one() == [["1.2.304"]]
+        engine.dispose()
 
 
 async def test_one_transaction_places_at_a_time(database: Database) -> None:
@@ -137,7 +176,7 @@ async def test_one_transaction_places_at_a_time(database: Database) -> None:
         assert await scope.index.nearest(towards(0), k=1, max_distance=1.0) == ()
         await asyncio.sleep(0.2)  # time for the other to go ahead, if nothing held it
         await scope.stories.save(story(1), over=None)
-        await scope.index.put(StoryId(UUID(int=1)), towards(0), ())
+        await scope.index.put(StoryId(UUID(int=1)), towards(0))
         order.append("first")
 
     async def second(scope: StoryDeskScope) -> None:
@@ -152,8 +191,8 @@ async def test_one_transaction_places_at_a_time(database: Database) -> None:
 
 async def test_a_story_is_written_over_the_version_it_was_read_at_only(database: Database) -> None:
     units, founded = scopes(database), story(1)
-    grown = joined(founded, member(2), NOW, now=NOW)
-    other = joined(founded, member(3), NOW, now=NOW)
+    grown = joined(founded, member(2), (), NOW, now=NOW)
+    other = joined(founded, member(3), (), NOW, now=NOW)
 
     async def save(changed: Story, over: int | None) -> str:
         return await units.run(ACTOR, lambda scope: scope.stories.save(changed, over=over))

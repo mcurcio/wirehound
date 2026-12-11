@@ -2,7 +2,7 @@
 
 It reads no meaning, it compares the words of titles. ``POST /v1/embeddings``: a vector of the first line's words.
 ``POST /v1/chat/completions``: the same story when a title and a headline share nearly all their words, a development
-when they share about half, otherwise new; and as the headline the newest title. A word with a slash (``owner/name``)
+when they share about half, otherwise new; and as the headline the first title. A word with a slash (``owner/name``)
 weighs most, so two repositories with one description stay apart. Good enough to see the parts work together, and for
 nothing else: point ``MODEL_BASE_URL`` at a real endpoint to have news judged."""
 

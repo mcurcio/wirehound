@@ -1,6 +1,5 @@
 """``JudgedPlacer`` (``story_desk.ports.Placer``)."""
 
-from dataclasses import replace
 from typing import Final, final
 
 from contracts.ids import StoryId
@@ -8,8 +7,9 @@ from models.port import ModelPort, PromptRef, Vector
 from persistence.ports import Actor, CommandCause, UnitOfWork
 from primitives.result import Err, Ok
 from story_desk.app.judges import Judges
+from story_desk.domain.headline import StoryWords
 from story_desk.domain.identity import text_arrival
-from story_desk.domain.placement import Development, Near, Same
+from story_desk.domain.placement import Development, Near, New, PlacementError, Same
 from story_desk.domain.story import Story
 from story_desk.ports import Offered, Placement, ReadyItem, StoryDeskScope
 
@@ -41,44 +41,48 @@ class JudgedPlacer:
         holder = await self._units.run(_READING, lambda scope: _holder(scope, item, held_story))
         if holder is not None and _is_first_text(item, holder):
             return await self._improve(item, holder.story)
+        if holder is not None:
+            item = item.apart_from(holder.near)
         match await self._judges.meaning(item):
             case Err(error=failed):
-                return Placement(item.item_id, failed, vector=None, offered=(), words=None)
+                return _placement(item, failed)
             case Ok(value=vector):
                 pass
         offered = await self._units.run(_READING, lambda scope: self.offered(scope, item, vector, held_story))
         ids = tuple(each.near.story_id for each in offered)
         if vector is None and holder is not None:  # it says nothing any more: no news
-            return Placement(item.item_id, Same(story_id=holder.story.story_id), vector=None, offered=ids, words=None)
+            return _placement(item, Same(story_id=holder.story.story_id), offered=ids)
         match await self._judges.verdict(item, offered, held_story):
             case Err(error=refused):
-                return Placement(item.item_id, refused, vector=vector, offered=ids, words=None)
+                return _placement(item, refused, vector=vector, offered=ids)
             case Ok(value=outcome):
                 pass
-        stories = {each.story.story_id: each.story for each in offered}
-        if isinstance(outcome, Same) and not _first_read(item, stories[outcome.story_id]):
-            return Placement(item.item_id, outcome, vector=vector, offered=ids, words=None)
-        follows = stories[outcome.follows] if isinstance(outcome, Development) else None
-        match await self._judges.words(item, follows=follows):
+        by_id = {each.story.story_id: each for each in offered}
+        if isinstance(outcome, Same) and not _first_read(item, by_id[outcome.story_id].story):
+            return _placement(item, outcome, vector=vector, offered=ids)
+        follows = by_id[outcome.follows] if isinstance(outcome, Development) else None
+        if follows is not None:
+            item = item.apart_from(follows.near)
+        match await self._judges.words(item, follows=None if follows is None else follows.story):
             case Err(error=failed):
-                return Placement(item.item_id, failed, vector=vector, offered=ids, words=None)
+                return _placement(item, failed, vector=vector, offered=ids)
             case Ok(value=words):
-                return Placement(item.item_id, outcome, vector=vector, offered=ids, words=words)
+                return _placement(item, outcome, vector=vector, offered=ids, words=words)
 
     async def _improve(self, item: ReadyItem, story: Story) -> Placement:
         same = Same(story_id=story.story_id)
         if not _first_read(item, story):  # the story is told by another item's words
-            return Placement(item.item_id, same, vector=None, offered=(), words=None)
+            return _placement(item, same)
         match await self._judges.meaning(item):
             case Err(error=failed):
-                return Placement(item.item_id, failed, vector=None, offered=(), words=None)
+                return _placement(item, failed)
             case Ok(value=vector):
                 pass
         match await self._judges.words(item, follows=None):
             case Err(error=failed):
-                return Placement(item.item_id, failed, vector=vector, offered=(), words=None)
+                return _placement(item, failed, vector=vector)
             case Ok(value=words):
-                return Placement(item.item_id, same, vector=vector, offered=(), words=words)
+                return _placement(item, same, vector=vector, words=words)
 
     async def offered(
         self, scope: StoryDeskScope, item: ReadyItem, vector: Vector | None, held_story: StoryId | None
@@ -89,12 +93,23 @@ class JudgedPlacer:
         found: list[Offered] = []
         if vector is not None:
             for near in await scope.index.nearest(vector, k=self._nearest_k, max_distance=self._max_distance):
-                if near.story_id == held_story:
+                if near == held_story:
                     continue
-                story = await scope.stories.get(near.story_id)
+                story = await scope.stories.get(near)
                 if story is not None:
-                    found.append(Offered(near, story))
+                    found.append(Offered(Near(near, story.versions), story))
         return (*found, holder) if holder is not None else tuple(found)
+
+
+def _placement(
+    item: ReadyItem,
+    outcome: Same | Development | New | PlacementError,
+    *,
+    vector: Vector | None = None,
+    offered: tuple[StoryId, ...] = (),
+    words: StoryWords | None = None,
+) -> Placement:
+    return Placement(item.item_id, item.title, outcome, vector=vector, offered=offered, words=words)
 
 
 async def _holder(scope: StoryDeskScope, item: ReadyItem, held_story: StoryId | None) -> Offered | None:
@@ -102,8 +117,7 @@ async def _holder(scope: StoryDeskScope, item: ReadyItem, held_story: StoryId | 
     story = None if held_story is None else await scope.stories.get(held_story)
     if story is None:
         return None
-    near = await scope.index.get(story.story_id) or Near(story.story_id, vector=(), versions=())
-    return Offered(replace(near, held_at=_revision_in(story, item)), story)
+    return Offered(Near(story.story_id, story.versions, held_at=_revision_in(story, item)), story)
 
 
 def _revision_in(story: Story, item: ReadyItem) -> int:

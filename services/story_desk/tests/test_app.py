@@ -51,13 +51,14 @@ async def test_the_start_stops_at_vectors_of_another_model() -> None:
         upgrade_to_head(url, MIGRATIONS)
         with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
             connection.execute(
-                "INSERT INTO stories (story_id, version, headline, summary, lead, lead_item_id, first_seen, last_seen,"
-                " created_at, created_by, updated_at, updated_by)"
-                " SELECT gen_random_uuid(), 1, 'x', '[]', '{}', 'x', now(), now(), now(), 'a test', now(), 'a test'"
+                "INSERT INTO stories (story_id, version, headline, summary, lead, lead_item_id, versions, first_seen,"
+                " last_seen, created_at, created_by, updated_at, updated_by)"
+                " SELECT gen_random_uuid(), 1, 'x', '[]', '{}', 'x', '[]', now(), now(), now(), 'a test',"
+                " now(), 'a test'"
             )
             connection.execute(
-                "INSERT INTO story_vectors (story_id, vector, model, versions, created_at, created_by, updated_at,"
-                " updated_by) SELECT story_id, '[1,0]', 'embed-0', '[]', now(), 'a test', now(), 'a test' FROM stories"
+                "INSERT INTO story_vectors (story_id, vector, model, created_at, created_by, updated_at,"
+                " updated_by) SELECT story_id, '[1,0]', 'embed-0', now(), 'a test', now(), 'a test' FROM stories"
             )
         app = create_app(settings(url))
         with pytest.raises(OtherEmbeddingModel, match=r"is embed-1, but .* from embed-0"):
@@ -108,7 +109,7 @@ async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
             metrics = (await client.get("/metrics")).text
             assert (await client.get("/healthz")).status_code == 200
     assert "waiting_work_parked 1.0\n" in metrics, "nobody answered for the model"
-    assert 'model_calls_total{call="embed",outcome="unavailable"}' in metrics
+    assert 'model_calls_total{call="embed",outcome="unanswered"}' in metrics
     assert "story_desk_items_without_story 1.0\n" in metrics
     assert "story_desk_newest_story_timestamp_seconds 0.0\n" in metrics
     assert 'events_handled_total{outcome="handled",type="news.item.evidence.v1"}' in metrics

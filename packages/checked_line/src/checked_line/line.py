@@ -14,12 +14,15 @@ from pydantic import GetCoreSchemaHandler
 from pydantic_core import CoreSchema, core_schema
 
 from checked_line._witness import Witness
-from checked_line.pruning import EMOJI_SEQUENCE, INVISIBLE
+from checked_line.pruning import EMOJI_SEQUENCE, EXCESS_MARKS, INVISIBLE
 from checked_line.untrusted import UntrustedText
 from primitives.result import Err, Ok, Result
 
 MAX_WORDS: Final = 18
 """A checked line has at most this many words: the same limit in the feed and in chat texts (tech §6)."""
+
+MAX_CHARACTERS: Final = 300
+"""And at most this many characters: a word can be of any length, and some scripts put no space between words."""
 
 type LineRefusal = Literal["empty", "too-long", "link-or-host", "markup", "mention", "directive", "multi-line"]
 
@@ -46,13 +49,14 @@ class CheckedLine(str):
 def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
     """Trim and check one line. Refusals, first that applies:
 
-    ``empty`` nothing left after trimming; ``multi-line`` a line break; ``too-long`` over :data:`MAX_WORDS` words;
-    ``markup`` HTML or Markdown markup; ``link-or-host`` a URL or a bare host name; ``mention`` an ``@`` handle;
-    ``directive`` text addressed to a model or agent (instruction phrasing). Pure; no I/O.
+    ``empty`` nothing left after trimming; ``multi-line`` a line break; ``too-long`` over :data:`MAX_WORDS` words or
+    :data:`MAX_CHARACTERS` characters; ``markup`` HTML or Markdown markup; ``link-or-host`` a URL or a bare host name;
+    ``mention`` an ``@`` handle; ``directive`` text addressed to a model or agent (instruction phrasing). Pure; no I/O.
 
     The patterns run on the line as a reader sees it (:func:`_as_read`), so invisible or full-width characters do not
     hide a URL. Characters that are not text at all (controls, lone surrogates) count as ``markup``; so, after every
-    other rule, do invisible ones no headline needs (:func:`_hides_text`), which the patterns never saw.
+    other rule, do invisible ones no headline needs (:func:`_hides_text`), which the patterns never saw, and marks piled
+    on one letter.
     """
     line = raw.untrusted_str().strip()
     read = _as_read(line)
@@ -60,7 +64,7 @@ def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
         return Err("empty")
     if len(line.splitlines()) > 1:
         return Err("multi-line")
-    if len(_BLANK.sub(" ", line).split()) > MAX_WORDS:
+    if len(line) > MAX_CHARACTERS or len(_BLANK.sub(" ", line).split()) > MAX_WORDS:
         return Err("too-long")
     if _NOT_TEXT.search(line) or _holds_markup(line) or _holds_markup(read):
         return Err("markup")
@@ -70,7 +74,7 @@ def check_line(raw: UntrustedText) -> Result[CheckedLine, LineRefusal]:
         return Err("mention")
     if _DIRECTIVE.search(read):
         return Err("directive")
-    if _hides_text(line):
+    if _hides_text(line) or EXCESS_MARKS.search(_INVISIBLE.sub("", line)):
         return Err("markup")
     return Ok(CheckedLine(line, Witness()))
 

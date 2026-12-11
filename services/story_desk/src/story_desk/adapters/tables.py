@@ -1,8 +1,9 @@
 """Story desk's tables (``story_desk/migrations``), all with audit columns: ``held_sightings`` ((item_id, read_id)
 pk) · ``held_evidence`` (item_id pk, version: the evidence's revision, source_titles, title, title_since, text,
-readable) · ``stories`` (story_id pk, version, headline, summary, lead, first/last seen) · ``members`` ((story_id,
-item_id) pk, (item_id, revision) unique, readable, link) · ``story_vectors`` (story_id pk, vector, model, versions: a
-list per title) · the shared tables."""
+readable) · ``stories`` (story_id pk, version, headline, summary, lead, versions: a list
+per title, first/last seen) · ``members`` ((story_id,
+item_id) pk, (item_id, revision) unique, readable, link) · ``story_vectors`` (story_id pk, vector, model) ·
+``model_answers`` (one record) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
@@ -81,6 +82,8 @@ class StoryRow(StoryDeskBase, AuditMixin):
     summary: Mapped[list[str]] = mapped_column(JSONB)
     lead: Mapped[dict[str, Any]] = mapped_column(JSONB)
     lead_item_id: Mapped[str]
+    versions: Mapped[list[list[str]]] = mapped_column(JSONB)
+    """``story_desk.domain.versions``: a list for each title, never one merged list."""
     first_seen: Mapped[datetime]
     last_seen: Mapped[datetime]
     members: Mapped[list[MemberRow]] = relationship(
@@ -97,5 +100,11 @@ class StoryVectorRow(StoryDeskBase, AuditMixin):
     story_id: Mapped[UUID] = mapped_column(ForeignKey("stories.story_id"), primary_key=True)
     vector: Mapped[list[float]] = mapped_column(VECTOR())
     model: Mapped[str]
-    versions: Mapped[list[list[str]]] = mapped_column(JSONB)
-    """``story_desk.domain.versions``: a list for each title, never one merged list."""
+
+
+class ModelAnswersRow(StoryDeskBase, AuditMixin):
+    """One record: ``updated_at`` is when the models last placed an item, ``updated_by`` the event they did it for."""
+
+    __tablename__ = "model_answers"
+
+    name: Mapped[str] = mapped_column(primary_key=True)

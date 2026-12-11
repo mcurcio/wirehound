@@ -4,7 +4,8 @@ tell it. No database here: ``JudgedPlacer`` asks them for the service, ``evaluat
 from collections.abc import Sequence
 from typing import Final, final
 
-from checked_line.untrusted import UntrustedText, storable
+from checked_line.pruning import readable
+from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
 from models.port import JudgeDatum, JudgeTask, ModelPort, PromptRef, Vector
 from primitives.result import Err, Ok, Result
@@ -38,10 +39,10 @@ class Judges:
         self._headline = headline_prompt
 
     async def meaning(self, item: ReadyItem) -> Result[Vector | None, ModelFailed]:
-        """The vector of what the item says: its newest title, and its text or else its source's excerpt. ``None`` when
+        """The vector of what the item says: its title, and its text or else its source's excerpt. ``None`` when
         it says nothing, which no endpoint has to take."""
         text = item.evidence.text if item.evidence.readable else item.excerpt
-        said = storable(f"{item.title.untrusted_str()}\n{'' if text is None else text.untrusted_str()}").strip()
+        said = readable(UntrustedText(f"{item.title.untrusted_str()}\n{'' if text is None else text.untrusted_str()}"))
         if not said:
             return Ok(None)
         match await self._models.embed([UntrustedText(said[:_EMBEDDED_CHARACTERS])]):
@@ -95,12 +96,13 @@ class Judges:
 
 
 def _said(item: ReadyItem) -> dict[str, JudgeDatum]:
-    """What an item says, for either judge: every title, the newest first (an address renamed over an unchanged page
-    brings a text that does not mention what is new), then its text, or the source's excerpt when there is none."""
-    titles = dict.fromkeys(title for _, title in titles_since(item.evidence) if storable(title.untrusted_str()).strip())
+    """What an item says, for either judge: every title, the one it goes by and then the newest first (an address
+    renamed over an unchanged page brings a text that does not mention what is new), then its text, or the source's
+    excerpt when there is none. Cut after what is hidden is out, which could fill the part that is sent."""
+    every = (item.title, *(title for _, title in titles_since(item.evidence)))
+    titles = dict.fromkeys(title for title in every if readable(title))
     data: dict[str, JudgeDatum] = {f"title_{place}": title for place, title in enumerate(titles, start=1)}
-    if item.evidence.readable:
-        data["text"] = UntrustedText(item.evidence.text.untrusted_str()[:_JUDGED_CHARACTERS])
-    elif item.excerpt is not None:
-        data["excerpt"] = item.excerpt
+    name, told = ("text", item.evidence.text) if item.evidence.readable else ("excerpt", item.excerpt)
+    if told is not None and (shown := readable(told)):
+        data[name] = UntrustedText(shown[:_JUDGED_CHARACTERS])
     return {**data, "seen": item.last_sighted_at}

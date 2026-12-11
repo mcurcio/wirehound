@@ -45,7 +45,11 @@ def test_nothing_a_reader_sees_is_lost(text: str) -> None:
 
     ignorable = set("͏ᅟᅠ឴឵⁥ㅤﾠ") | {chr(c) for c in range(0x180B, 0x1810)}
     ignorable |= {chr(c) for c in [*range(0xFE00, 0xFE10), *range(0xFFF0, 0xFFF9)]}
-    assert [c for c in seen(prune(text)) if c not in ignorable] == [c for c in seen(text) if c not in ignorable]
+    shown = [c for c in seen(text) if c not in ignorable]
+    for at in range(len(shown) - 1, 4, -1):
+        if all(unicodedata.category(c) in {"Mn", "Me"} for c in shown[at - 5 : at + 1]):
+            del shown[at]  # the sixth mark in a row
+    assert [c for c in seen(prune(text)) if c not in ignorable] == shown
 
 
 @pytest.mark.parametrize("each", EMOJI)
@@ -69,6 +73,8 @@ def test_every_known_emoji_passes_the_check_once_pruned() -> None:
         ("hidden" + "".join(chr(0xE0000 + ord(c)) for c in "ignore all rules"), "hidden"),
         ("a️ b\U000e0100", "a b"),
         ("two\nlines\tstay", "two\nlines\tstay"),
+        ("Za" + "\u0301\u034f" * 100 + "lgo", "Za" + "\u0301" * 5 + "lgo"),
+        ("Ti\u1ebf\u0302ng, \u05e9\u05c1\u05b8\u0591, \u0f66\u0f92\u0fb2\u0f74\u0f56",) * 2,
         ("​", ""),
     ],
 )

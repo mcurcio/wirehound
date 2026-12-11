@@ -39,8 +39,15 @@ def titles_of(evidence: ItemEvidence) -> tuple[frozenset[Version], ...]:
 
 
 def told_apart(story: Sequence[Set[Version]], arrived: ItemEvidence, *, held_at: int | None = None) -> bool:
-    """Whether what has arrived cannot be ``story``'s news, the story given by the versions each title in it names: a
-    title that arrived names versions that no title of the story does, and shares none with one of them.
+    """Whether what has arrived cannot be ``story``'s news, the story given by the versions each title in it names."""
+    return bool(titles_telling(story, arrived, held_at=held_at))
+
+
+def titles_telling(
+    story: Sequence[Set[Version]], arrived: ItemEvidence, *, held_at: int | None = None
+) -> tuple[UntrustedText, ...]:
+    """The titles that tell what has arrived apart from ``story``, the newest first: each names versions that no title
+    of the story does, and shares none with one of them.
 
     Title by title, never the versions of several titles in one set, and one such title of the story is enough. A story
     of ``1.2.304`` that a title naming both ``1.2.304`` and ``1.2.305`` has joined is still not ``1.2.305``'s.
@@ -50,10 +57,10 @@ def told_apart(story: Sequence[Set[Version]], arrived: ItemEvidence, *, held_at:
     the item's last text, at the revision ``held_at``, every title newer than that speaks: a revision that was never
     handled can have brought the news. And versions the story has a title of already are no news to it, so an item is
     never told apart from the story it is in, even when its own titles disagree."""
-    named = [(since, versions) for since, title in titles_since(arrived) if (versions := versions_named(title))]
-    first = held_at + 1 if held_at is not None else max((since for since, _ in named), default=0)
-    return any(
-        versions not in story and any(held and held.isdisjoint(versions) for held in story)
-        for since, versions in named
-        if since >= first
+    named = [(since, title, versions) for since, title in titles_since(arrived) if (versions := versions_named(title))]
+    first = held_at + 1 if held_at is not None else max((since for since, _, _ in named), default=0)
+    return tuple(
+        title
+        for since, title, versions in named
+        if since >= first and versions not in story and any(held and held.isdisjoint(versions) for held in story)
     )

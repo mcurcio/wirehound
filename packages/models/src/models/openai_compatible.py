@@ -8,13 +8,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal, final
 
-from openai import AsyncOpenAI, BadRequestError, OpenAIError, UnprocessableEntityError
+from openai import AsyncOpenAI, OpenAIError
 from openai.types import CreateEmbeddingResponse
 from openai.types.chat import ChatCompletion
 from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr, ValidationError
 
-from checked_line.untrusted import UntrustedText, storable
+from checked_line.pruning import readable
+from checked_line.untrusted import UntrustedText
 from models.port import JudgeDatum, JudgeTask, ModelError, Vector
 from primitives.result import Err, Ok, Result
 
@@ -23,6 +24,11 @@ _LOG: Final = logging.getLogger(__name__)
 _CALLS: Final = Counter("model_calls", "Model calls by what was asked and how it ended", ["call", "outcome"])
 
 type _Call = Literal["embed", "judge"]
+
+_ANSWERS_NOBODY: Final = frozenset({401, 404, 429, 503})
+"""The statuses that speak of the endpoint and never of the text: a wrong key, a wrong model name or address, a limit
+reached, out of service. Any other failure can be the text's: one too long, one that a filter turns down, one that the
+model never ends its answer to."""
 
 
 @final
@@ -67,13 +73,28 @@ class _Completion(BaseModel):
     choices: tuple[_Choice, ...] = Field(min_length=1)
 
 
+class _InTime(AsyncOpenAI):
+    """The client with a limit on each request from start to end. Its own limit counts each read, so a reply that
+    trickles in would never end. And the limit is in here, not around the call: Langfuse's drop-in wraps the client's
+    methods and records a call that fails, but not one that is cancelled from outside."""
+
+    def __init__(self, seconds: float, *, base_url: str, api_key: str) -> None:
+        super().__init__(base_url=base_url, api_key=api_key, timeout=None, max_retries=0)
+        self._seconds = seconds
+
+    async def request(self, *args: Any, **kwargs: Any) -> Any:
+        async with asyncio.timeout(self._seconds):
+            return await super().request(*args, **kwargs)
+
+
 class OpenAICompatibleModels:
     """Satisfies ``models.port.ModelPort``. One call is one request, tried once and bounded by ``timeout_seconds`` from
     start to end: whoever asked decides when to ask again.
 
-    A failure is ``refused`` when the endpoint will not take this very request (400, 422) or the model declines, and
-    ``malformed`` when the reply is not what was asked for. Everything else says nothing about the item and is
-    ``unavailable``: no answer, a limit reached, a wrong key or model name, a page of a proxy in place of a reply."""
+    A failure is ``refused`` when the model declines and ``malformed`` when the reply is not what was asked for. Without
+    a reply it is ``unavailable`` when the endpoint says that it answers nobody now (:data:`_ANSWERS_NOBODY`), and
+    ``unanswered`` otherwise: no answer in time, no connection, a page of a proxy in place of a reply, any other status.
+    Also a 400: a proxy answers it to a wrong model name or a spent budget as well as to a text it will not take."""
 
     def __init__(
         self,
@@ -87,11 +108,9 @@ class OpenAICompatibleModels:
     ) -> None:
         self._judge_model = judge_model
         self._embed_model = embed_model
-        self._timeout_seconds = timeout_seconds
         self._flush = _trace_to(tracing) if tracing else None
         self._trace: dict[str, Any] = {"langfuse_public_key": tracing.public_key} if tracing else {}
-        # No time limit of the client's own: it counts each read, so a reply that trickles in would never end.
-        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key.get_secret_value(), timeout=None, max_retries=0)
+        self._client = _InTime(timeout_seconds, base_url=base_url, api_key=api_key.get_secret_value())
 
     async def aclose(self) -> None:
         """End the connections; with tracing on, first send the traces not yet sent. Nothing can be asked after it."""
@@ -106,7 +125,7 @@ class OpenAICompatibleModels:
             "embed",
             lambda: self._client.embeddings.create(
                 model=self._embed_model,
-                input=[_as_sent(text) for text in texts],
+                input=[readable(text) for text in texts],
                 encoding_format="float",  # the client's default is base64, which not every endpoint speaks
                 **self._trace,
             ),
@@ -154,19 +173,16 @@ class OpenAICompatibleModels:
     async def _ask[R](self, call: _Call, send: Callable[[], Awaitable[object]], kind: type[R]) -> Result[R, ModelError]:
         """Log entries name the failure and never hold its message: an endpoint can repeat the request in it."""
         try:
-            async with asyncio.timeout(self._timeout_seconds):
-                reply = await send()
-        except (BadRequestError, UnprocessableEntityError) as error:
-            _LOG.warning("%s refused: status %s", call, error.status_code)
-            return _counted(call, Err("refused"))
+            reply = await send()
         # From ValueError on: what the client or its tracing raise on a body that is no reply of this API.
         except (OpenAIError, TimeoutError, ValueError, TypeError, AttributeError, LookupError) as error:
             status = getattr(error, "status_code", None)
-            _LOG.warning("%s unavailable: %s%s", call, type(error).__name__, f", status {status}" if status else "")
-            return _counted(call, Err("unavailable"))
+            failed: ModelError = "unavailable" if status in _ANSWERS_NOBODY else "unanswered"
+            _LOG.warning("%s %s: %s%s", call, failed, type(error).__name__, f", status {status}" if status else "")
+            return _counted(call, Err(failed))
         if not isinstance(reply, kind):
-            _LOG.warning("%s unavailable: the endpoint's reply is not JSON", call)
-            return _counted(call, Err("unavailable"))
+            _LOG.warning("%s unanswered: the endpoint's reply is not JSON", call)
+            return _counted(call, Err("unanswered"))
         return Ok(reply)
 
 
@@ -196,10 +212,6 @@ def _answer[A: BaseModel](reply: ChatCompletion, answer: type[A]) -> Result[A, M
         return Err("malformed")
 
 
-def _as_sent(text: UntrustedText) -> str:
-    return storable(text.untrusted_str())
-
-
 def _data_block(data: Mapping[str, JudgeDatum]) -> str:
     """JSON, so a text ends where its quotes end and cannot pose as another field."""
     return json.dumps({name: _datum(datum) for name, datum in data.items()}, ensure_ascii=False, indent=1)
@@ -208,7 +220,7 @@ def _data_block(data: Mapping[str, JudgeDatum]) -> str:
 def _datum(datum: JudgeDatum) -> str | list[str]:
     match datum:
         case UntrustedText():
-            return _as_sent(datum)
+            return readable(datum)
         case datetime():
             return datum.isoformat()
         case tuple():

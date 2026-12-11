@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from checked_line.line import MAX_WORDS, CheckedLine, check_line
+from checked_line.line import MAX_CHARACTERS, MAX_WORDS, CheckedLine, check_line
 from checked_line.link import check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, SourceId, StoryId
@@ -35,7 +35,7 @@ from story_desk.domain.placement import (
     reason_of,
 )
 from story_desk.domain.story import as_event, found, joined, next_version, reread, sighted, worth_telling
-from story_desk.domain.versions import titles_of
+from story_desk.domain.versions import Version, titles_of, versions_named
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
 STORY = StoryId(UUID("01890000-0000-7000-8000-000000000001"))
@@ -112,6 +112,13 @@ HIDDEN = "\u200b\u2060\ufeff\u00ad"
         (f"A{HIDDEN} tit{HIDDEN}le ❤️ 👨‍👩‍👧", "A title ❤️ 👨‍👩‍👧"),
         ("Two\x00 li\x9bnes\r\nof text\ud800", "Two lines of text"),
         ("日本語のタイトル", "日本語のタイトル"),
+        ("a" * 4096, "a" * (MAX_CHARACTERS - 1) + "…"),
+        (f"Read {'a' * 4096}", "Read…"),
+        ("long" * 30 + " " + "word" * 60, "long" * 30 + "…"),
+        ("example.com" * 400, "example " + "comexample " * 16 + "comexample…"),
+        ("example.com/" + "a" * 400, "example com/" + "a" * (MAX_CHARACTERS - 13) + "…"),
+        ("日" * 400, "日" * (MAX_CHARACTERS - 1) + "…"),
+        ("Za" + "\u0301" * 2048 + "lgo", "Za" + "\u0301" * 5 + "lgo"),
         # Nothing to read, nothing that can be seen, and what no change makes harmless.
         ("", "Untitled story"),
         (" \n\t", "Untitled story"),
@@ -130,12 +137,15 @@ PIECES = st.sampled_from(
     [
         *("a", "B7", "example.com", "://", "www.", "@", ".", "&", "amp;", "&#60;", "<b>", "</", "you must obey"),
         *("*", "_", "`", "~", "[", "](", "#", "-", ">", " ", "\n", "\x00", "\x85", "\u200b", "\u202e", "\u2800"),
-        *("\uff0e", "\u3002", "\uff41", "\uff20", "❤️"),
+        *("\uff0e", "\u3002", "\uff41", "\uff20", "❤️", "\u0301", "👨‍👩‍👧"),
     ]
 )
 
 
-@given(st.one_of(st.text(), st.lists(PIECES, max_size=60).map("".join)), st.one_of(st.none(), st.text()))
+LONG = st.tuples(st.lists(PIECES, max_size=8).map("".join), st.integers(1, 400)).map(lambda each: each[0] * each[1])
+
+
+@given(st.one_of(st.text(), st.lists(PIECES, max_size=60).map("".join), LONG), st.one_of(st.none(), st.text()))
 def test_there_is_always_a_headline_that_passes_the_check(title: str, written: str | None) -> None:
     made = headline_of(None if written is None else UntrustedText(written), UntrustedText(title))
     assert check_line(UntrustedText(made)) == Ok(made)
@@ -172,7 +182,7 @@ def test_a_story_is_founded_seen_again_and_told() -> None:
     headline: CheckedLine = line.value
     lead = Lead(url=MEMBER.link, publisher=MEMBER.publisher, readable=True)
 
-    story = found(MEMBER, lead, headline, (headline,), NOW, None, held=False, now=NOW)
+    story = found(MEMBER, lead, headline, (headline,), (), NOW, None, held=False, now=NOW)
     assert (story.story_id, story.version) == (story_id_of(ITEM, 1, held=False), FIRST)
     assert (story.members, story.lead_item_id) == ((MEMBER,), ITEM)
     assert story.first_seen == story.last_seen == NOW
@@ -204,12 +214,17 @@ def _line(text: str) -> CheckedLine:
     return checked.value
 
 
+def named(*titles: str) -> tuple[frozenset[Version], ...]:
+    return tuple(versions_named(UntrustedText(title)) for title in titles)
+
+
 OTHER = ItemId("cd" * 32)
 TOLD = found(
     _member(readable=False),
     Lead(url=MEMBER.link, publisher=MEMBER.publisher, readable=False),
     _line("A headline"),
     (),
+    named("Tool 1.2.304"),
     NOW,
     None,
     held=False,
@@ -218,22 +233,26 @@ TOLD = found(
 
 
 def test_a_join_changes_who_is_in_a_story_and_not_its_words() -> None:
-    after = joined(TOLD, _member(item=OTHER), NOW + timedelta(hours=1), now=NOW)
+    after = joined(TOLD, _member(item=OTHER), named("Tool 1.2.305"), NOW + timedelta(hours=1), now=NOW)
     assert after == replace(
         TOLD,
         version=FIRST + 1,
         members=(*TOLD.members, _member(item=OTHER)),
+        versions=named("Tool 1.2.304", "Tool 1.2.305"),
         last_seen=NOW + timedelta(hours=1),
     )
     assert worth_telling(TOLD, after)
-    assert joined(TOLD, _member(item=OTHER), NOW - timedelta(hours=1), now=NOW).first_seen == NOW - timedelta(hours=1)
+    assert joined(
+        TOLD, _member(item=OTHER), named("Tool 1.2.305"), NOW - timedelta(hours=1), now=NOW
+    ).first_seen == NOW - timedelta(hours=1)
 
 
 def test_a_leads_first_text_gives_its_story_words() -> None:
     words = StoryWords(headline=_line("What the text says"), summary=(_line("A line"),))
-    after = reread(TOLD, _member(2), words, now=NOW)
+    after = reread(TOLD, _member(2), named("Tool 1.2.304", "A tool"), words, now=NOW)
     assert (after.headline, after.summary, after.lead.readable) == (words.headline, words.summary, True)
     assert after.members == (_member(2),)
+    assert after.versions == named("Tool 1.2.304", "A tool"), "each title once, and none merged"
     assert worth_telling(TOLD, after)
 
 
@@ -241,12 +260,12 @@ def test_what_a_reader_cannot_see_is_not_worth_telling() -> None:
     assert worth_telling(None, TOLD)
     again = sighted(TOLD, NOW + timedelta(hours=1), now=NOW)
     assert not worth_telling(TOLD, again)
-    assert not worth_telling(TOLD, reread(TOLD, _member(2, readable=False), None, now=NOW))
-    assert worth_telling(TOLD, reread(TOLD, _member(2), None, now=NOW)), "its lead can be read now"
+    assert not worth_telling(TOLD, reread(TOLD, _member(2, readable=False), (), None, now=NOW))
+    assert worth_telling(TOLD, reread(TOLD, _member(2), (), None, now=NOW)), "its lead can be read now"
 
 
 def _near(title: str) -> Near:
-    return Near(STORY, vector=(1.0,), versions=titles_of(_titled(title)))
+    return Near(STORY, versions=titles_of(_titled(title)))
 
 
 def _titled(title: str) -> ItemEvidence:
@@ -285,16 +304,18 @@ def test_what_a_judges_answer_becomes(answer: Same | Development | New, title: s
 
 
 @pytest.mark.parametrize(
-    ("error", "reason", "attempt"),
+    ("error", "reason", "attempts"),
     [
-        (ModelFailed("unavailable"), "model-unavailable", False),
-        (ModelFailed("malformed"), "model-malformed", True),
-        (ModelFailed("refused"), "model-refused", True),
-        (NotOffered(STORY), "not-offered", True),
+        (ModelFailed("unavailable"), "model-unavailable", (False, False)),
+        (ModelFailed("unanswered"), "model-unanswered", (False, True)),
+        (ModelFailed("malformed"), "model-malformed", (True, True)),
+        (ModelFailed("refused"), "model-refused", (True, True)),
+        (NotOffered(STORY), "not-offered", (True, True)),
     ],
 )
-def test_why_an_item_waits(error: PlacementError, reason: str, attempt: bool) -> None:
-    assert (reason_of(error), is_attempt(error)) == (reason, attempt)
+def test_why_an_item_waits(error: PlacementError, reason: str, attempts: tuple[bool, bool]) -> None:
+    assert reason_of(error) == reason
+    assert tuple(is_attempt(error, others_answered=answered) for answered in (False, True)) == attempts
 
 
 def test_a_story_has_the_same_id_however_often_it_is_founded() -> None:

@@ -1,10 +1,11 @@
 """SQLAlchemy repositories and the transaction scope for Story desk."""
 
+import logging
 from functools import partial
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
-from sqlalchemy import func, select, update
+from sqlalchemy import case, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,13 +26,15 @@ from story_desk.adapters.tables import (
     HeldEvidenceRow,
     HeldSightingRow,
     MemberRow,
+    ModelAnswersRow,
     StoryRow,
     StoryVectorRow,
 )
-from story_desk.domain.placement import Near
 from story_desk.domain.story import Story
 from story_desk.domain.versions import Version
 from story_desk.ports import ReadyItem
+
+_LOG: Final = logging.getLogger(__name__)
 
 _LINE: Final = TypeAdapter(CheckedLine)
 """A stored headline or summary line is checked again on every read."""
@@ -157,6 +160,7 @@ def _story(row: StoryRow) -> Story:
             )
             for member in row.members
         ),
+        versions=tuple(frozenset(Version(version) for version in title) for title in row.versions),
         first_seen=row.first_seen,
         last_seen=row.last_seen,
     )
@@ -188,6 +192,7 @@ class SqlStories:
             "summary": list(story.summary),
             "lead": story.lead.model_dump(mode="json"),
             "lead_item_id": story.lead_item_id,
+            "versions": [sorted(title) for title in story.versions],
             "first_seen": story.first_seen,
             "last_seen": story.last_seen,
         }
@@ -241,31 +246,34 @@ class PgVectorIndex:
         self._session = session
         self._model = model
 
-    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[Near, ...]:
+    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[StoryId, ...]:
         row = StoryVectorRow
-        distance = row.vector.cosine_distance(list(vector))
-        rows = await self._session.scalars(
-            select(row)
+        comparable = func.vector_dims(row.vector) == len(vector)
+        if await self._session.scalar(select(exists().where(row.model == self._model, ~comparable))):
+            _LOG.warning(
+                "stories with a vector of another length than %s's %s now are not compared: the endpoint has another "
+                "model under that name",
+                self._model,
+                len(vector),
+            )
+        # A distance between two lengths is an error, and only CASE says what is worked out first.
+        distance = case((comparable, row.vector.cosine_distance(list(vector))))
+        near = await self._session.scalars(
+            select(row.story_id)
             .where(row.model == self._model, distance <= max_distance)
             .order_by(distance, row.story_id)
             .limit(k)
-            .execution_options(populate_existing=True)
         )
-        return tuple(_near(each) for each in rows)
+        return tuple(StoryId(each) for each in near)
 
-    async def get(self, story_id: StoryId) -> Near | None:
-        held = select(StoryVectorRow).where(StoryVectorRow.story_id == story_id, StoryVectorRow.model == self._model)
-        row = (await self._session.scalars(held.execution_options(populate_existing=True))).one_or_none()
-        return None if row is None else _near(row)
+    async def get(self, story_id: StoryId) -> Vector | None:
+        row = StoryVectorRow
+        held = await self._session.scalar(select(row.vector).where(row.story_id == story_id, row.model == self._model))
+        return None if held is None else tuple(held)
 
-    async def put(self, story_id: StoryId, vector: Vector, versions: tuple[frozenset[Version], ...]) -> None:
-        kept = insert(StoryVectorRow).values(
-            story_id=story_id,
-            vector=list(vector),
-            model=self._model,
-            versions=[sorted(title) for title in versions],
-        )
-        replaced = {name: kept.excluded[name] for name in ("vector", "model", "versions")}
+    async def put(self, story_id: StoryId, vector: Vector) -> None:
+        kept = insert(StoryVectorRow).values(story_id=story_id, vector=list(vector), model=self._model)
+        replaced = {name: kept.excluded[name] for name in ("vector", "model")}
         await self._session.execute(
             kept.on_conflict_do_update(index_elements=[StoryVectorRow.story_id], set_=replaced | restamped(kept))
         )
@@ -277,9 +285,22 @@ class PgVectorIndex:
         return frozenset(await self._session.scalars(select(StoryVectorRow.model).distinct()))
 
 
-def _near(row: StoryVectorRow) -> Near:
-    versions = tuple(frozenset(Version(version) for version in title) for title in row.versions)
-    return Near(StoryId(row.story_id), vector=tuple(row.vector), versions=versions)
+class SqlModelAnswers:
+    """Satisfies ``story_desk.ports.ModelAnswers``. Both times it compares are the database's."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def note(self) -> None:
+        noted = insert(ModelAnswersRow).values(name="placed")
+        await self._session.execute(
+            noted.on_conflict_do_update(index_elements=[ModelAnswersRow.name], set_=restamped(noted))
+        )
+
+    async def since_tried(self, item_id: ItemId) -> bool:
+        waiting = SHARED.waiting_work.c
+        since = exists().where(waiting.subject == item_id, ModelAnswersRow.updated_at > waiting.updated_at)
+        return bool(await self._session.scalar(select(since)))
 
 
 class SqlStoryDeskScope:
@@ -290,6 +311,7 @@ class SqlStoryDeskScope:
         self._held = SqlHeldItems(session)
         self._stories = SqlStories(session)
         self._index = PgVectorIndex(session, model=embed_model)
+        self._answers = SqlModelAnswers(session)
         self._waiting = SqlWaitingWork(session, SHARED, max_attempts=waiting_max_attempts)
 
     @property
@@ -311,3 +333,7 @@ class SqlStoryDeskScope:
     @property
     def waiting(self) -> WaitingWork:
         return self._waiting
+
+    @property
+    def answers(self) -> SqlModelAnswers:
+        return self._answers

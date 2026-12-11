@@ -14,9 +14,10 @@ from primitives.result import Result
 
 type Vector = tuple[float, ...]
 
-type ModelError = Literal["unavailable", "malformed", "refused"]
-"""``unavailable`` gateway down or timed out (waiting work); ``malformed`` failed our schema or named an id it was
-not offered; ``refused`` the model declined."""
+type ModelError = Literal["unavailable", "unanswered", "malformed", "refused"]
+"""``unavailable``: the endpoint says that it answers nobody now. ``unanswered``: this request got no answer, and that
+alone does not say whether the endpoint is at fault or the text in it; only whether others are answered does.
+``malformed``: the reply is not what was asked for. ``refused``: the model declined."""
 
 type JudgeDatum = UntrustedText | CheckedLine | tuple[CheckedLine, ...] | datetime | tuple[StoryId, ...]
 """What a prompt's data block may hold; rendered as data, never as instructions."""

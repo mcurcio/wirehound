@@ -14,7 +14,7 @@ from typing import Final, cast
 import pytest
 from prometheus_client import REGISTRY
 from pydantic import BaseModel, SecretStr
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 import story_desk
 from checked_line.link import check_link
@@ -34,7 +34,7 @@ from persistence.testing.postgres import fresh_database
 from primitives.result import Err, Ok, Result
 from story_desk.adapters.metrics import StoryDeskMetrics
 from story_desk.adapters.repositories import SqlStoryDeskScope
-from story_desk.adapters.tables import HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow
+from story_desk.adapters.tables import HeldEvidenceRow, HeldSightingRow, MemberRow, StoryRow, StoryVectorRow
 from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler
 from story_desk.app.placers import JudgedPlacer
 from story_desk.domain.headline import ANY_ITEM_EVENT, HeadlineAnswer
@@ -84,11 +84,13 @@ def text_of(datum: JudgeDatum) -> str:
 
 class Models:
     """The model port. Two texts mean the same when their first words do; the verdict is the test's, and a headline is
-    the newest title."""
+    the title it is told to go by."""
 
     def __init__(self, verdict: Callable[[Asked], Verdict] = new) -> None:
         self.verdict = verdict
         self.fails: ModelError | None = None
+        self.fails_at: str | None = None
+        """When set, only a request that holds this text fails."""
         self.embedded: list[str] = []
         self.judged: list[Asked] = []
         self.told: list[Asked] = []
@@ -98,7 +100,11 @@ class Models:
 
     async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]:
         self.embedded += (said := [text.untrusted_str() for text in texts])
-        return Err(self.fails) if self.fails else Ok(tuple(self._vector(text) for text in said))
+        failed = self._failed(said)
+        return Err(failed) if failed else Ok(tuple(self._vector(text) for text in said))
+
+    def _failed(self, said: object) -> ModelError | None:
+        return self.fails if self.fails_at is None or self.fails_at in str(said) else None
 
     def _vector(self, text: str) -> Vector:
         axis = self._axes.setdefault(text.split()[0].lower(), len(self._axes))
@@ -108,8 +114,10 @@ class Models:
         if self.meet is not None:
             await self.meet.wait()
             self.meet = None
-        if self.fails:
-            return Err(self.fails)
+        if failed := self._failed(
+            [datum.untrusted_str() for datum in task.data.values() if hasattr(datum, "untrusted_str")]
+        ):
+            return Err(failed)
         answer: BaseModel
         if task.answer is SameStoryAnswer:
             self.judged.append(task.data)
@@ -567,9 +575,6 @@ async def test_a_first_text_improves_the_story_its_title_made(desk: Desk) -> Non
     assert (better.story_id, better.summary, better.lead.readable) == (story.story_id, ("About A title",), True)
     assert (better.members[0].revision, better.members[0].readable) == (2, True)
     assert desk.models.judged == [], "nobody is asked whether it is news"
-    near = await desk.look(lambda scope: scope.index.get(story.story_id))
-    assert near is not None
-    assert len(near.versions) == 1
     assert desk.models.embedded[-1] == "A title\ntext", "the story means what its text says"
 
 
@@ -616,6 +621,17 @@ async def test_the_judge_gets_every_title_the_newest_first(desk: Desk) -> None:
         assert [text_of(asked[f"title_{place}"]) for place in (1, 2, 3)] == [NEW, OLD, "A new Tool"]
 
 
+async def test_what_nobody_can_see_says_nothing(desk: Desk) -> None:
+    """Hidden characters neither take the place of a text nor stand for one."""
+    hidden = "\u200b" * 20_000
+    (story,) = await desk.told(seen(), said((hidden, 2), ("A tool", 1), revision=2, text=f"{hidden}What it does"))
+    assert (story.headline, desk.models.embedded) == ("A tool", ["A tool\nWhat it does"])
+    assert text_of(desk.models.told[0]["text"]) == "What it does"
+    assert "title_2" not in desk.models.told[0]
+    (nothing,) = await desk.told(seen("b"), said((hidden, 1), (hidden, 1), name="b", text=hidden))
+    assert (nothing.headline, len(desk.models.embedded)) == ("Untitled story", 1)
+
+
 async def test_an_address_that_says_nothing_founds_a_story_all_the_same(desk: Desk) -> None:
     (story,) = await desk.told(seen(), said(("", 1), ("", 1), text=None))
     assert (story.headline, desk.models.embedded, desk.models.told) == ("Untitled story", [], [])
@@ -642,7 +658,76 @@ async def test_two_versions_are_two_stories(desk: Desk, events: tuple[ItemSeen |
     assert second.story_id != first.story_id
     assert second.follows == first.story_id
     titles = [text_of(title) for name, title in desk.models.told[-1].items() if name.startswith("title_")]
-    assert NEW in titles
+    assert titles[0] == second.headline == NEW, "the title that tells the new version is the one it goes by"
+
+
+async def test_a_new_version_no_judge_can_tell_is_headed_by_the_title_that_names_it(desk: Desk) -> None:
+    (first,) = await desk.told(seen(), said((OLD, 1), (OLD, 1)))
+    desk.models.fails = "refused"
+    assert await desk.take(said((f"{OLD} | Docs", 3), (NEW, 2), revision=3)) == []
+    (second,) = await desk.take(seen("b"))
+    assert (second.follows, second.headline) == (first.story_id, NEW)
+
+
+async def test_the_excerpt_is_the_one_that_came_with_the_title_that_tells_what_is_new(desk: Desk) -> None:
+    """Another source has edited its title of the old version since, and has words of its own about that."""
+    desk.models.verdict = same
+    again, edited = f"{OLD}, a thing", "It fixes 304 bugs"
+    shown = [
+        seen(read=read, source=source).model_copy(
+            update={"title": UntrustedText(title), "excerpt": UntrustedText(words)}
+        )
+        for read, source, title, words in ((1, "a-source", NEW, "It fixes 305 bugs"), (2, "source-1", again, edited))
+    ]
+    await desk.told(seen(), said(("", 1), (OLD, 1), (OLD, 1), text=None), *shown)
+    renamed = said(("", 1), (again, 3), (NEW, 2), revision=3, text=None)
+    newest_first = (called(again, 3, source="source-1"), called(NEW, 2))
+    (second,) = await desk.take(renamed.model_copy(update={"source_titles": newest_first}))
+    assert second.headline == NEW
+    assert desk.models.embedded[-1] == f"{NEW}\nIt fixes 305 bugs"
+    for asked in (desk.models.judged[-1], desk.models.told[-1]):
+        assert text_of(asked["excerpt"]) == "It fixes 305 bugs"
+
+
+async def _forget_vectors(database: Database) -> None:
+    """As an operator does for another embedding model."""
+    async with database.engine.begin() as connection:
+        await connection.execute(delete(StoryVectorRow))
+
+
+async def test_two_versions_are_two_stories_also_when_the_first_has_no_vector() -> None:
+    renamed = said((OLD, 1), (NEW, 2), revision=2)
+    first_text = said((NEW, 2), (OLD, 1), revision=2)
+    for before, after in ((said((OLD, 1), (OLD, 1)), renamed), (said(("", 1), (OLD, 1), text=None), first_text)):
+        async with migrated() as database:
+            desk = Desk(scopes(database))
+            desk.models.verdict = same
+            (first,) = await desk.told(seen(), before)
+            await _forget_vectors(database)
+            (second,) = await desk.take(after)
+            assert (second.follows, second.headline) == (first.story_id, NEW)
+
+
+async def test_two_versions_are_two_stories_also_when_the_first_had_no_judge(desk: Desk) -> None:
+    desk.models.verdict, desk.models.fails = same, "refused"
+    assert await desk.told(seen(), said((OLD, 1), (OLD, 1))) == []
+    (first,) = await desk.take(seen("b"))
+    assert await desk.look(lambda scope: scope.index.get(first.story_id)) is None
+    desk.models.fails = None
+    (second,) = await desk.take(said((OLD, 1), (NEW, 2), revision=2))
+    assert (second.follows, second.headline) == (first.story_id, NEW)
+
+
+async def test_only_the_text_a_story_is_told_by_says_what_it_means() -> None:
+    async with migrated() as database:
+        desk = Desk(scopes(database))
+        desk.models.verdict = same
+        (story, _) = await desk.told(seen(), evidence(), seen("b"), evidence("b"))
+        await _forget_vectors(database)
+        for name, vector in (("b", False), ("a", True)):
+            await desk.take(evidence(name, revision=2, text="a text, corrected"))
+            held = await desk.look(lambda scope: scope.index.get(story.story_id))
+            assert (held is not None) is vector
 
 
 async def test_a_title_about_two_versions_does_not_open_a_story_to_the_second(desk: Desk) -> None:
@@ -707,14 +792,16 @@ async def test_what_may_be_a_version_is_asked_of_the_judge(
 # --- Failures, and what waits
 
 
-async def test_an_outage_of_the_model_loses_nothing(desk: Desk) -> None:
+@pytest.mark.parametrize("fails", ["unavailable", "unanswered"])
+async def test_an_outage_of_the_model_loses_nothing(desk: Desk, fails: ModelError) -> None:
     waiting = [f"w{number}" for number in range(30)]
-    desk.models.fails = "unavailable"
+    await desk.told(seen("before"), evidence("before", "before it"))
+    desk.models.fails = fails
     for name in waiting:
         assert await desk.told(seen(name), evidence(name, f"{name} title")) == []
     (parked, *_) = [await desk.waiting()]
     assert parked is not None
-    assert (parked.reason, parked.attempts) == ("model-unavailable", 0), "tried far more often than the bound allows"
+    assert (parked.reason, parked.attempts) == (f"model-{fails}", 0), "tried far more often than the bound allows"
 
     desk.models.fails = None
     for read in range(1, len(waiting) + 1):
@@ -723,6 +810,43 @@ async def test_an_outage_of_the_model_loses_nothing(desk: Desk) -> None:
     stories = [await desk.story_of(seen(name).item_id) for name in waiting]
     assert len({story.story_id for story in stories if story}) == len(waiting)
     assert await desk.waiting() is None
+
+
+async def test_an_item_that_alone_gets_no_answer_is_told_by_its_title(desk: Desk) -> None:
+    """Its text keeps the model busy past the time limit, and everybody else's is answered."""
+    desk.models.fails, desk.models.fails_at = "unanswered", "endless"
+    assert await desk.told(seen(), evidence(title="A long one | Site", text="endless")) == []
+
+    def calls() -> int:
+        return sum("endless" in text for text in desk.models.embedded)
+
+    for read in range(1, 4):
+        assert await desk.take(seen("idle", read=read)) == []
+    parked = await desk.waiting()
+    assert parked is not None
+    assert (parked.reason, parked.attempts) == ("model-unanswered", 0), "nobody else has asked: it can be an outage"
+
+    told: list[StoryChanged] = []
+    for number in range(MAX_ATTEMPTS):
+        name = f"healthy{number}"
+        told += await desk.told(seen(name), evidence(name, f"{name} title"))
+    told += await desk.take(seen("idle", read=4))
+    (story,) = [story for story in told if story.lead_item_id == seen().item_id]
+    assert (story.headline, story.summary) == ("A long one", ())
+    spent = calls()
+    await desk.take(seen("idle", read=5))
+    assert (calls(), await desk.waiting()) == (spent, None), "and never asked about again"
+
+
+async def test_an_endpoint_that_says_it_is_busy_uses_up_no_attempt(desk: Desk) -> None:
+    """With a limit on requests some are answered and some are not, whatever they hold."""
+    desk.models.fails, desk.models.fails_at = "unavailable", "endless"
+    await desk.told(seen(), evidence(text="endless"))
+    for number in range(2 * MAX_ATTEMPTS):
+        await desk.told(seen(f"n{number}"), evidence(f"n{number}", f"n{number} title"))
+    parked = await desk.waiting()
+    assert parked is not None
+    assert (parked.subject, parked.attempts) == (seen().item_id, 0)
 
 
 async def test_another_text_that_came_in_an_outage_is_judged_after_it(desk: Desk) -> None:

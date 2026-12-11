@@ -7,11 +7,12 @@ from typing import Literal, assert_never, final
 
 from pydantic import BaseModel, ConfigDict
 
+from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
 from contracts.internal.events import ItemEvidence
-from models.port import ModelError, Vector
+from models.port import ModelError
 from primitives.result import Err, Ok, Result
-from story_desk.domain.versions import Version, told_apart
+from story_desk.domain.versions import Version, titles_telling, told_apart
 
 
 @final
@@ -20,15 +21,17 @@ class Near:
     """A story an item could belong to."""
 
     story_id: StoryId
-    vector: Vector
-    """What it is compared by: its lead's meaning."""
     versions: tuple[frozenset[Version], ...]
-    """The versions each title in it names, its sources' and its pages': a set per title, never one set of them all."""
+    """``Story.versions``."""
     held_at: int | None = None
     """The revision at which it holds the item in question, when it is the story that holds the item's last text."""
 
     def told_apart(self, arrived: ItemEvidence) -> bool:
         return told_apart(self.versions, arrived, held_at=self.held_at)
+
+    def titles_telling(self, arrived: ItemEvidence) -> tuple[UntrustedText, ...]:
+        """The titles that tell ``arrived`` apart from it, the newest first."""
+        return titles_telling(self.versions, arrived, held_at=self.held_at)
 
 
 @final
@@ -100,10 +103,17 @@ def reason_of(error: PlacementError) -> str:
             assert_never(error)
 
 
-def is_attempt(error: PlacementError) -> bool:
-    """Whether the failure says something about the item, so that it counts against its bound. An endpoint that is not
-    there says nothing: no item is lost to an outage, however long."""
-    return error != ModelFailed("unavailable")
+def is_attempt(error: PlacementError, *, others_answered: bool) -> bool:
+    """Whether the failure says something about the item, so that it counts against its bound. No item is lost to an
+    outage, however long. ``others_answered``: the models have placed another item since this one was last tried. Then
+    an endpoint that gave this one no answer is not down, and it is the item that gets none."""
+    match error:
+        case ModelFailed(error="unavailable"):
+            return False
+        case ModelFailed(error="unanswered"):
+            return others_answered
+        case _:
+            return True
 
 
 def first_step(near: Sequence[Near]) -> NewStory | AskJudge:

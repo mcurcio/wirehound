@@ -81,7 +81,7 @@ async def measure(
     """Raises ``Unavailable`` when the endpoint does not answer: half a measurement would look like a result."""
     slots = asyncio.Semaphore(_AT_ONCE)
 
-    async def told(pair: Pair) -> Offered:
+    async def told(pair: Pair) -> tuple[Offered, Vector]:
         async with slots:
             return await _told(_item(pair.first, now - timedelta(days=1)), judges, now)
 
@@ -93,13 +93,13 @@ async def measure(
     vectors = await asyncio.gather(*(meant(pair) for pair in pairs))
 
     async def placed(place: int) -> Measured:
-        pair, distances = pairs[place], [_distance(vectors[place], story.near.vector) for story in stories]
+        pair, distances = pairs[place], [_distance(vectors[place], meant) for _, meant in stories]
         nearest = sorted(range(len(stories)), key=lambda each: distances[each])
-        offered = [stories[each] for each in nearest[:nearest_k] if distances[each] <= max_distance]
+        offered = [stories[each][0] for each in nearest[:nearest_k] if distances[each] <= max_distance]
         async with slots:
             verdict = await judges.verdict(_item(pair.second, now), offered, None)
-        own = stories[place].story.story_id
-        others = {story.story.story_id: other.id for story, other in zip(stories, pairs, strict=True)}
+        own = stories[place][0].story.story_id
+        others = {story.story.story_id: other.id for (story, _), other in zip(stories, pairs, strict=True)}
         match verdict:
             case Ok(value=Same(story_id=story_id)):
                 answer = "same" if story_id == own else f"same as {others[story_id]}"
@@ -142,7 +142,7 @@ async def _meaning(item: ReadyItem, judges: Judges) -> Vector:
     raise ValueError("an item of a pair says nothing")
 
 
-async def _told(item: ReadyItem, judges: Judges, now: datetime) -> Offered:
+async def _told(item: ReadyItem, judges: Judges, now: datetime) -> tuple[Offered, Vector]:
     vector = await _meaning(item, judges)
     match await judges.words(item, follows=None):
         case Ok(value=words):
@@ -160,12 +160,13 @@ async def _told(item: ReadyItem, judges: Judges, now: datetime) -> Offered:
         link=seen.link,
     )
     lead = Lead(url=seen.link, publisher=seen.publisher, readable=member.readable)
-    story = found(member, lead, words.headline, words.summary, seen.sighted_at, None, held=False, now=now)
-    return Offered(Near(story.story_id, vector=vector, versions=titles_of(item.evidence)), story)
+    versions = titles_of(item.evidence)
+    story = found(member, lead, words.headline, words.summary, versions, seen.sighted_at, None, held=False, now=now)
+    return Offered(Near(story.story_id, story.versions), story), vector
 
 
 def _why(error: PlacementError) -> str:
-    if error == ModelFailed("unavailable"):
+    if error in (ModelFailed("unavailable"), ModelFailed("unanswered")):
         raise Unavailable("the model endpoint")
     return reason_of(error)
 

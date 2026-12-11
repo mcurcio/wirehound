@@ -123,8 +123,10 @@ class _Desk:
         if isinstance(outcome, ModelFailed | NotOffered):
             if await self._wait(item.item_id, outcome, scope) == "parked":
                 return []
-            outcome = await self._unjudged(item, held_story, scope)
-        elif not await self._still_stands(item, outcome, judged, scope):
+            outcome, answered = await self._unjudged(item, held_story, scope), False
+        elif await self._still_stands(item, outcome, judged, scope):
+            answered = placement.vector is not None  # else there was nothing to ask them
+        else:
             return _MOVED
         changed = await (
             self._join(item, outcome.story_id, placement, scope)
@@ -133,6 +135,8 @@ class _Desk:
         )
         if not isinstance(changed, Stale):
             await scope.waiting.done(item.item_id)
+            if answered:
+                await scope.answers.note()
         return changed
 
     async def _still_stands(
@@ -148,7 +152,8 @@ class _Desk:
         return not near or accept(SameStoryAnswer(answer=outcome), near, item.evidence) == Ok(outcome)
 
     async def _wait(self, item_id: ItemId, error: PlacementError, scope: StoryDeskScope) -> str:
-        put_back = scope.waiting.failed if is_attempt(error) else scope.waiting.park
+        counts = is_attempt(error, others_answered=await scope.answers.since_tried(item_id))
+        put_back = scope.waiting.failed if counts else scope.waiting.park
         answer = await put_back(item_id, reason_of(error), ANY_ITEM_EVENT)
         if answer == "lost":
             _LOG.warning("item %s is placed without a judgement after its last attempt: %s", item_id, reason_of(error))
@@ -169,32 +174,34 @@ class _Desk:
         before, now = await scope.stories.get(story_id), self._clock.now()
         if before is None:
             return _STORY_MOVED
-        member = _member(item)
+        member, versions = _member(item), titles_of(item.evidence)
         if any(each.item_id == item.item_id for each in before.members):
-            after = reread(before, member, placement.words, now=now)
+            after = reread(before, member, versions, placement.words, now=now)
         else:
-            after = joined(before, member, item.sighting.sighted_at, now=now)
+            after = joined(before, member, versions, item.sighting.sighted_at, now=now)
         after = sighted(after, item.last_sighted_at, now=now)
         if await scope.stories.save(after, over=before.version) == "moved":
             return _STORY_MOVED
-        near = await scope.index.get(story_id)
-        # A story means what its lead says, so only the text it is told with from now on takes the place of that.
-        vector = placement.vector if near is None or placement.words is not None else near.vector
-        if vector is not None:
-            versions = (*(() if near is None else near.versions), *titles_of(item.evidence))
-            await scope.index.put(story_id, vector, tuple(dict.fromkeys(versions)))
+        # A story means what its lead says: the text it is told with from now on, or any when it had no vector.
+        if (
+            placement.vector is not None
+            and item.item_id == after.lead_item_id
+            and (placement.words is not None or await scope.index.get(story_id) is None)
+        ):
+            await scope.index.put(story_id, placement.vector)
         return [after] if worth_telling(before, after) else []
 
     async def _found(
         self, item: ReadyItem, outcome: Development | New, judged: Judged, scope: StoryDeskScope
     ) -> list[Story] | Stale:
         first, now, held_story = item.sighting, self._clock.now(), judged.held_story
-        words = judged.placement.words or words_of(None, item.title, readable=False)
+        words = judged.placement.words or words_of(None, judged.placement.title, readable=False)
         story = found(
             _member(item),
             Lead(url=first.link, publisher=first.publisher, readable=item.evidence.readable),
             words.headline,
             words.summary,
+            titles_of(item.evidence),
             # What an address says now was not there when it was first seen: another story tells that.
             first.sighted_at if held_story is None else item.last_sighted_at,
             outcome.follows if isinstance(outcome, Development) else held_story,
@@ -205,8 +212,7 @@ class _Desk:
         if await scope.stories.save(story, over=None) == "moved":
             return _STORY_MOVED
         if judged.placement.vector is not None:
-            versions = tuple(dict.fromkeys(titles_of(item.evidence)))
-            await scope.index.put(story.story_id, judged.placement.vector, versions)
+            await scope.index.put(story.story_id, judged.placement.vector)
         return [story]
 
     async def _see_again(self, item_id: ItemId, seen: datetime, scope: StoryDeskScope) -> None:
