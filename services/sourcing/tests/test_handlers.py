@@ -383,6 +383,28 @@ async def test_a_feed_is_read_as_one(app: App) -> None:
     assert fetch.what == ArticleTarget(url=Url("https://example.com/a"))
 
 
+async def test_a_repository_says_one_thing_whichever_source_shows_it(app: App) -> None:
+    """Read as an article for one source and as a README for another, the same page would be news at each change."""
+    app.use(REPOS, FEED)
+    app.fetcher.listing = entries(A)
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    app.fetcher.listing = entries(B)
+    await app.deliver(read_at(4))
+    app.fetcher.listing = entries(A)
+    assert only_fetch(await app.deliver(read_at(5, FEED))) == fetch
+
+
+async def test_the_address_a_read_was_redirected_to_is_no_items_link(app: App) -> None:
+    app.use(FEED)
+    private = Url("https://feeds.example.com/rss?token=a-token")
+    listed = entries(private, "https://example.com/a").value
+    assert isinstance(listed, EntriesResult)
+    app.fetcher.listing = Ok(listed.model_copy(update={"final_url": private}))
+    [seen, _] = await app.deliver(read_at(3, FEED))
+    assert isinstance(seen, ItemSeen)
+    assert seen.link == "https://example.com/a"
+
+
 async def test_a_known_item_is_seen_again_and_not_fetched_again(app: App) -> None:
     app.fetcher.listing = entries(A)
     [first, _] = await app.deliver(read_at(3))
@@ -904,3 +926,28 @@ async def test_two_reads_that_insert_one_new_item_at_once_both_go_through(databa
             await asyncio.sleep(0.01)
     told = kinds([each for read in reads for each in await read])
     assert (told.count(ItemSeen), told.count(FetchDue)) == (2, 1)
+
+
+async def test_two_reads_with_the_same_news_in_another_order_both_go_through(database: Database) -> None:
+    """Each is held after its first new item until the other has one too, or waits for that very item. Were they to take
+    them as their pages list them, each would hold what the other needs next."""
+    async with database.engine.begin() as connection:
+        for statement in (
+            f"""CREATE FUNCTION held() RETURNS trigger LANGUAGE plpgsql
+                AS 'BEGIN PERFORM pg_advisory_xact_lock_shared({BOTH_LOOKED}); RETURN NULL; END'""",
+            "CREATE TRIGGER held AFTER INSERT ON items FOR EACH ROW EXECUTE FUNCTION held()",
+        ):
+            await connection.execute(sql(statement))
+    waiting = sql("SELECT count(*) FROM pg_locks WHERE NOT granted")
+    app = on_postgres(database, ManualClock(NOW))
+    async with database.engine.begin() as holding:
+        await holding.execute(sql(f"SELECT pg_advisory_xact_lock({BOTH_LOOKED})"))
+        reads = []
+        for source, links in ((REPOS, (A, B)), (OTHERS, (B, A))):
+            app.fetcher.listing = entries(*links)
+            reads.append(asyncio.create_task(app.deliver(read_at(3, source))))
+            while await holding.scalar(waiting) != len(reads):  # noqa: ASYNC110 - no event for it
+                await asyncio.sleep(0.01)
+    told = [await read for read in reads]
+    assert [[each.link for each in payloads if isinstance(each, ItemSeen)] for payloads in told] == [[A, B], [B, A]]
+    assert sum(isinstance(each, FetchDue) for payloads in told for each in payloads) == 2

@@ -66,10 +66,10 @@ async def test_every_source_the_check_accepts_has_its_readers(tmp_path: Path) ->
         accepted += 1
         links = ("https://github.com/owner/name", "https://example.org/an-article")
         found = [Entry(link=each, headline_link=each, title=UntrustedText("")) for each in links]
-        plan = plan_sightings(config, found, now=datetime(2026, 1, 2, tzinfo=UTC))
+        plan = plan_sightings(config, found, read_from=config.url, now=datetime(2026, 1, 2, tzinfo=UTC))
         requests: list[FetchRequest] = [fetch_of(config)]
         for item in plan.accepted:
-            match evidence_target(config, item.link):
+            match evidence_target(item.link):
                 case ArticleTarget(url=url):
                     requests.append(ArticleRequest(url=url))
                 case ReadmeTarget(repo=repo):
@@ -91,6 +91,7 @@ def test_each_feed_of_the_example_list_becomes_items_from_its_recorded_page(sour
     body = (ROOT / f"services/fetcher/tests/fixtures/feed_{name}.xml").read_bytes()
     parsed = FeedparserFeeds().parse(Page(final_url=source.url, content_type="application/xml", body=body))
     assert isinstance(parsed, Ok)
-    accepted = plan_sightings(source, parsed.value, now=datetime(2026, 1, 2, 12, tzinfo=UTC)).accepted
+    now = datetime(2026, 1, 2, 12, tzinfo=UTC)
+    accepted = plan_sightings(source, parsed.value, read_from=source.url, now=now).accepted
     assert accepted
     assert all(item.title.untrusted_str() and item.published_at for item in accepted)

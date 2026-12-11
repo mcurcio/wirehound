@@ -15,7 +15,8 @@ type SourceKind = Literal["feed", "listing"]
 type LinkRule = Literal["entry", "headline-link", "repo"]
 """Which link an entry's item keeps: ``entry`` the entry's own; ``headline-link`` the first one in the entry's text that
 leaves the source's host, for a source whose entries link to a page of its own about each story; ``repo`` the entry's
-own, when it is a ``github.com/<owner>/<name>`` page, whose text is the README."""
+own, when it is a ``github.com/<owner>/<name>`` page. What is read at a link is not the rule's
+(``sourcing.domain.items.evidence_target``)."""
 
 
 @final

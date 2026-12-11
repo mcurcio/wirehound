@@ -5,13 +5,18 @@
 # every_minutes   read once in each period of this many minutes, counted from 1970-01-01T00:00Z (60: once in each hour,
 #                 1440: once in each day, UTC), and at once when it is new or its period's read was missed
 # max_age_days    an entry dated longer ago than this is no news and is skipped: 7 when not given. An entry's date is
-#                 when it was published, else when it was updated; one with no date is never too old
+#                 when it was published, else when it was updated; one with no date is never too old, nor is one whose
+#                 date is in no known form (`Dec 1, 2020`). An archive with such dates is not a source for this version:
+#                 all it lists comes in at the first read
 # link            which page is the story:
 #                   entry          the one the entry links to. For a list of links, such as Hacker News, that is the
 #                                  article, or its own page for a post with no other
 #                   headline-link  the first page on another host that the entry's text links to, for a source whose
 #                                  entries link to a page of its own about each story. An entry with none is skipped
-#                   repo           the entry's own, a GitHub repository, whose text is its README
+#                   repo           the entry's own, when it is a GitHub repository; any other is skipped
+#
+# A repository's text is its README, whichever of these shows it. A link to the source's own address is skipped. What
+# else a feed made for one reader puts in its entries' links, a token included, is in the feed that comes of it.
 #
 # Only articles on https are read. An entry that links to plain http is skipped, and counted as `link-refused`.
 #

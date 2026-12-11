@@ -109,8 +109,8 @@ class ReadDueHandler:
         accepted: tuple[AcceptedEntry, ...] = ()
         outcome: ReadSucceeded | ReadFailed
         match prepared.outcome:
-            case Ok(value=EntriesResult(entries=entries)):
-                plan = plan_sightings(source, entries, now=self._clock.now())
+            case Ok(value=EntriesResult(entries=entries, final_url=read_from)):
+                plan = plan_sightings(source, entries, read_from=read_from, now=self._clock.now())
                 accepted = plan.accepted
                 outcome = ReadSucceeded(accepted=len(accepted), refused=plan.refused)
             case Ok():
@@ -130,10 +130,11 @@ class ReadDueHandler:
     async def _sight(
         self, read: ReadDue, source: SourceConfig, accepted: Sequence[AcceptedEntry], scope: SourcingScope
     ) -> tuple[list[ItemSeen], list[FetchDue]]:
-        """Every sighting, and the fetch of each item never seen before or back again, in page order."""
-        seen: list[ItemSeen] = []
-        fetches: list[FetchDue] = []
-        for entry in accepted:
+        """Every sighting, and the fetch of each item never seen before or back again, in page order. They are stored in
+        the order of their ids: two reads with the same new items in another order would each wait for the other."""
+        seen: dict[ItemId, ItemSeen] = {}
+        fetches: dict[ItemId, FetchDue] = {}
+        for entry in sorted(accepted, key=lambda entry: entry.item_id):
             sighting = ItemSeen(
                 item_id=entry.item_id,
                 read_id=read.read_id,
@@ -148,12 +149,15 @@ class ReadDueHandler:
             held = await scope.items.add_sighting(sighting)
             if held == "held":
                 continue
-            seen.append(sighting)
+            seen[entry.item_id] = sighting
             if held != "first":
                 await self._take_over(entry, source, scope)
             if held != "again":
-                fetches.append(FetchDue(item_id=entry.item_id, what=evidence_target(source, entry.link)))
-        return seen, fetches
+                fetches[entry.item_id] = FetchDue(item_id=entry.item_id, what=evidence_target(entry.link))
+        in_page_order = [entry.item_id for entry in accepted]
+        return [seen[each] for each in in_page_order if each in seen], [
+            fetches[each] for each in in_page_order if each in fetches
+        ]
 
     async def _take_over(self, entry: AcceptedEntry, source: SourceConfig, scope: SourcingScope) -> None:
         item = await scope.items.find(entry.item_id)
@@ -167,7 +171,7 @@ class ReadDueHandler:
         for parked in await scope.waiting.due(next_read_of(source.id)):
             item = await scope.items.find(ItemId(parked.subject))
             if item is not None:
-                fetches.append(FetchDue(item_id=item.item_id, what=evidence_target(source, item.link)))
+                fetches.append(FetchDue(item_id=item.item_id, what=evidence_target(item.link)))
         return fetches
 
 
