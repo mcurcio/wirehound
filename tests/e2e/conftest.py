@@ -269,6 +269,11 @@ class Stack:
         lines = self._http.get(f"{self.url(service, 8000)}/metrics").text.splitlines()
         return next((float(line.split()[-1]) for line in lines if line.rpartition(" ")[0] == sample), 0.0)
 
+    @property
+    def public_url(self) -> str:
+        """Where readers are told the feed is, when only its port was set."""
+        return f"http://localhost:{self._environment['FEED_PORT']}"
+
     def feed(self, *, if_none_match: str | None = None) -> httpx.Response:
         return self._http.get(
             f"{self.url('consumer-api', 8000)}/feed.atom",
@@ -281,6 +286,16 @@ class Stack:
         described = self._kafka("kafka-consumer-groups.sh", "--describe", "--offsets", "--group", group)
         rows = [line.split() for line in described.splitlines() if line.startswith(f"{group} ")]
         return {(topic, int(partition)): int(at) for _, topic, partition, at, *_ in rows if at != "-"}
+
+    def until_caught_up(self, group: str) -> None:
+        """Wait until a consumer group has acknowledged every event: all that they led to is written by then."""
+        _eventually(lambda: self._behind(group) == 0, f"{group} done with its events")
+
+    def _behind(self, group: str) -> int:
+        described = self._kafka("kafka-consumer-groups.sh", "--describe", "--offsets", "--group", group)
+        rows = [line.split() for line in described.splitlines() if line.startswith(f"{group} ")]
+        assert rows, described
+        return sum(int(end) - (0 if at == "-" else int(at)) for _, _, _, at, end, *_ in rows)
 
     def create_topic(self, topic: str) -> None:
         self._kafka("kafka-topics.sh", "--create", "--topic", topic)

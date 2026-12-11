@@ -21,7 +21,6 @@ class ViewStory:
     headline: CheckedLine
     lead: Lead
     first_seen: datetime
-    last_seen: datetime
 
 
 def viewed(story: StoryChanged) -> ViewStory:
@@ -32,7 +31,6 @@ def viewed(story: StoryChanged) -> ViewStory:
         headline=story.headline,
         lead=story.lead,
         first_seen=story.first_seen,
-        last_seen=story.last_seen,
     )
 
 

@@ -35,13 +35,12 @@ class SqlView:
                 headline=kept.headline,
                 lead=kept.lead.model_dump(mode="json"),
                 first_seen=kept.first_seen,
-                last_seen=kept.last_seen,
             ),
         )
 
     async def feed(self, limit: int) -> FeedPage:
         """Reads rows until ``limit`` of them are ``in_feed``: that rule stays in the domain, never in a WHERE."""
-        newest = select(ViewStoryRow).order_by(ViewStoryRow.last_seen.desc(), ViewStoryRow.story_id.desc())
+        newest = select(ViewStoryRow).order_by(ViewStoryRow.first_seen.desc(), ViewStoryRow.story_id.desc())
         stories: list[ViewStory] = []
         rows = await self._session.stream_scalars(newest)
         try:
@@ -67,7 +66,6 @@ def _story(row: ViewStoryRow) -> ViewStory | None:
             headline=_LINE.validate_python(row.headline),
             lead=Lead.model_validate(row.lead),
             first_seen=row.first_seen,
-            last_seen=row.last_seen,
         ),
     )
 

@@ -38,7 +38,7 @@ class NotReady:
 @final
 @dataclass(frozen=True, slots=True)
 class HeldSighting:
-    """The item already belongs to a story: ``apply`` moves the story's ``last_seen``."""
+    """The item already belongs to a story: ``apply`` notes when it was seen again and tells nobody."""
 
     story_id: StoryId
 
@@ -92,7 +92,8 @@ class _Desk:
                 if await scope.held.ready(item_id) is not None:
                     return Stale("the item's other half came meanwhile")
             case HeldSighting(story_id=story_id):
-                changed += await self._see_again(story_id, seen, scope)
+                if seen is not None:
+                    await self._see_again(story_id, seen, scope)
             case Placement():
                 item = await scope.held.ready(item_id)
                 if item is None:
@@ -161,17 +162,15 @@ class _Desk:
         )
         return sighted(story, item.last_sighted_at, now=now)
 
-    async def _see_again(self, story_id: StoryId, seen: datetime | None, scope: StoryDeskScope) -> list[Story]:
-        if seen is None:
-            return []
+    async def _see_again(self, story_id: StoryId, seen: datetime, scope: StoryDeskScope) -> None:
+        """Kept here and not published: nothing a reader sees has changed, and a list page shows most of its entries
+        again at every read. Consumers hold the sightings' times as of the story's last real change."""
         story = await scope.stories.get(story_id)
         if story is None:  # it has a member, so it is held: with a headline or link no reader may see any more
-            return []
+            return
         moved = sighted(story, seen, now=self._clock.now())
-        if moved == story:
-            return []
-        await scope.stories.save(moved)
-        return [moved]
+        if moved != story:
+            await scope.stories.save(moved)
 
 
 class ItemSeenHandler:

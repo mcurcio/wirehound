@@ -284,17 +284,17 @@ async def test_an_item_becomes_a_story_once_both_halves_are_held(
     assert as_event(held) == story
 
 
-async def test_a_held_link_seen_again_moves_its_story(desk: Desk) -> None:
-    await desk.take(seen())
+async def test_a_held_link_seen_again_is_kept_and_not_told(desk: Desk) -> None:
+    """That it was seen again is Story desk's own knowledge: nothing a reader sees of the story has changed."""
+    await desk.take(seen(read=1))
     (story,) = await desk.take(evidence())
 
-    (again,) = await desk.take(seen(read=1))
-    assert again.model_copy(update={"version": FIRST, "last_seen": NOW}) == story
-    assert (again.version, again.last_seen) == (FIRST + 1, NOW + timedelta(hours=1))
-
-    (elsewhere,) = await desk.take(seen(read=2, source="another"))
-    assert (elsewhere.story_id, elsewhere.version, elsewhere.members) == (story.story_id, FIRST + 2, story.members)
-    assert await desk.take(seen(read=1, source="another")) == [], "a late, older sighting changes nothing"
+    for again in (seen(read=2), seen(read=3, source="another"), seen(read=2, source="another"), seen(read=0)):
+        assert await desk.take(again) == []
+    held = await desk.story_of(seen().item_id)
+    assert held is not None
+    assert (held.story_id, held.members, held.headline) == (story.story_id, story.members, story.headline)
+    assert (held.first_seen, held.last_seen) == (NOW, NOW + timedelta(hours=3))
 
 
 async def test_another_event_with_a_held_sighting_changes_nothing(desk: Desk) -> None:
@@ -405,7 +405,7 @@ async def test_both_halves_at_once_place_the_item_once(units: UnitOfWork[StoryDe
     assert meeting.rounds == 3, "one of the two was prepared again"
 
 
-async def test_a_sighting_prepared_before_its_item_was_placed_still_moves_the_story(
+async def test_a_sighting_prepared_before_its_item_was_placed_still_counts(
     units: UnitOfWork[StoryDeskScope],
 ) -> None:
     """It found neither half; before it was applied, another sighting and the evidence placed the item."""
@@ -426,7 +426,10 @@ async def test_a_sighting_prepared_before_its_item_was_placed_still_moves_the_st
                 await elsewhere.take(evidence())
             return answer
 
-    (story,) = await Desk(units, prepare_units=Overtaken()).take(late)
+    desk = Desk(units, prepare_units=Overtaken())
+    assert await desk.take(late) == []
+    story = await desk.story_of(late.item_id)
+    assert story is not None
     assert (story.version, story.first_seen, story.last_seen) == (founded + 1, NOW, late.sighted_at)
     assert len(rounds) == 2
 
@@ -485,8 +488,10 @@ async def test_any_item_event_resumes_a_waiting_item(units: UnitOfWork[StoryDesk
     (resumed,) = await after.take(seen("b"))
     assert resumed.lead_item_id == seen().item_id
     assert await after.waiting() == []
-    (moved,) = await after.take(seen(read=1))
-    assert (moved.story_id, moved.version) == (resumed.story_id, resumed.version + 1)
+    await after.take(seen(read=1))
+    moved = await after.story_of(seen().item_id)
+    assert moved is not None
+    assert (moved.story_id, moved.last_seen) == (resumed.story_id, NOW + timedelta(hours=1))
 
 
 async def test_waiting_items_resumed_by_each_others_events_are_placed_once() -> None:
@@ -506,7 +511,7 @@ async def test_waiting_items_resumed_by_each_others_events_are_placed_once() -> 
         replies = await asyncio.gather(*(after.take(seen(name, read=1)) for name in names))
         told = [story for reply in replies for story in reply]
         stories = [await after.story_of(seen(name).item_id) for name in names]
-    assert len({story.story_id for story in told}) == len(names)
+    assert len({story.story_id for story in told}) == len(told) == len(names)
     assert [story.last_seen for story in stories if story] == [NOW + timedelta(hours=1)] * len(names)
 
 

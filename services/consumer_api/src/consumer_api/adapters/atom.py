@@ -14,7 +14,7 @@ from consumer_api.domain.view import ViewStory
 _NEVER: Final = datetime.fromtimestamp(0, UTC)
 """``updated`` of a feed with no entries: RFC 4287 requires one, and the same page has to render the same bytes."""
 
-_FORMAT: Final = 1
+_FORMAT: Final = 2
 """Add one when :meth:`FeedgenAtom.render` writes the same stories differently: readers' validators rest on it."""
 
 
@@ -36,14 +36,15 @@ class FeedgenAtom:
         feed.id(self._feed_id)
         feed.title(self._title)
         feed.link(href=self._self_url, rel="self", type="application/atom+xml")
-        feed.updated(max((story.last_seen for story in stories), default=_NEVER).astimezone(UTC))
+        feed.updated(max((story.first_seen for story in stories), default=_NEVER).astimezone(UTC))
         for story in stories:
             entry = feed.add_entry(order="append")
             entry.id(f"urn:uuid:{story.story_id}")
             entry.title(storable(story.headline))
             entry.link(href=story.lead.url, rel="alternate")
             entry.author(name=story.lead.publisher)  # RFC 4287 asks every entry, or the feed, to name one
-            entry.published(story.first_seen.astimezone(UTC))
-            entry.updated(story.last_seen.astimezone(UTC))
+            first_seen = story.first_seen.astimezone(UTC)
+            entry.published(first_seen)
+            entry.updated(first_seen)  # nothing shown of a story changes yet
         document: bytes = feed.atom_str()
         return document

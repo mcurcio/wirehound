@@ -161,6 +161,7 @@ class StoryChanged(EventPayload):
     members: tuple[Member, ...]
     first_seen: Instant
     last_seen: Instant
+    """Both times as of this version: another sighting alone sends no event."""
 
     def subject(self) -> str:
         return str(self.story_id)

@@ -1,4 +1,4 @@
-"""Consumer API's ports (interfaces §8)."""
+"""Consumer API's ports."""
 
 import hashlib
 from collections.abc import Sequence
@@ -40,7 +40,7 @@ class ViewRepository(Protocol):
         ...
 
     async def feed(self, limit: int) -> FeedPage:
-        """Stories ``in_feed``, newest ``last_seen`` first."""
+        """Stories ``in_feed``, newest ``first_seen`` first."""
         ...
 
 
@@ -58,7 +58,7 @@ class FeedRenderer(Protocol):
 
     def render(self, stories: Sequence[ViewStory]) -> bytes:
         """An Atom (RFC 4287) document: one entry per story, entry id stable per story, title the checked headline,
-        link the lead, ``updated`` the story's ``last_seen``."""
+        link the lead, ``updated`` the story's ``first_seen`` for as long as nothing shown of a story can change."""
         ...
 
 

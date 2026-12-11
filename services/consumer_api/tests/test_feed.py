@@ -47,8 +47,7 @@ def story(number: int, headline: str = "A headline", **changes: object) -> ViewS
         version=1,
         headline=line(headline),
         lead=Lead(url=link.value, publisher=Host("example.com"), readable=True),
-        first_seen=NOW,
-        last_seen=NOW + timedelta(hours=number),
+        first_seen=NOW + timedelta(hours=number),
     )
     return replace(made, **changes)  # type: ignore[arg-type]
 
@@ -86,7 +85,7 @@ def test_the_document_holds_what_rfc_4287_requires() -> None:
         updated = _one(entry, "updated")
         assert updated.endswith("+00:00")
         assert datetime.fromisoformat(updated) == NOW + timedelta(hours=hours)
-        assert datetime.fromisoformat(_one(entry, "published")) == NOW
+        assert _one(entry, "published") == updated, "nothing shown of a story changes after it was first seen"
         (link,) = entry.findall(f"{ATOM}link")
         assert link.attrib["href"] == f"https://example.com/{hours}?a=1&b=2"
         assert link.get("rel", "alternate") == "alternate", "RFC 4287 §4.2.7.2: no rel means alternate"
@@ -98,16 +97,14 @@ def test_entry_ids_are_unique_and_stay_with_their_story() -> None:
     stories = [story(number) for number in range(1, 51)]
     ids = [_one(entry, "id") for entry in parsed(render(*stories)).findall(f"{ATOM}entry")]
     assert len(set(ids)) == len(stories)
-    changed = [
-        replace(each, version=2, headline=line("Another"), last_seen=NOW + timedelta(days=9)) for each in stories
-    ]
+    changed = [replace(each, version=2, headline=line("Another")) for each in stories]
     assert [_one(entry, "id") for entry in parsed(render(*changed)).findall(f"{ATOM}entry")] == ids
 
 
 def test_the_same_page_is_the_same_bytes() -> None:
     assert render(story(1), story(2)) == render(story(1), story(2))
     elsewhere = timezone(timedelta(hours=5))
-    assert render(story(1, last_seen=NOW.astimezone(elsewhere))) == render(story(1, last_seen=NOW))
+    assert render(story(1, first_seen=NOW.astimezone(elsewhere))) == render(story(1, first_seen=NOW))
 
 
 def test_an_empty_feed_is_whole_and_repeatable() -> None:

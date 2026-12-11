@@ -185,6 +185,8 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 - **Stored replies are forgotten by command:** `prune-replies <service> --older-than-days <n>`, never by a timer. `n`
   has to exceed the time Kafka may keep an event of the service's input topics: `retention.ms` and `segment.ms`
   together, 14 days by Kafka's defaults.
+- **The feed's order and `updated`** follow a story's first sighting, because nothing it shows of a story changes in this
+  slice. Story desk keeps when a story was last seen and publishes nothing for it.
 - **Feed ETag** is S1's: conditional GET is part of serving the feed S1 builds (RFC 9110
   `If-None-Match` → 304). The validator covers the stories and
   the way they are written (`fingerprint`), so a retitled feed is a new document.

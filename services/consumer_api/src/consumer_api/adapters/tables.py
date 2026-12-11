@@ -1,5 +1,5 @@
 """Consumer API's tables (``consumer_api/migrations``), with audit columns: ``view_stories`` (story_id pk, version,
-headline, lead, first/last seen) · the shared tables."""
+headline, lead, first seen) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
@@ -30,5 +30,4 @@ class ViewStoryRow(ConsumerApiBase, AuditMixin, VersionedMixin):
     story_id: Mapped[UUID] = mapped_column(primary_key=True)
     headline: Mapped[str]
     lead: Mapped[dict[str, Any]] = mapped_column(JSONB)
-    first_seen: Mapped[datetime]
-    last_seen: Mapped[datetime] = mapped_column(index=True)
+    first_seen: Mapped[datetime] = mapped_column(index=True)

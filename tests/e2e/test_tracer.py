@@ -1,4 +1,4 @@
-"""Green-when 1 and 2: a tick becomes one feed entry per repository, and a second read changes none of them."""
+"""Green-when 1 and 2: a tick becomes one feed entry per repository, and a second read changes not a byte."""
 
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -28,10 +28,6 @@ def _entries(feed: str) -> dict[str, Any]:
     return {entry.id: entry for entry in entries if not entry.link.startswith("https://github.com/protocol-")}
 
 
-def _shown(entries: dict[str, Any]) -> dict[str, tuple[str, str]]:
-    return {entry_id: (entry.title, entry.link) for entry_id, entry in entries.items()}
-
-
 def _fetches(stack: "Stack") -> dict[tuple[str, str], float]:
     """The Fetcher's own count of its calls, by kind and result."""
     return {
@@ -45,7 +41,7 @@ def _made(after: dict[tuple[str, str], float], before: dict[tuple[str, str], flo
     return {call: after[call] - before[call] for call in after if after[call] != before[call]}
 
 
-def test_a_tick_becomes_the_feed_and_the_next_read_changes_no_entry(stack: "Stack") -> None:
+def test_a_tick_becomes_the_feed_and_the_next_read_changes_nothing(stack: "Stack") -> None:
     before = _fetches(stack)
     stack.emit(Tick(slot=EPOCH + timedelta(minutes=EVERY_MINUTES)))
 
@@ -66,6 +62,7 @@ def test_a_tick_becomes_the_feed_and_the_next_read_changes_no_entry(stack: "Stac
     assert _made(_fetches(stack), before) == {("listing", "ok"): 1, ("readme", "ok"): REPOSITORIES}
 
     answer = stack.feed()
+    assert f'href="{stack.public_url}/feed.atom"' in answer.text
     assert stack.feed(if_none_match=answer.headers["etag"]).status_code == 304
 
     before = _fetches(stack)
@@ -74,12 +71,10 @@ def test_a_tick_becomes_the_feed_and_the_next_read_changes_no_entry(stack: "Stac
     second = next(event.data["readId"] for event in reads if event.data["readId"] != first)
     assert len(stack.tap.until(REPOSITORIES, "items", "news.item.seen.v1", readId=second)) == REPOSITORIES
 
-    def moved() -> dict[str, Any] | None:
-        """Every entry's ``updated`` has moved: the whole second read has reached the view."""
-        now = _entries(stack.feed().text)
-        return now if all(now[key].updated > entry.updated for key, entry in entries.items()) else None
-
-    assert _shown(stack.eventually(moved, "the second read in the feed")) == _shown(entries)
+    stack.until_caught_up("story-desk")
+    stack.until_caught_up("consumer-api")  # so nothing of the second read is still on its way to the feed
+    assert stack.feed().content == answer.content
+    assert stack.feed(if_none_match=answer.headers["etag"]).status_code == 304
     assert _made(_fetches(stack), before) == {("listing", "ok"): 1}
 
 

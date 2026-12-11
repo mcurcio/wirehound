@@ -24,7 +24,6 @@ def upgrade() -> None:
         sa.Column("headline", sa.String(), nullable=False),
         sa.Column("lead", postgresql.JSONB(), nullable=False),
         sa.Column("first_seen", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("last_seen", sa.DateTime(timezone=True), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("created_by", sa.String(length=200), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
@@ -32,7 +31,7 @@ def upgrade() -> None:
         sa.Column("version", sa.BigInteger(), nullable=False),
         sa.PrimaryKeyConstraint("story_id"),
     )
-    op.create_index("ix_view_stories_last_seen", "view_stories", ["last_seen"])
+    op.create_index("ix_view_stories_first_seen", "view_stories", ["first_seen"])
     op.create_table(
         "waiting_work",
         sa.Column("subject", sa.String(), nullable=False),

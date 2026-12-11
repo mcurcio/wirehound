@@ -76,7 +76,7 @@ class MemoryView:
 
     async def feed(self, limit: int) -> FeedPage:
         held = [each.row for _, each in self._stories.items() if in_feed(each.row)]
-        return FeedPage.of(sorted(held, key=lambda each: (each.last_seen, each.story_id), reverse=True)[:limit])
+        return FeedPage.of(sorted(held, key=lambda each: (each.first_seen, each.story_id), reverse=True)[:limit])
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,8 +134,8 @@ def changed(number: int, headline: str = "A headline", *, version: int = 1, hour
         members=(
             Member(item_id=item, revision=0, source_id=SourceId("a-source"), publisher=publisher, link=link.value),
         ),
-        first_seen=NOW,
-        last_seen=NOW + timedelta(hours=hours),
+        first_seen=NOW + timedelta(hours=hours),
+        last_seen=NOW + timedelta(days=number),
     )
 
 
