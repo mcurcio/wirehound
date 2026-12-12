@@ -1,4 +1,4 @@
-"""The sameness judge: the one model judgement of "same news", with three questions (system page, ``SamenessJudge``).
+"""The sameness judge: the one model judgement of "same news", with three questions.
 
 It takes no tools (the dual-LLM rule: ``models.port.ModelPort`` has no tools parameter), stores nothing, and knows no
 kind of news. Each question lives in its own module (``place``, ``describe``, ``compare``); this class holds what they

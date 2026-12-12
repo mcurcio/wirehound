@@ -10,7 +10,7 @@ from checked_line.untrusted import UntrustedText
 
 type SeedLabel = Literal["same", "follows", "new"]
 """What the second item is to the story of the first: ``same`` joins it; ``follows`` founds a story that follows it;
-``new`` founds a story with no link (a new occurrence of a recurring happening is ``new``: domain page, §4)."""
+``new`` founds a story with no link (a new occurrence of a recurring happening is ``new``)."""
 
 
 class SeedItem(BaseModel):

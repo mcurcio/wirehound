@@ -1,7 +1,7 @@
 """Content fingerprints: one content, one fingerprint, wherever it is computed.
 
 A judge version, a guide, an example set, a mechanics prompt, a story description and a candidate finder are each named
-by the fingerprint of what they are made of, never by a number someone keeps (sameness system page, "Fingerprint")."""
+by the fingerprint of what they are made of, never by a number someone keeps."""
 
 from hashlib import sha256
 from typing import Final, NewType

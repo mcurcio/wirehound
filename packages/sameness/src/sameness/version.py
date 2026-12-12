@@ -1,5 +1,4 @@
-"""A judge version: a guide text and the example set it carries, named by one fingerprint (module page, "Judge
-version").
+"""A judge version: a guide text and the example set it carries, named by one fingerprint.
 
 Every fingerprint here is derived at construction from the content it names, so a value whose name and content
 disagree cannot be built. The evidence a version was tested by is carried, never part of its fingerprint."""
@@ -94,7 +93,7 @@ class JudgeVersion:
     """The version in force it was tested against."""
     evidence: Evidence | None = None
     """``None`` for the shipped default and for a hand-written bundle (the replay is then held by the install's
-    review alone: module page, Costs)."""
+    review alone)."""
     fingerprint: VersionFingerprint = field(init=False)
 
     def __post_init__(self) -> None:

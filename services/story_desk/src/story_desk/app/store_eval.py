@@ -1,5 +1,5 @@
 """The store eval's runner: the seed cases through the whole desk (finder, judge, records on a scratch store), the same
-placing core the service runs (system page, "Design it twice: the store"). It measures the finder's whole job (is the
+placing core the service runs. It measures the finder's whole job (is the
 first item's story among the second's candidates?), wrong joins and splits with the same judge and guide, and model
 calls and seconds per item. Replaces PR 2's ``evaluate-placement``."""
 

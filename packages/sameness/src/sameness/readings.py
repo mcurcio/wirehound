@@ -25,7 +25,7 @@ type SubjectName = UntrustedText
 
 type GraderName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 """Who graded a pair, as the install names its graders. Empty is refused at construction: an example that names no
-grader cannot exist (module page, design rule 2)."""
+grader cannot exist."""
 
 type Grade = Literal["same-news", "different-news"]
 

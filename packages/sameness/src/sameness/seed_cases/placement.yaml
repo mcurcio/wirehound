@@ -1,4 +1,4 @@
-# PR 2's labelled pairs (`evaluate-placement`), relabelled under the domain page's rule: `same` joins the first's
+# PR 2's labelled pairs (`evaluate-placement`), relabelled under this rule: `same` joins the first's
 # story; `follows` founds a story that follows it, only when its happening is caused by, or changes, the first's; `new`
 # founds a story with no link (a new occurrence of a recurring happening is `new`). Every name is invented and every
 # text the project's own. Each pair is about something no other case is about, because every second item is placed

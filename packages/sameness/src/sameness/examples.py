@@ -1,5 +1,5 @@
-"""The one examples picker: the graded pairs nearest a case, for placing, checks and training alike (module page,
-design rule 2), and the reading-vectors port it needs from outside."""
+"""The one examples picker: the graded pairs nearest a case, for placing, checks and training alike,
+and the reading-vectors port it needs from outside."""
 
 import math
 from collections.abc import Sequence

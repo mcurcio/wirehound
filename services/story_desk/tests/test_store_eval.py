@@ -13,8 +13,9 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.anyio
 
-# The domain page's 9 cases. The other shipped cases (PR 2's pairs, the alias cases) share their store, so this test's
-# crude model would join them across cases; the launcher's test runs every shipped case through the real command.
+# The 9 cases of the sameness domain (`domain.yaml`). The other shipped cases (PR 2's pairs, the alias cases) share
+# their store, so this test's crude model would join them across cases; the launcher's test runs every shipped case
+# through the real command.
 ANSWERS = {
     # The test's model calls two titles the same story when their first words match, and nothing else near.
     "release-same-twice": ("same", True),

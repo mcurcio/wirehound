@@ -1,5 +1,5 @@
 """The version bundle: the plain files of one judge version, and the one contract between training and the running
-judge (module page, "The handoff"; Published Language). Propose (M4) writes it with :func:`write_bundle`; Story desk
+judge (a published language). Propose (M4) writes it with :func:`write_bundle`; Story desk
 reads it with :func:`read_bundle`. Bytes in, bytes out: reading and writing files is ``sameness.files``' job.
 
 A bundle is three files in one directory; any other file there is ignored (a Kubernetes ConfigMap mount adds its own):

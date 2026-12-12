@@ -1,5 +1,5 @@
 """The tables finder (``story_desk.ports.CandidateFinder``): pgvector over the stories' lead vectors, and subject and
-alias search, in Story desk's own database and transaction, so its mark is always current (system page, store A)."""
+alias search, in Story desk's own database and transaction, so its mark is always current."""
 
 import logging
 from dataclasses import dataclass

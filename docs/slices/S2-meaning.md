@@ -11,7 +11,7 @@ often the desk gets it wrong. `LinkPlacer` is deleted: there is no link-only mod
 The first cut of this slice (PR 2's first commits) placed items by meaning with rules of its own: plain code that told
 two versions apart, an address that followed itself, a page's first text that improved a story without a judge. The
 sameness design replaced those rules with one judge and one record of what it decided; this page describes what was
-built on that design. The design pages (domain, system, module) are not in this repository yet.
+built on that design.
 
 ## Words
 
@@ -397,8 +397,8 @@ holding the item); `one_at_a_time` without its lock; the offered descriptions re
 - **Tracing keeps the full text.** S1's tracer port refused source text in a span by its type; that port is deleted,
   and `TRACER=langfuse` sends prompts and replies whole, the sources' texts included, so that online evaluations can
   grade what the judge saw and said.
-- **A record names no trace.** The trace names the placement (`about["placement"]`); the system page's `trace` field on
-  the placement record is not built.
+- **A record names no trace.** The trace names the placement (`about["placement"]`); a `trace` field on the placement
+  record is not built.
 - **A lost revision** is given up rather than founding a story by its title. It still counts in
   `story_desk_items_without_story`.
 - **One commit at a time.** Placements commit under one lock, and the finder's query is run again inside it, rather

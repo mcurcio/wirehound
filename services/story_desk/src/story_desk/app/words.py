@@ -1,5 +1,5 @@
 """The headline judge: the words a reader gets of a story (its headline and summary). Story desk's own question,
-apart from sameness: a description is for the judge, words are for the reader (domain page, "Story description").
+apart from sameness: a description is for the judge, words are for the reader.
 Moved from PR 2's ``judges.py``; the prompt is ``prompts/headline.v1.md``."""
 
 from typing import final

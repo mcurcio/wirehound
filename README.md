@@ -22,7 +22,7 @@ between Kafka and each service's `POST /v1/events` route. The services never spe
 | `docs/slices/` | one page for each slice of the first milestone (M1): its interfaces, its files, and when it is done |
 
 Design and operator documentation arrive with the milestone's docs slice. Until then, "interfaces §n" and "tech §n" in
-the code point to two design pages that are still to come.
+the code refer to design documents that are not in this repository yet.
 
 ## Try it
 
@@ -141,6 +141,9 @@ export STORY_DESK_JUDGE_BUNDLE=/path/to/bundle STORY_DESK_JUDGE_VERSION=sha256:.
 
 Story desk refuses to start on a bundle whose fingerprint is not the one named, and says which one it has: an edited
 file cannot change the judge unnoticed. Every placement Story desk records names the version it was made under.
+
+`compose.yaml` always runs the judge version the project ships and sets neither variable. To name another bundle,
+run Story desk outside compose with `STORY_DESK_JUDGE_BUNDLE` and `STORY_DESK_JUDGE_VERSION` set as above.
 
 **Measuring the desk.** `store-eval` places the seed cases the project ships (pairs of invented items, each `same`,
 `follows` or `new`) through the whole desk, with your models, on an empty scratch database, and prints each wrong join

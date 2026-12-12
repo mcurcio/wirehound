@@ -1,5 +1,5 @@
 """The story aggregate: one event, its description as the judge wrote it, its subjects, and the item revisions placed
-in it (sameness domain page, "Story, as one event")."""
+in it."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace

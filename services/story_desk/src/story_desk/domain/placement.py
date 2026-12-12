@@ -1,4 +1,4 @@
-"""The placement record: one decision, added once, never changed (sameness system page, ``PlacementRecord``). An event
+"""The placement record: one decision, added once, never changed. An event
 row: its audit columns (``created_at``, ``created_by``) are when and by which event it was placed."""
 
 from dataclasses import dataclass

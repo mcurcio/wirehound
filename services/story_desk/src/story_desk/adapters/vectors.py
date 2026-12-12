@@ -1,5 +1,5 @@
 """The reading-vectors adapter (``sameness.examples.ReadingVectors``): the embedding model behind a cache in
-``reading_vectors``, by model and reading fingerprint (module page, "Story desk · vectors")."""
+``reading_vectors``, by model and reading fingerprint."""
 
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final, final

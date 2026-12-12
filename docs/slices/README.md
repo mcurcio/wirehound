@@ -3,7 +3,7 @@
 M1, the first milestone, reads the first sources and serves the Atom feed. It is built in slices; each page here is one
 slice's contract: the exact signatures it introduces or changes, the files it owns, what "green" (done) means, and, for
 the tracer, its mutation probes: one-line breaks of the code that a named test has to catch. Whoever builds a slice
-reads its page and the modules it names, not the whole milestone. A page is agreed before its slice starts. If it turns
+reads its page and the modules it names, not the whole milestone. A page is settled before its slice starts. If it turns
 out wrong or impossible, stop and say so in an issue or on the pull request: the page is corrected first, then the code.
 
 **The words the pages use:**
@@ -26,7 +26,7 @@ out wrong or impossible, stop and say so in an issue or on the pull request: the
 
 The interfaces are in the repository as compiling code; what is not built yet has bodies that `raise
 NotImplementedError`. A page lists the signatures, the module's docstrings carry the invariants. "interfaces §n" and
-"tech §n" in the code are sections of two design pages that slice D1 writes; "rule n" is a rule of interfaces §2, the
+"tech §n" in the code are sections of two design documents that slice D1 writes; "rule n" is a rule of interfaces §2, the
 protocol.
 
 | Slice | What it delivers | Packages | After | Runs beside |

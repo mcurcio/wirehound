@@ -1,6 +1,6 @@
 """Placing one item revision: the decision (model calls, no transaction open across one) and its commit (one
 transaction, no model call). The one placing core: the event handlers and the store eval both run it, so placing and
-evaluating share one definition (sameness system page, tracer)."""
+evaluating share one definition."""
 
 from dataclasses import dataclass
 from typing import Final, final

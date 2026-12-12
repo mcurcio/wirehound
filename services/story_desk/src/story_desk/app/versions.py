@@ -1,4 +1,4 @@
-"""Taking up the judge version the install names, once, at start (module page, "What Story desk does at start")."""
+"""Taking up the judge version the install names, once, at start."""
 
 from persistence.ports import Actor, CommandCause, UnitOfWork
 from sameness.version import JudgeVersion

@@ -2,9 +2,8 @@
 
 With ``TRACER=langfuse`` every model call goes to the install's Langfuse project whole: the instructions, the data (the
 sources' texts), the reply, the prompt's name and version and the ids the call is about. Kept whole so that online
-evaluations can grade what the judge saw and said (the owner's standing words: full prompt and reply text kept "so
-that online evals could be supported"). The variables are the Langfuse SDK's own names and carry no service prefix:
-every service of an install traces to one project."""
+evaluations can grade what the judge saw and said (the README says so). The variables are the Langfuse SDK's own
+names and carry no service prefix: every service of an install traces to one project."""
 
 import logging
 from collections.abc import Callable
