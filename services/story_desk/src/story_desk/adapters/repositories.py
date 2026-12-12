@@ -1,40 +1,36 @@
-"""SQLAlchemy repositories and the transaction scope for Story desk."""
+"""SQLAlchemy repositories and the transaction scope for Story desk: the records (stories, subjects, the placement
+log, the judge versions), the held items and when the models last answered. Every rule that lives in SQL is tested on
+Postgres only; no fake repeats it."""
 
-import logging
-from functools import partial
+from collections.abc import Callable, Sequence
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
-from sqlalchemy import case, exists, func, select, update
+from sqlalchemy import exists, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText, storable
-from contracts.ids import Host, ItemId, SourceId, StoryId
-from contracts.internal.events import ItemEvidence, ItemSeen, Member
-from contracts.published import Lead
-from models.port import Vector
+from contracts.ids import ItemId, StoryId
+from contracts.internal.events import ItemEvidence, ItemSeen
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.audit import restamped
-from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
-from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
+from primitives.fingerprint import Fingerprint
+from sameness.readings import StoryReading, SubjectChoice, SubjectId, SubjectReading
+from sameness.version import JudgeVersion, VersionFingerprint
+from story_desk.adapters.finder import FinderSettings, TablesFinder
 from story_desk.adapters.tables import (
     SHARED,
     HeldEvidenceRow,
     HeldSightingRow,
-    MemberRow,
     ModelAnswersRow,
-    StoryRow,
-    StoryVectorRow,
 )
+from story_desk.domain.placement import PlacementRecord
 from story_desk.domain.story import Story
-from story_desk.domain.versions import Version
 from story_desk.ports import ReadyItem
-
-_LOG: Final = logging.getLogger(__name__)
 
 _LINE: Final = TypeAdapter(CheckedLine)
 """A stored headline or summary line is checked again on every read."""
@@ -83,26 +79,9 @@ class SqlHeldItems:
         return "newer" if written == "applied" else "stale"
 
     async def ready(self, item_id: ItemId, *, arriving: ItemSeen | ItemEvidence | None = None) -> ReadyItem | None:
-        rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
-        read = [rechecked(f"sighting {row.read_id} of item {item_id}", partial(_sighting, row)) for row in rows]
-        sightings = [sighting for sighting in read if sighting is not None]
-        evidence = [
-            _evidence(row)
-            for row in await self._session.scalars(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
-        ]
-        match arriving:
-            case ItemSeen():
-                sightings.append(arriving)
-            case ItemEvidence():
-                evidence.append(arriving)
-            case None:
-                pass
-        item = ReadyItem.of(sightings, evidence)
-        if item is None:
-            return None
-        told = select(func.max(MemberRow.revision)).where(MemberRow.item_id == item_id)
-        in_a_story: int | None = (await self._session.execute(told)).scalar_one()
-        return None if in_a_story is not None and in_a_story >= item.evidence.revision else item
+        """``story_desk.ports.HeldItemRepository.ready``; the lost check joins the shared ``waiting_work`` table on
+        ``ItemRevisionRef.subject``."""
+        raise NotImplementedError
 
 
 def _stored(text: UntrustedText | None) -> str | None:
@@ -140,149 +119,74 @@ def _evidence(row: HeldEvidenceRow) -> ItemEvidence:
     )
 
 
-def _story(row: StoryRow) -> Story:
-    return Story(
-        story_id=StoryId(row.story_id),
-        version=row.version,
-        follows=None if row.follows is None else StoryId(row.follows),
-        headline=_LINE.validate_python(row.headline),
-        summary=tuple(_LINE.validate_python(line) for line in row.summary),
-        lead=Lead.model_validate(row.lead),
-        lead_item_id=ItemId(row.lead_item_id),
-        members=tuple(
-            Member(
-                item_id=ItemId(member.item_id),
-                revision=member.revision,
-                readable=member.readable,
-                source_id=SourceId(member.source_id),
-                publisher=Host(member.publisher),
-                link=_LINK.validate_python(member.link),
-            )
-            for member in row.members
-        ),
-        versions=tuple(frozenset(Version(version) for version in title) for title in row.versions),
-        first_seen=row.first_seen,
-        last_seen=row.last_seen,
-    )
-
-
 class SqlStories:
+    """Satisfies ``story_desk.ports.StoryRepository``. ``save`` writes the row over ``over`` (``UPDATE ... WHERE
+    version = over``, or ``INSERT ... ON CONFLICT DO NOTHING``), then the members and subject links that changed."""
+
     def __init__(self, session: AsyncSession) -> None:
-        self._session = session
+        raise NotImplementedError
 
     async def story_of_item(self, item_id: ItemId) -> StoryId | None:
-        held = (
-            select(MemberRow.story_id).where(MemberRow.item_id == item_id).order_by(MemberRow.revision.desc()).limit(1)
-        )
-        story_id = (await self._session.execute(held)).scalar_one_or_none()
-        return None if story_id is None else StoryId(story_id)
+        raise NotImplementedError
 
     async def get(self, story_id: StoryId) -> Story | None:
-        # Read afresh each time: the session would hand out the row it knows, which another transaction may have moved.
-        held = select(StoryRow).where(StoryRow.story_id == story_id).execution_options(populate_existing=True)
-        row = (await self._session.scalars(held)).one_or_none()
-        return None if row is None else rechecked(f"story {story_id}", lambda: _story(row))
+        raise NotImplementedError
+
+    async def readings(self, story_ids: Sequence[StoryId]) -> tuple[StoryReading, ...]:
+        raise NotImplementedError
 
     async def save(self, story: Story, *, over: int | None) -> Literal["saved", "moved"]:
-        row = StoryRow
-        values = {
-            "version": story.version,
-            "follows": story.follows,
-            "headline": story.headline,
-            "summary": list(story.summary),
-            "lead": story.lead.model_dump(mode="json"),
-            "lead_item_id": story.lead_item_id,
-            "versions": [sorted(title) for title in story.versions],
-            "first_seen": story.first_seen,
-            "last_seen": story.last_seen,
-        }
-        written = await self._session.execute(
-            insert(row).values(story_id=story.story_id, **values).on_conflict_do_nothing().returning(row.story_id)
-            if over is None
-            else update(row)
-            .where(row.story_id == story.story_id, row.version == over)
-            .values(**values)
-            .returning(row.story_id)
-            .execution_options(synchronize_session=False)
-        )
-        if written.scalar_one_or_none() is None:
-            return "moved"
-        known = select(MemberRow.item_id, MemberRow.revision).where(MemberRow.story_id == story.story_id)
-        held = {row.item_id: row.revision for row in await self._session.execute(known)}
-        for member in story.members:
-            if held.get(member.item_id) != member.revision:
-                await self._put_member(story.story_id, member)
-        return "saved"
+        raise NotImplementedError
 
-    async def _put_member(self, story_id: StoryId, member: Member) -> None:
-        put = insert(MemberRow).values(
-            story_id=story_id,
-            item_id=member.item_id,
-            revision=member.revision,
-            readable=member.readable,
-            source_id=member.source_id,
-            publisher=member.publisher,
-            link=member.link,
-        )
-        said = {name: put.excluded[name] for name in ("revision", "readable")}
-        await self._session.execute(
-            put.on_conflict_do_update(
-                index_elements=[MemberRow.story_id, MemberRow.item_id], set_=said | restamped(put)
-            )
-        )
+
+class SqlSubjects:
+    """Satisfies ``story_desk.ports.SubjectRepository``."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        raise NotImplementedError
+
+    async def readings(self, subject_ids: Sequence[SubjectId]) -> tuple[SubjectReading, ...]:
+        raise NotImplementedError
+
+    async def apply(
+        self, choices: Sequence[SubjectChoice], *, under: Fingerprint, new_id: Callable[[], SubjectId]
+    ) -> tuple[SubjectId, ...]:
+        raise NotImplementedError
 
 
 _PLACING: Final = (0x6E65_7773, 1)
-"""The advisory lock of :meth:`PgVectorIndex.one_at_a_time`. Two numbers: those locks share no key with the ones of one
-number that the unit of work takes for a subject."""
+"""The advisory lock of :meth:`SqlPlacementLog.one_at_a_time` (PR 2's, moved from the meaning index). Two numbers:
+those locks share no key with the ones of one number that the unit of work takes for a subject."""
 
 
-class PgVectorIndex:
-    """Satisfies ``story_desk.ports.MeaningIndex``: pgvector, cosine distance, each vector tagged with its ``model``.
+class SqlPlacementLog:
+    """Satisfies ``story_desk.ports.PlacementLog``: ``placements``, insert only."""
 
-    Every held story is compared: an approximate index would need vectors of one fixed length, and could miss one."""
-
-    def __init__(self, session: AsyncSession, *, model: str) -> None:
-        self._session = session
-        self._model = model
-
-    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[StoryId, ...]:
-        row = StoryVectorRow
-        comparable = func.vector_dims(row.vector) == len(vector)
-        if await self._session.scalar(select(exists().where(row.model == self._model, ~comparable))):
-            _LOG.warning(
-                "stories with a vector of another length than %s's %s now are not compared: the endpoint has another "
-                "model under that name",
-                self._model,
-                len(vector),
-            )
-        # A distance between two lengths is an error, and only CASE says what is worked out first.
-        distance = case((comparable, row.vector.cosine_distance(list(vector))))
-        near = await self._session.scalars(
-            select(row.story_id)
-            .where(row.model == self._model, distance <= max_distance)
-            .order_by(distance, row.story_id)
-            .limit(k)
-        )
-        return tuple(StoryId(each) for each in near)
-
-    async def get(self, story_id: StoryId) -> Vector | None:
-        row = StoryVectorRow
-        held = await self._session.scalar(select(row.vector).where(row.story_id == story_id, row.model == self._model))
-        return None if held is None else tuple(held)
-
-    async def put(self, story_id: StoryId, vector: Vector) -> None:
-        kept = insert(StoryVectorRow).values(story_id=story_id, vector=list(vector), model=self._model)
-        replaced = {name: kept.excluded[name] for name in ("vector", "model")}
-        await self._session.execute(
-            kept.on_conflict_do_update(index_elements=[StoryVectorRow.story_id], set_=replaced | restamped(kept))
-        )
+    def __init__(self, session: AsyncSession) -> None:
+        raise NotImplementedError
 
     async def one_at_a_time(self) -> None:
-        await self._session.execute(select(func.pg_advisory_xact_lock(*_PLACING)))
+        """``pg_advisory_xact_lock`` on :data:`_PLACING`."""
+        raise NotImplementedError
 
-    async def embedding_models(self) -> frozenset[str]:
-        return frozenset(await self._session.scalars(select(StoryVectorRow.model).distinct()))
+    async def append(self, record: PlacementRecord) -> Literal["added", "held"]:
+        raise NotImplementedError
+
+    async def is_empty(self) -> bool:
+        raise NotImplementedError
+
+
+class SqlJudgeVersions:
+    """Satisfies ``story_desk.ports.JudgeVersions``: ``judge_versions`` and ``versions_in_force``, insert only."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        raise NotImplementedError
+
+    async def archive(self, version: JudgeVersion) -> Literal["added", "held"]:
+        raise NotImplementedError
+
+    async def put_in_force(self, version: VersionFingerprint) -> None:
+        raise NotImplementedError
 
 
 class SqlModelAnswers:
@@ -297,43 +201,50 @@ class SqlModelAnswers:
             noted.on_conflict_do_update(index_elements=[ModelAnswersRow.name], set_=restamped(noted))
         )
 
-    async def since_tried(self, item_id: ItemId) -> bool:
+    async def since_tried(self, subject: str) -> bool:
         waiting = SHARED.waiting_work.c
-        since = exists().where(waiting.subject == item_id, ModelAnswersRow.updated_at > waiting.updated_at)
+        since = exists().where(waiting.subject == subject, ModelAnswersRow.updated_at > waiting.updated_at)
         return bool(await self._session.scalar(select(since)))
 
 
 class SqlStoryDeskScope:
     """Satisfies ``story_desk.ports.StoryDeskScope`` on one session."""
 
-    def __init__(self, session: AsyncSession, *, waiting_max_attempts: int, embed_model: str) -> None:
-        self._replies = SqlStoredReplies(session, SHARED)
-        self._held = SqlHeldItems(session)
-        self._stories = SqlStories(session)
-        self._index = PgVectorIndex(session, model=embed_model)
-        self._answers = SqlModelAnswers(session)
-        self._waiting = SqlWaitingWork(session, SHARED, max_attempts=waiting_max_attempts)
+    def __init__(self, session: AsyncSession, *, waiting_max_attempts: int, finder: FinderSettings) -> None:
+        raise NotImplementedError
 
     @property
     def replies(self) -> StoredReplies:
-        return self._replies
+        raise NotImplementedError
 
     @property
     def held(self) -> SqlHeldItems:
-        return self._held
+        raise NotImplementedError
 
     @property
     def stories(self) -> SqlStories:
-        return self._stories
+        raise NotImplementedError
 
     @property
-    def index(self) -> PgVectorIndex:
-        return self._index
+    def subjects(self) -> SqlSubjects:
+        raise NotImplementedError
+
+    @property
+    def placements(self) -> SqlPlacementLog:
+        raise NotImplementedError
+
+    @property
+    def versions(self) -> SqlJudgeVersions:
+        raise NotImplementedError
+
+    @property
+    def finder(self) -> TablesFinder:
+        raise NotImplementedError
 
     @property
     def waiting(self) -> WaitingWork:
-        return self._waiting
+        raise NotImplementedError
 
     @property
     def answers(self) -> SqlModelAnswers:
-        return self._answers
+        raise NotImplementedError

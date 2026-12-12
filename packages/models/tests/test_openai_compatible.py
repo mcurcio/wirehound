@@ -21,8 +21,9 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from checked_line.line import CheckedLine, check_line
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
-from models.openai_compatible import LangfuseTracing, OpenAICompatibleModels
+from models.openai_compatible import OpenAICompatibleModels
 from models.port import JudgeTask, ModelError, ModelPort, PromptRef
+from observability.tracing import LangfuseProject
 from primitives.result import Err, Ok
 
 pytestmark = pytest.mark.anyio
@@ -113,7 +114,7 @@ def stub() -> Iterator[Stub]:
 
 def adapter(url: str, *, traced: bool = False, timeout_seconds: float = 10) -> OpenAICompatibleModels:
     # Langfuse keeps one client a process for each public key, so each test has a key of its own.
-    tracing = LangfuseTracing(host=url, public_key=f"pk-{url}", secret_key=SecretStr("sk-lf-none"))
+    tracing = LangfuseProject(host=url, public_key=f"pk-{url}", secret_key=SecretStr("sk-lf-none"))
     return OpenAICompatibleModels(
         base_url=f"{url}/v1",
         api_key=SecretStr(KEY),

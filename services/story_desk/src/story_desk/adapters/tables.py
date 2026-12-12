@@ -1,16 +1,26 @@
-"""Story desk's tables (``story_desk/migrations``), all with audit columns: ``held_sightings`` ((item_id, read_id)
-pk) · ``held_evidence`` (item_id pk, version: the evidence's revision, source_titles, title, title_since, text,
-readable) · ``stories`` (story_id pk, version, headline, summary, lead, versions: a list
-per title, first/last seen) · ``members`` ((story_id,
-item_id) pk, (item_id, revision) unique, readable, link) · ``story_vectors`` (story_id pk, vector, model) ·
-``model_answers`` (one record) · the shared tables."""
+"""Story desk's tables (``story_desk/migrations``), all with audit columns. Revision 0002 (redone for sameness) empties
+``members`` and ``stories`` (an S1 story has no description) and makes the rest:
+
+- ``held_sightings``, ``held_evidence``: Story desk's copy of ``items`` (S1, unchanged).
+- ``stories``: + ``summary``, ``description`` (the judge's ``StoryDescription``), ``lead_reading`` (a
+  ``ReportReading``); no ``versions``.
+- ``members``: one row per item a story holds, at the newest revision placed in it (S1, unchanged): a projection of
+  the placement log, written in the same transaction.
+- ``subjects``, ``subject_aliases``, ``story_subjects``: the subjects the judge named, their aliases, which stories
+  are about them.
+- ``placements``: the placement log, only added to; ``position`` is what an ``IndexMark`` points into.
+- ``judge_versions`` (the archive, by fingerprint) and ``versions_in_force`` (one row per start): only added to.
+- ``story_vectors``: the tables finder's projection, one lead vector per story, tagged with its model.
+- ``reading_vectors``: the reading-vectors cache, by model and reading fingerprint; never wins over the model.
+- ``model_answers``: one record, when the models last placed an item.
+- the shared tables (stored replies, waiting work)."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
 from uuid import UUID
 
 from pgvector.sqlalchemy import VECTOR
-from sqlalchemy import BigInteger, DateTime, ForeignKey, MetaData, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, MetaData, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -56,8 +66,7 @@ class HeldEvidenceRow(StoryDeskBase, AuditMixin, VersionedMixin):
 
 
 class MemberRow(StoryDeskBase, AuditMixin):
-    """An item's place in a story. What its address said (``item_id``, ``revision``) belongs to one story, so nothing
-    is placed twice; an item whose address changed for good has a row in the story that follows too."""
+    """An item's place in a story. One revision of an item belongs to one story, so nothing is placed twice."""
 
     __tablename__ = "members"
     __table_args__ = (UniqueConstraint("item_id", "revision", name="uq_members_item_id_revision"),)
@@ -78,12 +87,14 @@ class StoryRow(StoryDeskBase, AuditMixin):
     story_id: Mapped[UUID] = mapped_column(primary_key=True)
     version: Mapped[int] = mapped_column(BigInteger)
     follows: Mapped[UUID | None]
+    description: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    """``sameness.readings.StoryDescription``, as the judge wrote it."""
+    lead_reading: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    """``sameness.readings.ReportReading``."""
     headline: Mapped[str]
     summary: Mapped[list[str]] = mapped_column(JSONB)
     lead: Mapped[dict[str, Any]] = mapped_column(JSONB)
     lead_item_id: Mapped[str]
-    versions: Mapped[list[list[str]]] = mapped_column(JSONB)
-    """``story_desk.domain.versions``: a list for each title, never one merged list."""
     first_seen: Mapped[datetime]
     last_seen: Mapped[datetime]
     members: Mapped[list[MemberRow]] = relationship(
@@ -91,15 +102,107 @@ class StoryRow(StoryDeskBase, AuditMixin):
     )
 
 
+class SubjectRow(StoryDeskBase, AuditMixin):
+    """A subject the judge named; ``named_under``: the guide it was named under."""
+
+    __tablename__ = "subjects"
+
+    subject_id: Mapped[UUID] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    named_under: Mapped[str]
+
+
+class SubjectAliasRow(StoryDeskBase, AuditMixin):
+    __tablename__ = "subject_aliases"
+
+    subject_id: Mapped[UUID] = mapped_column(ForeignKey("subjects.subject_id"), primary_key=True)
+    alias: Mapped[str] = mapped_column(primary_key=True)
+    added_under: Mapped[str]
+
+
+class StorySubjectRow(StoryDeskBase, AuditMixin):
+    __tablename__ = "story_subjects"
+
+    story_id: Mapped[UUID] = mapped_column(ForeignKey("stories.story_id"), primary_key=True)
+    subject_id: Mapped[UUID] = mapped_column(ForeignKey("subjects.subject_id"), primary_key=True)
+
+
+class JudgeVersionRow(StoryDeskBase, AuditMixin):
+    """The version archive: every judge version Story desk put in force, by fingerprint. Only added to."""
+
+    __tablename__ = "judge_versions"
+
+    fingerprint: Mapped[str] = mapped_column(primary_key=True)
+    guide: Mapped[str]
+    guide_fingerprint: Mapped[str]
+    examples: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    """``GradedPair`` as in a bundle's ``examples.json``."""
+    examples_fingerprint: Mapped[str]
+    """A fingerprint, or ``none``."""
+    parent: Mapped[str | None]
+    evidence: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+class VersionInForceRow(StoryDeskBase, AuditMixin):
+    """One row per start: from ``created_at`` on, ``created_by`` placed under ``fingerprint``. Only added to."""
+
+    __tablename__ = "versions_in_force"
+
+    position: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(ForeignKey("judge_versions.fingerprint"))
+
+
+class PlacementRow(StoryDeskBase, AuditMixin):
+    """The placement log: one decision per row, only added to (``domain.placement.PlacementRecord``). An event row:
+    ``created_at`` and ``created_by`` are when and by which event it was placed."""
+
+    __tablename__ = "placements"
+
+    placement_id: Mapped[UUID] = mapped_column(primary_key=True)
+    position: Mapped[int] = mapped_column(BigInteger, Identity(always=True), unique=True)
+    item_id: Mapped[str]
+    revision: Mapped[int]
+    outcome: Mapped[str]
+    """``joined`` or ``founded``."""
+    story_id: Mapped[UUID] = mapped_column(ForeignKey("stories.story_id"))
+    follows: Mapped[UUID | None]
+    cause: Mapped[str]
+    judge_prompt: Mapped[str]
+    judge_model: Mapped[str]
+    judge_version: Mapped[str] = mapped_column(ForeignKey("judge_versions.fingerprint"))
+    guide: Mapped[str]
+    example_set: Mapped[str]
+    """A fingerprint, or ``none``."""
+    examples_read: Mapped[list[str]] = mapped_column(JSONB)
+    finder: Mapped[str]
+    finder_mark: Mapped[int] = mapped_column(BigInteger)
+    offered_stories: Mapped[list[str]] = mapped_column(JSONB)
+    offered_subjects: Mapped[list[str]] = mapped_column(JSONB)
+    offered_descriptions: Mapped[list[str]] = mapped_column(JSONB)
+    subjects: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    """``SubjectChoice`` as the judge named them."""
+
+
 class StoryVectorRow(StoryDeskBase, AuditMixin):
-    """What a story is compared by. Only vectors of one model can be compared, so each names its own; their length is
-    the model's, so the column has none."""
+    """The tables finder's projection: a story's lead vector. Only vectors of one model can be compared, so each names
+    its own; their length is the model's, so the column has none."""
 
     __tablename__ = "story_vectors"
 
     story_id: Mapped[UUID] = mapped_column(ForeignKey("stories.story_id"), primary_key=True)
     vector: Mapped[list[float]] = mapped_column(VECTOR())
     model: Mapped[str]
+
+
+class ReadingVectorRow(StoryDeskBase, AuditMixin):
+    """The reading-vectors cache: one reading's vector from one model. A cache only: emptying it loses nothing."""
+
+    __tablename__ = "reading_vectors"
+
+    model: Mapped[str] = mapped_column(primary_key=True)
+    reading: Mapped[str] = mapped_column(primary_key=True)
+    """``sameness.readings.reading_fingerprint``."""
+    vector: Mapped[list[float]] = mapped_column(VECTOR())
 
 
 class ModelAnswersRow(StoryDeskBase, AuditMixin):

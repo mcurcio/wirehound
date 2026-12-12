@@ -1,43 +1,23 @@
-"""Story desk's composition root."""
+"""Story desk's composition root, and the store eval's (``store-eval``): both build the one placing core
+(``app.placing.Placing``) from the same settings."""
 
-import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Final, Literal, Self
+from typing import Self
 
 from fastapi import FastAPI
-from pydantic import AnyHttpUrl, PositiveFloat, PositiveInt, SecretStr, model_validator
+from pydantic import AnyHttpUrl, Field, PositiveFloat, PositiveInt, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from contracts.internal.events import ItemEvidence, ItemSeen
-from events.emitter import Emitter
-from events.handler import Route
-from events.intake import HopToken, Intake, install
-from models.openai_compatible import LangfuseTracing, OpenAICompatibleModels
-from models.port import PromptRef
-from observability.http import refresh_on_scrape
-from observability.http import router as observability_router
-from persistence.ports import Actor, CommandCause, UnitOfWork
-from persistence.sqlalchemy.database import connect
-from persistence.sqlalchemy.metrics import WaitingWorkMetrics
-from persistence.sqlalchemy.uow import SqlUnitOfWork
-from primitives.system_clock import SystemClock
-from story_desk.adapters.metrics import StoryDeskMetrics
-from story_desk.adapters.pair_file import load_pairs
-from story_desk.adapters.repositories import SqlStoryDeskScope
-from story_desk.adapters.tables import SHARED
-from story_desk.app.evaluation import Measured, measure, report
-from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler
-from story_desk.app.judges import Judges
-from story_desk.app.placers import JudgedPlacer
+from events.intake import HopToken
+from models.openai_compatible import OpenAICompatibleModels
+from observability.tracing import TracingSettings
+from persistence.ports import UnitOfWork
+from sameness.version import JudgeVersion, VersionFingerprint
 from story_desk.ports import StoryDeskScope
-
-_PROMPTS: Final = Path(__file__).parent / "prompts"
 
 
 class JudgementSettings(BaseSettings):
-    """What the judgement needs: all that ``evaluate-placement`` reads."""
+    """What placing needs besides a database: all that ``store-eval`` reads beside its scratch store."""
 
     # An empty variable counts as one that is not set: that is how a compose file passes on what nobody has set.
     model_config = SettingsConfigDict(env_prefix="STORY_DESK_", frozen=True, env_ignore_empty=True)
@@ -48,40 +28,32 @@ class JudgementSettings(BaseSettings):
     judge_model: str
     embed_model: str
     model_timeout_seconds: PositiveFloat = 30.0
-    nearest_k: PositiveInt = 5
-    """How many stories the judge is offered at most, beside the one that holds the item."""
+    candidate_limit: PositiveInt = 5
+    """At most this many stories by meaning, and as many more sharing a subject (``FinderSettings.limit``)."""
     max_distance: PositiveFloat = 0.35
-    """Cosine distance: a story farther away than this is not offered."""
-    tracing: Literal["off", "langfuse"] = "off"
-    """``langfuse``: every call goes there whole, the sources' texts included."""
-    langfuse_host: AnyHttpUrl | None = None
-    langfuse_public_key: str | None = None
-    langfuse_secret_key: SecretStr | None = None
+    """Cosine distance: a story farther away than this is not offered by meaning."""
+    example_limit: int = Field(default=4, ge=0)
+    """At most this many graded pairs shown to the judge, the nearest first."""
+    judge_bundle: Path | None = None
+    """The directory of the judge version's bundle; with it, ``judge_version`` names that version."""
+    judge_version: VersionFingerprint | None = None
+    """The fingerprint the install names: a bundle of another one stops the start."""
 
     @model_validator(mode="after")
-    def _tracing_has_all_it_needs(self) -> Self:
-        if self.tracing == "langfuse":
-            wanted = ("langfuse_host", "langfuse_public_key", "langfuse_secret_key")
-            if missing := [f"STORY_DESK_{name.upper()}" for name in wanted if getattr(self, name) is None]:
-                raise ValueError(f"STORY_DESK_TRACING=langfuse needs {', '.join(missing)}")
-        return self
+    def _bundle_named(self) -> Self:
+        """Both of ``judge_bundle`` and ``judge_version``, or neither (the shipped default); ``ValueError``
+        ``STORY_DESK_JUDGE_BUNDLE and STORY_DESK_JUDGE_VERSION go together`` otherwise."""
+        raise NotImplementedError
 
-    def models(self) -> OpenAICompatibleModels:
-        tracing = None
-        if self.tracing == "langfuse" and self.langfuse_host and self.langfuse_public_key and self.langfuse_secret_key:
-            tracing = LangfuseTracing(
-                host=str(self.langfuse_host).rstrip("/"),
-                public_key=self.langfuse_public_key,
-                secret_key=self.langfuse_secret_key,
-            )
-        return OpenAICompatibleModels(
-            base_url=str(self.model_base_url),
-            api_key=self.model_api_key,
-            judge_model=self.judge_model,
-            embed_model=self.embed_model,
-            timeout_seconds=self.model_timeout_seconds,
-            tracing=tracing,
-        )
+    def models(self, tracing: TracingSettings) -> OpenAICompatibleModels:
+        raise NotImplementedError
+
+    def version(self) -> JudgeVersion:
+        """The judge version in force: the bundle in ``judge_bundle`` read with ``named=judge_version``, or the shipped
+        default (``sameness.files.default_bundle`` named ``DEFAULT_VERSION``). Raises ``primitives.errors.UnusableFile``
+        naming the directory and the ``BundleRefusal`` (kind, detail, and the computed fingerprint when there is one):
+        the start stops."""
+        raise NotImplementedError
 
 
 class StoryDeskSettings(JudgementSettings):
@@ -90,101 +62,38 @@ class StoryDeskSettings(JudgementSettings):
     waiting_max_attempts: PositiveInt = 5
 
 
+class StoreEvalSettings(JudgementSettings):
+    """``store-eval``'s: Story desk's judgement settings and a scratch store of its own, never a desk's."""
+
+    store_eval_database_url: SecretStr = Field(alias="STORE_EVAL_DATABASE_URL")
+    """Its own name, not Story desk's: no setting meant for a desk can point the store eval at that desk's records."""
+
+
 class OtherEmbeddingModel(Exception):
     """The held vectors are from another model than the configured one, and vectors of two cannot be compared."""
 
 
-def _prompt(file: str) -> PromptRef:
-    """``<name>.v<version>.md``; read at the start, so a missing one stops it."""
-    name, _, version = file.removesuffix(".md").rpartition(".v")
-    return PromptRef(name=name, version=version, text=(_PROMPTS / file).read_text(encoding="utf-8"))
-
-
-def _prompts() -> tuple[PromptRef, PromptRef]:
-    """The same-story judge's and the headline judge's."""
-    return _prompt("same-story.v1.md"), _prompt("headline.v1.md")
-
-
-async def _check_embedding_model(units: UnitOfWork[StoryDeskScope], configured: str) -> None:
-    held = await units.run(Actor("story-desk", CommandCause("start")), lambda scope: scope.index.embedding_models())
-    if others := sorted(held - {configured}):
-        raise OtherEmbeddingModel(
-            f"STORY_DESK_EMBED_MODEL is {configured}, but the stories' vectors are from {', '.join(others)}. Set it "
-            "back, or empty the table story_vectors: then no item joins a story placed before."
-        )
+async def check_embedding_model(units: UnitOfWork[StoryDeskScope], configured: str) -> None:
+    """Raises :class:`OtherEmbeddingModel` naming both models and the way out (set it back, or empty
+    ``story_vectors``: then no item joins a story placed before)."""
+    raise NotImplementedError
 
 
 def create_app(settings: StoryDeskSettings) -> FastAPI:
-    """Intake routes ``ItemSeen``, ``ItemEvidence``, ``/metrics``, ``/healthz``."""
-    database = connect(settings.database_url)
-    units = SqlUnitOfWork[StoryDeskScope](
-        database,
-        lambda session: SqlStoryDeskScope(
-            session, waiting_max_attempts=settings.waiting_max_attempts, embed_model=settings.embed_model
-        ),
-    )
-    models = settings.models()
-    same_story, headline = _prompts()
-    placer = JudgedPlacer(
-        models=models,
-        units=units,
-        nearest_k=settings.nearest_k,
-        max_distance=settings.max_distance,
-        same_story_prompt=same_story,
-        headline_prompt=headline,
-    )
-    clock = SystemClock()
-    emitter = Emitter("story-desk", clock)
-    intake = Intake[StoryDeskScope](
-        service="story-desk",
-        token=settings.hop_token,
-        routes=[
-            Route(ItemSeen, ItemSeenHandler(placer, units, emitter, clock)),
-            Route(ItemEvidence, ItemEvidenceHandler(placer, units, emitter, clock)),
-        ],
-        unit_of_work=units,
-        clock=clock,
-    )
-
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        try:
-            await _check_embedding_model(units, settings.embed_model)
-            yield
-        finally:
-            await models.aclose()
-            await database.dispose()
-
-    app = FastAPI(title="Story desk", docs_url=None, redoc_url=None, lifespan=lifespan)
-    install(app, intake)
-    app.include_router(observability_router)
-    refresh_on_scrape(app, WaitingWorkMetrics(database, SHARED).refresh)
-    refresh_on_scrape(app, StoryDeskMetrics(database).refresh)
-    return app
+    """Intake routes ``ItemSeen``, ``ItemEvidence``, ``/metrics``, ``/healthz``. Before the app is built:
+    ``settings.version()`` and ``sameness.files.mechanics()`` (an ``UnusableFile`` stops the start). In its lifespan:
+    the embedding-model check, then ``app.versions.take_up``; at shutdown the models are closed and the traces sent."""
+    raise NotImplementedError
 
 
-def evaluate_placement(settings: JudgementSettings, pairs_file: Path) -> str:
-    """Measure the judgement on the labelled pairs in ``pairs_file``, with the models and the limits of ``settings``."""
-    pairs = load_pairs(pairs_file)
-    same_story, headline = _prompts()
+def store_eval(settings: StoreEvalSettings) -> str:
+    """Migrate the scratch store, run every shipped seed case through ``app.store_eval.measure`` and answer
+    ``app.store_report.report``. Raises ``app.store_eval.StoreNotEmpty``, ``primitives.errors.UnusableFile`` and
+    ``primitives.errors.Unavailable`` for the launcher to tell in one line."""
+    raise NotImplementedError
 
-    async def run() -> tuple[Measured, ...]:
-        models = settings.models()
-        judges = Judges(models=models, same_story_prompt=same_story, headline_prompt=headline)
-        try:
-            return await measure(
-                pairs,
-                judges,
-                nearest_k=settings.nearest_k,
-                max_distance=settings.max_distance,
-                now=SystemClock().now(),
-            )
-        finally:
-            await models.aclose()
 
-    return report(
-        asyncio.run(run()),
-        judge_model=settings.judge_model,
-        embed_model=settings.embed_model,
-        settings=f"nearest_k {settings.nearest_k}, max_distance {settings.max_distance}",
-    )
+def bundle_fingerprint(directory: Path) -> str:
+    """The fingerprint of the bundle in ``directory`` (``sameness.bundle.parse_bundle``), for an operator to name in
+    ``STORY_DESK_JUDGE_VERSION``. Raises ``primitives.errors.UnusableFile`` naming the directory and the refusal."""
+    raise NotImplementedError

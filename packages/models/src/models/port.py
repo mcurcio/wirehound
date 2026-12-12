@@ -4,12 +4,12 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, NewType, Protocol, TypeAliasType, final, get_args, get_origin
+from uuid import UUID
 
 from pydantic import BaseModel
 
 from checked_line.line import CheckedLine
 from checked_line.untrusted import UntrustedText
-from contracts.ids import StoryId
 from primitives.result import Result
 
 type Vector = tuple[float, ...]
@@ -19,8 +19,12 @@ type ModelError = Literal["unavailable", "unanswered", "malformed", "refused"]
 alone does not say whether the endpoint is at fault or the text in it; only whether others are answered does.
 ``malformed``: the reply is not what was asked for. ``refused``: the model declined."""
 
-type JudgeDatum = UntrustedText | CheckedLine | tuple[CheckedLine, ...] | datetime | tuple[StoryId, ...]
-"""What a prompt's data block may hold; rendered as data, never as instructions."""
+type JudgeDatum = (
+    UntrustedText | CheckedLine | datetime | UUID | bool | tuple[JudgeDatum, ...] | Mapping[str, JudgeDatum] | None
+)
+"""What a prompt's data block may hold, nested as deep as a reading needs (a story, its lead, its subjects); rendered
+as JSON data, never as instructions. A ``StoryId`` or ``SubjectId`` is a ``UUID``. No ``str``: a plain string would let
+unchecked text in without ``UntrustedText``'s mark."""
 
 
 @final

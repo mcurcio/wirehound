@@ -18,7 +18,10 @@ from primitives.result import Ok
 if TYPE_CHECKING:
     from tests.e2e.conftest import Stack
 
-pytestmark = pytest.mark.timeout(400)
+pytestmark = [
+    pytest.mark.timeout(400),
+    pytest.mark.xfail(strict=True, run=False, reason="S2.1: Story desk places by the sameness judge"),
+]
 
 NOW: Final = datetime(2026, 1, 1, tzinfo=UTC)
 

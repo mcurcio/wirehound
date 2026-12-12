@@ -1,0 +1,17 @@
+[project]
+name = "sameness"
+version = "0.0.0"
+description = "When two items are the same news: the judge, its versions and their bundle format, the examples picker"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "primitives",
+    "checked-line",
+    "contracts",
+    "models",
+    "pydantic==2.14.4",
+    "pyyaml==6.0.4",
+]
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"

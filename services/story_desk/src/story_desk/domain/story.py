@@ -1,5 +1,7 @@
-"""The story aggregate."""
+"""The story aggregate: one event, its description as the judge wrote it, its subjects, and the item revisions placed
+in it (sameness domain page, "Story, as one event")."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Final, final
@@ -8,28 +10,30 @@ from checked_line.line import CheckedLine
 from contracts.ids import ItemId, StoryId
 from contracts.internal.events import Member, StoryChanged
 from contracts.published import Lead
+from sameness.readings import ReportReading, StoryDescription, StoryReading, SubjectId, SubjectName
 from story_desk.domain.headline import StoryWords
-from story_desk.domain.identity import story_id_of
-from story_desk.domain.versions import Version
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Story:
-    """Invariants: ``members`` is non-empty and holds ``lead_item_id``; ``first_seen <= last_seen``; every change
-    returns a new value with the :func:`next_version`."""
+    """Invariants: ``description`` was written by the judge (no story is founded without it); ``members`` is non-empty
+    and holds ``lead_item_id``, one member per item at the newest revision placed in this story; ``subjects`` holds
+    every subject the judge named for it, each once; ``first_seen <= last_seen``; every change returns a new value
+    with the :func:`next_version`."""
 
     story_id: StoryId
     version: int
     follows: StoryId | None
+    description: StoryDescription
+    subjects: tuple[SubjectId, ...]
+    lead_reading: ReportReading
+    """What the judge reads of its lead: the reading it was founded with, or the lead's first readable one."""
     headline: CheckedLine
     summary: tuple[CheckedLine, ...]
     lead: Lead
     lead_item_id: ItemId
     members: tuple[Member, ...]
-    versions: tuple[frozenset[Version], ...]
-    """The versions each title in it names, its sources' and its pages': a set per title, never one set of them all.
-    They belong to the story, so that two versions stay apart also while nothing is known of what it means."""
     first_seen: datetime
     last_seen: datetime
 
@@ -50,30 +54,40 @@ def next_version(held: int | None, now: datetime) -> int:
 def found(
     item: Member,
     lead: Lead,
-    headline: CheckedLine,
-    summary: tuple[CheckedLine, ...],
-    versions: tuple[frozenset[Version], ...],
+    reading: ReportReading,
+    description: StoryDescription,
+    subjects: tuple[SubjectId, ...],
+    words: StoryWords,
     seen: datetime,
     follows: StoryId | None,
     *,
     held: bool,
     now: datetime,
 ) -> Story:
-    """A new story with one member, its lead. ``held``: another story holds that item already. It decides the id
-    (``identity.story_id_of``); ``follows`` does not say it, because an item's first story can follow another item's."""
-    return Story(
-        story_id=story_id_of(item.item_id, item.revision, held=held),
-        version=next_version(None, now),
-        follows=follows,
-        headline=headline,
-        summary=summary,
-        lead=lead,
-        lead_item_id=item.item_id,
-        members=(item,),
-        versions=_each_once(versions),
-        first_seen=seen,
-        last_seen=seen,
-    )
+    """A new story with one member, its lead. ``held``: another story holds that item already, which decides the id
+    (``identity.story_id_of``). ``follows`` is the judge's only: no address or title makes one."""
+    raise NotImplementedError
+
+
+def joined(story: Story, item: Member, subjects: tuple[SubjectId, ...], seen: datetime, *, now: datetime) -> Story:
+    """A new member, seen at ``seen``; ``subjects`` the judge named for it are added. Description, words and lead
+    stay."""
+    raise NotImplementedError
+
+
+def reread(
+    story: Story,
+    item: Member,
+    subjects: tuple[SubjectId, ...],
+    reading: ReportReading,
+    words: StoryWords | None,
+    *,
+    now: datetime,
+) -> Story:
+    """A held member's newer revision, judged the same news. Its member moves to that revision; ``subjects`` are
+    added. ``words`` (and ``reading`` as the lead's reading) when ``item`` is the lead and can be read for the first
+    time; ``None`` leaves words and lead reading as they are."""
+    raise NotImplementedError
 
 
 def sighted(story: Story, seen: datetime, *, now: datetime) -> Story:
@@ -85,43 +99,10 @@ def sighted(story: Story, seen: datetime, *, now: datetime) -> Story:
     return replace(story, version=next_version(story.version, now), first_seen=first, last_seen=last)
 
 
-def joined(
-    story: Story, item: Member, versions: tuple[frozenset[Version], ...], seen: datetime, *, now: datetime
-) -> Story:
-    """A new member, seen at ``seen``, with the ``versions`` of its titles. Headline, summary and lead stay."""
-    return replace(
-        story,
-        version=next_version(story.version, now),
-        members=(*story.members, item),
-        versions=_each_once((*story.versions, *versions)),
-        first_seen=min(story.first_seen, seen),
-        last_seen=max(story.last_seen, seen),
-    )
-
-
-def reread(
-    story: Story, item: Member, versions: tuple[frozenset[Version], ...], words: StoryWords | None, *, now: datetime
-) -> Story:
-    """A held member's newer text, or newer titles, and their ``versions``. ``words``: what the story is told with from
-    now on, when ``item`` is its lead and can be read for the first time; ``None`` leaves them as they are."""
-    leads = item.item_id == story.lead_item_id
-    changed = replace(
-        story,
-        version=next_version(story.version, now),
-        members=tuple(item if each.item_id == item.item_id else each for each in story.members),
-        versions=_each_once((*story.versions, *versions)),
-        lead=story.lead.model_copy(update={"readable": True}) if leads and item.readable else story.lead,
-    )
-    return changed if words is None else replace(changed, headline=words.headline, summary=words.summary)
-
-
-def _each_once(versions: tuple[frozenset[Version], ...]) -> tuple[frozenset[Version], ...]:
-    return tuple(dict.fromkeys(versions))
-
-
 def worth_telling(before: Story | None, after: Story) -> bool:
     """Whether a reader would see a difference: in which items a story has, its headline, its summary or its lead. Not
-    in when it was seen, nor in which revision of an item it holds."""
+    in when it was seen, nor in which revision of an item it holds, nor in its description or subjects, which no reader
+    is shown."""
     return before is None or _told(before) != _told(after)
 
 
@@ -130,6 +111,7 @@ def _told(story: Story) -> tuple[object, ...]:
 
 
 def as_event(story: Story) -> StoryChanged:
+    """The published ``StoryChanged``, unchanged: description and subjects stay inside Story desk."""
     return StoryChanged(
         story_id=story.story_id,
         version=story.version,
@@ -142,3 +124,9 @@ def as_event(story: Story) -> StoryChanged:
         first_seen=story.first_seen,
         last_seen=story.last_seen,
     )
+
+
+def reading_of(story: Story, names: Mapping[SubjectId, SubjectName]) -> StoryReading:
+    """The story as the judge reads it: its description's happening, occurrence and date, its subjects by the names
+    in ``names`` (each subject's own name; a subject missing from ``names`` is left out), and its lead reading."""
+    raise NotImplementedError

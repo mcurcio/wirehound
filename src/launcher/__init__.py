@@ -4,7 +4,8 @@
 ``<cli> migrate <service>``                      apply the service's Alembic revisions, then exit
 ``<cli> prune-replies <service> --older-than-days D``  forget the replies stored longer ago than that, then exit
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
-``<cli> evaluate-placement [--pairs FILE]``      measure Story desk's judgement on labelled pairs, then exit
+``<cli> store-eval``                             run the seed cases through Story desk on a scratch store, then exit
+``<cli> judge-version <directory>``              print the fingerprint of the judge version bundle there, then exit
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``; the Fetcher has no database, so
 ``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never its value. So does a
@@ -24,7 +25,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from primitives.errors import Unavailable, UnusableFile
+from primitives.errors import UnusableFile
 
 type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api"]
 type _MigratedService = Literal["sourcing", "story-desk", "consumer-api"]
@@ -38,9 +39,6 @@ _SETTINGS: Final[dict[ServiceArg, str]] = {
 """Each service's settings class, in its ``main`` module beside ``create_app``."""
 
 _PORT: Final = 8000
-
-_PAIRS: Final = Path("services/story_desk/evaluation/pairs.yaml")
-"""In a checkout of the project; the image does not hold it."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -57,8 +55,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _migrate(arguments.service)
         case "prune-replies":
             return _prune_replies(arguments.service, older_than=timedelta(days=arguments.older_than_days))
-        case "evaluate-placement":
-            return _evaluate_placement(arguments.pairs)
+        case "store-eval":
+            return _store_eval()
+        case "judge-version":
+            return _judge_version(arguments.directory)
         case _:
             return _check_sources(arguments.file)
 
@@ -88,12 +88,16 @@ def _parser() -> argparse.ArgumentParser:
     check = commands.add_parser("check-sources", help="check a source list, then exit")
     check.add_argument("file", type=Path)
 
-    evaluate = commands.add_parser(
-        "evaluate-placement",
-        help="ask the configured models about labelled pairs of items and print what they get wrong, then exit "
-        "(Story desk's model settings from the environment; every pair costs a few model calls)",
+    commands.add_parser(
+        "store-eval",
+        help="place the shipped seed cases with the configured models on an empty scratch store "
+        "(STORE_EVAL_DATABASE_URL) and print what the desk gets wrong, then exit (Story desk's model and judge "
+        "settings from the environment; every case costs a few model calls)",
     )
-    evaluate.add_argument("--pairs", type=Path, default=_PAIRS, help="the file of pairs (default: %(default)s)")
+    judge_version = commands.add_parser(
+        "judge-version", help="print the fingerprint of a judge version bundle, for STORY_DESK_JUDGE_VERSION"
+    )
+    judge_version.add_argument("directory", type=Path)
     return parser
 
 
@@ -172,15 +176,16 @@ def _check_sources(file: Path) -> int:
     return 0
 
 
-def _evaluate_placement(pairs: Path) -> int:
-    main_module = import_module("story_desk.main")
-    try:
-        print(main_module.evaluate_placement(main_module.JudgementSettings(), pairs))
-    except ValidationError as error:
-        return _fail(_unusable("story-desk", error))
-    except (UnusableFile, Unavailable) as error:
-        return _fail(str(error))
-    return 0
+def _store_eval() -> int:
+    """``story_desk.main.store_eval`` with ``StoreEvalSettings()``: unusable settings named as ``serve`` names them
+    (``STORE_EVAL_DATABASE_URL`` and ``TRACER`` by their own names, without the service's prefix); ``UnusableFile``,
+    ``Unavailable`` and ``StoreNotEmpty`` in one line; exit 1."""
+    raise NotImplementedError
+
+
+def _judge_version(directory: Path) -> int:
+    """``story_desk.main.bundle_fingerprint`` printed alone on a line; an ``UnusableFile`` in one line, exit 1."""
+    raise NotImplementedError
 
 
 def _package(service: ServiceArg) -> str:

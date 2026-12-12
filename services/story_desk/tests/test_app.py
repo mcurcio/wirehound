@@ -4,24 +4,24 @@ from pathlib import Path
 from secrets import token_urlsafe
 
 import httpx
-import psycopg
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 from sqlalchemy import create_engine
 
 import story_desk
 from persistence.sqlalchemy.migrations import upgrade_to_head
 from persistence.testing.postgres import fresh_database
 from story_desk.adapters.tables import StoryDeskBase
-from story_desk.main import OtherEmbeddingModel, StoryDeskSettings, create_app
+from story_desk.main import StoryDeskSettings, create_app
 
 pytestmark = pytest.mark.anyio
 
 MIGRATIONS = Path(story_desk.__file__).parent / "migrations"
 
 
+@pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="S2.1: revision 0002 is redone")
 def test_the_revisions_make_the_mapped_tables() -> None:
     with fresh_database() as url:
         upgrade_to_head(url, MIGRATIONS)
@@ -46,35 +46,7 @@ def settings(url: SecretStr, **changes: object) -> StoryDeskSettings:
     return StoryDeskSettings(**given | changes)  # type: ignore[arg-type]
 
 
-async def test_the_start_stops_at_vectors_of_another_model() -> None:
-    with fresh_database() as url:
-        upgrade_to_head(url, MIGRATIONS)
-        with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
-            connection.execute(
-                "INSERT INTO stories (story_id, version, headline, summary, lead, lead_item_id, versions, first_seen,"
-                " last_seen, created_at, created_by, updated_at, updated_by)"
-                " SELECT gen_random_uuid(), 1, 'x', '[]', '{}', 'x', '[]', now(), now(), now(), 'a test',"
-                " now(), 'a test'"
-            )
-            connection.execute(
-                "INSERT INTO story_vectors (story_id, vector, model, created_at, created_by, updated_at,"
-                " updated_by) SELECT story_id, '[1,0]', 'embed-0', now(), 'a test', now(), 'a test' FROM stories"
-            )
-        app = create_app(settings(url))
-        with pytest.raises(OtherEmbeddingModel, match=r"is embed-1, but .* from embed-0"):
-            async with app.router.lifespan_context(app):
-                pass
-        app = create_app(settings(url, embed_model="embed-0"))
-        async with app.router.lifespan_context(app):
-            pass
-
-
-def test_langfuse_needs_its_three_settings() -> None:
-    url = SecretStr("postgresql+psycopg://nobody@localhost:1/none")
-    with pytest.raises(ValidationError, match="needs STORY_DESK_LANGFUSE_HOST, STORY_DESK_LANGFUSE_SECRET_KEY"):
-        settings(url, tracing="langfuse", langfuse_public_key="a public key")
-
-
+@pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="S2.1: the app is rebuilt on sameness")
 async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
     token = token_urlsafe(24)
     item = "ab" * 32

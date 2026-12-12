@@ -1,11 +1,14 @@
 [project]
 name = "observability"
 version = "0.0.0"
-description = "The metrics and liveness routes"
+description = "Tracing (one TRACER decision per install) and the metrics and liveness routes"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi==0.166.0",
+    "langfuse==5.3.0",
     "prometheus-client==0.26.0",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
 ]
 
 [build-system]

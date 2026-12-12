@@ -4,9 +4,8 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal, final
+from typing import Any, Final, Literal
 
 from openai import AsyncOpenAI, OpenAIError
 from openai.types import CreateEmbeddingResponse
@@ -17,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr, Valid
 from checked_line.pruning import readable
 from checked_line.untrusted import UntrustedText
 from models.port import JudgeDatum, JudgeTask, ModelError, Vector
+from observability.tracing import LangfuseProject, trace_openai
 from primitives.result import Err, Ok, Result
 
 _LOG: Final = logging.getLogger(__name__)
@@ -29,17 +29,6 @@ _ANSWERS_NOBODY: Final = frozenset({401, 404, 429, 503})
 """The statuses that speak of the endpoint and never of the text: a wrong key, a wrong model name or address, a limit
 reached, out of service. Any other failure can be the text's: one too long, one that a filter turns down, one that the
 model never ends its answer to."""
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class LangfuseTracing:
-    """The operator's Langfuse project. It receives every call whole: the texts sent and the reply; of a judgement also
-    the prompt's name and version and the ids it is about."""
-
-    host: str
-    public_key: str
-    secret_key: SecretStr
 
 
 # The client does not check a reply's form: these are what is used of one, checked.
@@ -104,11 +93,12 @@ class OpenAICompatibleModels:
         judge_model: str,
         embed_model: str,
         timeout_seconds: float,
-        tracing: LangfuseTracing | None,
+        tracing: LangfuseProject | None,
     ) -> None:
+        """``tracing``: ``observability.tracing.TracingSettings.project()``; ``None`` traces nothing."""
         self._judge_model = judge_model
         self._embed_model = embed_model
-        self._flush = _trace_to(tracing) if tracing else None
+        self._flush = trace_openai(tracing) if tracing else None
         self._trace: dict[str, Any] = {"langfuse_public_key": tracing.public_key} if tracing else {}
         self._client = _InTime(timeout_seconds, base_url=base_url, api_key=api_key.get_secret_value())
 
@@ -250,21 +240,3 @@ def _strict(node: object) -> object:
             "additionalProperties": False,
         }
     return strict
-
-
-def _trace_to(tracing: LangfuseTracing) -> Callable[[], None]:
-    """Have Langfuse's drop-in trace every call of this process; answers what sends the rest of the traces.
-
-    Imported here and not above: the import alone replaces the OpenAI client's methods, also where tracing is off."""
-    import langfuse.openai  # noqa: F401
-    from langfuse import Langfuse
-
-    logging.getLogger("langfuse").addFilter(_holds_no_reply)
-    return Langfuse(
-        base_url=tracing.host, public_key=tracing.public_key, secret_key=tracing.secret_key.get_secret_value()
-    ).shutdown
-
-
-def _holds_no_reply(record: logging.LogRecord) -> bool:
-    """The drop-in logs a failed call as the exception itself, with what the endpoint said; ``_ask`` logs it without."""
-    return not isinstance(record.msg, Exception)

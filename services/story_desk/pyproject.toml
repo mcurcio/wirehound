@@ -11,12 +11,12 @@ dependencies = [
     "persistence",
     "models",
     "observability",
+    "sameness",
     "fastapi==0.166.0",
     "pgvector==0.5.1",
     "pydantic-settings==2.16.4",
     "prometheus-client==0.26.0",
     "pydantic==2.14.4",
-    "pyyaml==6.0.4",
 ]
 
 [build-system]

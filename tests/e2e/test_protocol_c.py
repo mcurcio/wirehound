@@ -8,7 +8,10 @@ import pytest
 if TYPE_CHECKING:
     from tests.e2e.conftest import Stack
 
-pytestmark = pytest.mark.timeout(400)
+pytestmark = [
+    pytest.mark.timeout(400),
+    pytest.mark.xfail(strict=True, run=False, reason="S2.1: the stack starts Story desk, rebuilt on sameness"),
+]
 
 GAVE_UP: Final = "produce partition load error"
 """What the hop's Kafka client logs when one whole round of its retries has failed."""

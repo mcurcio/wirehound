@@ -1,0 +1,66 @@
+"""Tracing: one decision per install (``TRACER``), Langfuse or ``off``.
+
+With ``TRACER=langfuse`` every model call goes to the install's Langfuse project whole: the instructions, the data (the
+sources' texts), the reply, the prompt's name and version and the ids the call is about. Kept whole so that online
+evaluations can grade what the judge saw and said (the owner's standing words: full prompt and reply text kept "so
+that online evals could be supported"). The variables are the Langfuse SDK's own names and carry no service prefix:
+every service of an install traces to one project."""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal, Self, final
+
+from pydantic import AnyHttpUrl, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class LangfuseProject:
+    """The install's Langfuse project (moved from PR 2's ``models.openai_compatible.LangfuseTracing``)."""
+
+    host: str
+    public_key: str
+    secret_key: SecretStr
+
+
+class TracingSettings(BaseSettings):
+    """``TRACER`` (``off`` | ``langfuse``), and with ``langfuse`` all three of ``LANGFUSE_HOST``,
+    ``LANGFUSE_PUBLIC_KEY`` and ``LANGFUSE_SECRET_KEY`` (a missing one is refused by name at start)."""
+
+    model_config = SettingsConfigDict(frozen=True, env_ignore_empty=True)
+
+    tracer: Literal["off", "langfuse"] = "off"
+    langfuse_host: AnyHttpUrl | None = None
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def _langfuse_has_all_it_needs(self) -> Self:
+        """``ValueError`` naming each missing variable (``TRACER=langfuse needs LANGFUSE_HOST, ...``)."""
+        raise NotImplementedError
+
+    def project(self) -> LangfuseProject | None:
+        """``None`` with ``TRACER=off``: the one place that decides, so no caller tells the modes apart."""
+        raise NotImplementedError
+
+
+def trace_openai(project: LangfuseProject) -> Callable[[], None]:
+    """Have Langfuse's drop-in trace every OpenAI client call of this process; answers what sends the rest of the
+    traces (call it at shutdown, or the last ones are lost). Moved from PR 2's ``models.openai_compatible._trace_to``.
+
+    Imported here and not above: the import alone replaces the OpenAI client's methods, also where tracing is off."""
+    import langfuse.openai  # noqa: F401
+    from langfuse import Langfuse
+
+    logging.getLogger("langfuse").addFilter(_holds_no_reply)
+    return Langfuse(
+        base_url=project.host, public_key=project.public_key, secret_key=project.secret_key.get_secret_value()
+    ).shutdown
+
+
+def _holds_no_reply(record: logging.LogRecord) -> bool:
+    """The drop-in logs a failed call as the exception itself, with what the endpoint said; the models adapter logs it
+    without."""
+    return not isinstance(record.msg, Exception)
