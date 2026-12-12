@@ -171,13 +171,14 @@ services:
       STORY_DESK_JUDGE_MODEL: ${JUDGE_MODEL:-stub}
       STORY_DESK_EMBED_MODEL: ${EMBED_MODEL:-stub}
       STORY_DESK_MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-}
-      STORY_DESK_NEAREST_K: ${NEAREST_K:-}
+      STORY_DESK_CANDIDATE_LIMIT: ${CANDIDATE_LIMIT:-}
       STORY_DESK_MAX_DISTANCE: ${MAX_DISTANCE:-}
+      STORY_DESK_EXAMPLE_LIMIT: ${EXAMPLE_LIMIT:-}
       # `langfuse` sends every call there whole, the sources' texts included, and needs the three below.
-      STORY_DESK_TRACING: ${TRACING:-off}
-      STORY_DESK_LANGFUSE_HOST: ${LANGFUSE_HOST:-}
-      STORY_DESK_LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
-      STORY_DESK_LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      TRACER: ${TRACER:-off}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
     networks: [events, data, models]
     depends_on:
       story-desk-migrate: { condition: service_completed_successfully }

@@ -3,14 +3,16 @@
 Every reading is built the same way wherever it is built (Story desk placing, the store eval, a bundle's examples), so
 one reading of one text is one case everywhere: normalising happens at construction, never at a call site."""
 
+import json
 from typing import Annotated, Final, Literal, NewType
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from checked_line.pruning import readable
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
-from primitives.fingerprint import Fingerprint
+from primitives.fingerprint import Fingerprint, fingerprint_of
 
 SubjectId = NewType("SubjectId", UUID)
 """A subject Story desk holds (UUIDv7, minted by Story desk). The judge only ever names one it was offered."""
@@ -36,6 +38,17 @@ EMBEDDED_CHARACTERS: Final = 4_000
 _FROZEN: Final = ConfigDict(frozen=True, extra="forbid")
 
 
+def canonical_json(data: object) -> bytes:
+    """The one canonical JSON of the package: sorted keys, two-space indent, UTF-8 as written, a final line end. What a
+    bundle's files hold, and what a description's and an example set's fingerprints are taken of."""
+    return (json.dumps(data, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def _judged(text: UntrustedText) -> str:
+    """What a reader can see of ``text``, cut at :data:`JUDGED_CHARACTERS`."""
+    return readable(text)[:JUDGED_CHARACTERS].strip()
+
+
 class ReportReading(BaseModel):
     """One item revision as the judge reads it.
 
@@ -57,12 +70,14 @@ class ReportReading(BaseModel):
     @field_validator("titles")
     @classmethod
     def _titles_pruned(cls, titles: tuple[UntrustedText, ...]) -> tuple[UntrustedText, ...]:
-        raise NotImplementedError
+        kept = dict.fromkeys(shown for title in titles if (shown := _judged(title)))
+        return tuple(UntrustedText(title) for title in kept)
 
     @field_validator("text")
     @classmethod
     def _text_pruned(cls, text: UntrustedText | None) -> UntrustedText | None:
-        raise NotImplementedError
+        shown = None if text is None else _judged(text)
+        return UntrustedText(shown) if shown else None
 
 
 class KnownSubject(BaseModel):
@@ -102,7 +117,7 @@ class StoryDescription(BaseModel):
     @property
     def fingerprint(self) -> Fingerprint:
         """Of its canonical JSON: a placement record names the descriptions it showed the judge by this."""
-        raise NotImplementedError
+        return fingerprint_of(canonical_json(self.model_dump(mode="json")))
 
 
 class SubjectReading(BaseModel):
@@ -150,10 +165,12 @@ class GradedPair(BaseModel):
 def meaning_text(reading: Reading) -> UntrustedText:
     """The one rule for what is embedded: a report's titles then its text, a story's lead's; cut at
     :data:`EMBEDDED_CHARACTERS`. Empty for a reading that says nothing."""
-    raise NotImplementedError
+    report = reading.lead if isinstance(reading, StoryReading) else reading
+    said = (*report.titles, *(() if report.text is None else (report.text,)))
+    return UntrustedText("\n".join(each.untrusted_str() for each in said)[:EMBEDDED_CHARACTERS].strip())
 
 
 def reading_fingerprint(reading: Reading) -> Fingerprint:
     """Of :func:`meaning_text`: two readings that embed alike are one case (the vectors cache key; the picker's "never
     the case itself")."""
-    raise NotImplementedError
+    return fingerprint_of(meaning_text(reading).untrusted_str().encode())

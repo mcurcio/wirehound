@@ -148,6 +148,8 @@ TASK = JudgeTask(
         "summary": (line("One"), line("Two")),
         "seen": datetime(2026, 1, 2, tzinfo=UTC),
         "offered": STORIES,
+        "candidates": ({"id": STORIES[0], "lead": {"titles": (UntrustedText(TITLE + HIDDEN),), "readable": True}},),
+        "occurrence": None,
     },
     answer=Answer,
     about={"item": "item-1", "held_story": "story-1"},
@@ -189,6 +191,8 @@ async def test_a_judgement_is_asked_as_data_and_answered_checked(models: OpenAIC
         "summary": ["One", "Two"],
         "seen": "2026-01-02T00:00:00+00:00",
         "offered": [str(story) for story in STORIES],
+        "candidates": [{"id": str(STORIES[0]), "lead": {"titles": [TITLE], "readable": True}}],
+        "occurrence": None,
     }
     assert "item-1" not in json.dumps(sent)
 

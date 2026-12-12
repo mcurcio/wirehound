@@ -203,18 +203,25 @@ def _answer[A: BaseModel](reply: ChatCompletion, answer: type[A]) -> Result[A, M
 
 
 def _data_block(data: Mapping[str, JudgeDatum]) -> str:
-    """JSON, so a text ends where its quotes end and cannot pose as another field."""
+    """JSON, so a text ends where its quotes end and cannot pose as another field; nested data stays nested."""
     return json.dumps({name: _datum(datum) for name, datum in data.items()}, ensure_ascii=False, indent=1)
 
 
-def _datum(datum: JudgeDatum) -> str | list[str]:
+type _Json = str | bool | list[_Json] | dict[str, _Json] | None
+
+
+def _datum(datum: JudgeDatum) -> _Json:
     match datum:
         case UntrustedText():
             return readable(datum)
+        case bool() | None:
+            return datum
         case datetime():
             return datum.isoformat()
         case tuple():
-            return [str(each) for each in datum]
+            return [_datum(each) for each in datum]
+        case Mapping():
+            return {name: _datum(each) for name, each in datum.items()}
         case _:
             return str(datum)
 

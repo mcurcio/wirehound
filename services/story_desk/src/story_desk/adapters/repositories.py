@@ -2,34 +2,59 @@
 log, the judge versions), the held items and when the models last answered. Every rule that lives in SQL is tested on
 Postgres only; no fake repeats it."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
+from checked_line.pruning import readable
 from checked_line.untrusted import UntrustedText, storable
-from contracts.ids import ItemId, StoryId
-from contracts.internal.events import ItemEvidence, ItemSeen
+from contracts.ids import Host, ItemId, SourceId, StoryId
+from contracts.internal.events import ItemEvidence, ItemSeen, Member
+from contracts.published import Lead
+from models.port import Vector
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.audit import restamped
+from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
+from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 from primitives.fingerprint import Fingerprint
-from sameness.readings import StoryReading, SubjectChoice, SubjectId, SubjectReading
-from sameness.version import JudgeVersion, VersionFingerprint
+from sameness.readings import (
+    KnownSubject,
+    NewSubject,
+    ReportReading,
+    StoryDescription,
+    StoryReading,
+    SubjectChoice,
+    SubjectId,
+    SubjectName,
+    SubjectReading,
+)
+from sameness.version import JudgeVersion, VersionFingerprint, as_json
 from story_desk.adapters.finder import FinderSettings, TablesFinder
 from story_desk.adapters.tables import (
     SHARED,
     HeldEvidenceRow,
     HeldSightingRow,
+    JudgeVersionRow,
+    MemberRow,
     ModelAnswersRow,
+    PlacementRow,
+    ReadingVectorRow,
+    StoryRow,
+    StorySubjectRow,
+    SubjectAliasRow,
+    SubjectRow,
+    VersionInForceRow,
 )
-from story_desk.domain.placement import PlacementRecord
-from story_desk.domain.story import Story
+from story_desk.domain.placement import Founded, PlacementRecord
+from story_desk.domain.story import Story, reading_of
 from story_desk.ports import ReadyItem
 
 _LINE: Final = TypeAdapter(CheckedLine)
@@ -81,7 +106,30 @@ class SqlHeldItems:
     async def ready(self, item_id: ItemId, *, arriving: ItemSeen | ItemEvidence | None = None) -> ReadyItem | None:
         """``story_desk.ports.HeldItemRepository.ready``; the lost check joins the shared ``waiting_work`` table on
         ``ItemRevisionRef.subject``."""
-        raise NotImplementedError
+        rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
+        read = [rechecked(f"sighting {row.read_id} of item {item_id}", partial(_sighting, row)) for row in rows]
+        sightings = [sighting for sighting in read if sighting is not None]
+        evidence = [
+            _evidence(row)
+            for row in await self._session.scalars(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
+        ]
+        match arriving:
+            case ItemSeen():
+                sightings.append(arriving)
+            case ItemEvidence():
+                evidence.append(arriving)
+            case None:
+                pass
+        item = ReadyItem.of(sightings, evidence)
+        if item is None:
+            return None
+        waiting = SHARED.waiting_work.c
+        placed = select(func.max(MemberRow.revision)).where(MemberRow.item_id == item_id).scalar_subquery()
+        lost = exists().where(waiting.subject == item.revision.subject, waiting.lost)
+        in_a_story, given_up = (await self._session.execute(select(placed, lost))).one()
+        if given_up or (in_a_story is not None and in_a_story >= item.evidence.revision):
+            return None
+        return item
 
 
 def _stored(text: UntrustedText | None) -> str | None:
@@ -124,34 +172,171 @@ class SqlStories:
     version = over``, or ``INSERT ... ON CONFLICT DO NOTHING``), then the members and subject links that changed."""
 
     def __init__(self, session: AsyncSession) -> None:
-        raise NotImplementedError
+        self._session = session
 
     async def story_of_item(self, item_id: ItemId) -> StoryId | None:
-        raise NotImplementedError
+        held = (
+            select(MemberRow.story_id).where(MemberRow.item_id == item_id).order_by(MemberRow.revision.desc()).limit(1)
+        )
+        story_id = (await self._session.execute(held)).scalar_one_or_none()
+        return None if story_id is None else StoryId(story_id)
 
     async def get(self, story_id: StoryId) -> Story | None:
-        raise NotImplementedError
+        # Read afresh each time: the session would hand out the row it knows, which another transaction may have moved.
+        held = select(StoryRow).where(StoryRow.story_id == story_id).execution_options(populate_existing=True)
+        row = (await self._session.scalars(held)).one_or_none()
+        if row is None:
+            return None
+        about = await self._session.scalars(
+            select(StorySubjectRow.subject_id)
+            .where(StorySubjectRow.story_id == story_id)
+            .order_by(StorySubjectRow.created_at, StorySubjectRow.subject_id)
+        )
+        subjects = tuple(SubjectId(each) for each in about)
+        return rechecked(f"story {story_id}", lambda: _story(row, subjects))
 
     async def readings(self, story_ids: Sequence[StoryId]) -> tuple[StoryReading, ...]:
-        raise NotImplementedError
+        stories = [story for story_id in story_ids if (story := await self.get(story_id)) is not None]
+        named = {subject for story in stories for subject in story.subjects}
+        names = await _names(self._session, named)
+        return tuple(reading_of(story, names) for story in stories)
 
     async def save(self, story: Story, *, over: int | None) -> Literal["saved", "moved"]:
-        raise NotImplementedError
+        row = StoryRow
+        values = {
+            "version": story.version,
+            "follows": story.follows,
+            "description": story.description.model_dump(mode="json"),
+            "lead_reading": story.lead_reading.model_dump(mode="json"),
+            "headline": story.headline,
+            "summary": list(story.summary),
+            "lead": story.lead.model_dump(mode="json"),
+            "lead_item_id": story.lead_item_id,
+            "first_seen": story.first_seen,
+            "last_seen": story.last_seen,
+        }
+        written = await self._session.execute(
+            insert(row).values(story_id=story.story_id, **values).on_conflict_do_nothing().returning(row.story_id)
+            if over is None
+            else update(row)
+            .where(row.story_id == story.story_id, row.version == over)
+            .values(**values)
+            .returning(row.story_id)
+            .execution_options(synchronize_session=False)
+        )
+        if written.scalar_one_or_none() is None:
+            return "moved"
+        known = select(MemberRow.item_id, MemberRow.revision).where(MemberRow.story_id == story.story_id)
+        held = {row.item_id: row.revision for row in await self._session.execute(known)}
+        for member in story.members:
+            if held.get(member.item_id) != member.revision:
+                await self._put_member(story.story_id, member)
+        for subject in story.subjects:  # one row a statement: the audit stamps go with each
+            await self._session.execute(
+                insert(StorySubjectRow).values(story_id=story.story_id, subject_id=subject).on_conflict_do_nothing()
+            )
+        return "saved"
+
+    async def _put_member(self, story_id: StoryId, member: Member) -> None:
+        put = insert(MemberRow).values(
+            story_id=story_id,
+            item_id=member.item_id,
+            revision=member.revision,
+            readable=member.readable,
+            source_id=member.source_id,
+            publisher=member.publisher,
+            link=member.link,
+        )
+        said = {name: put.excluded[name] for name in ("revision", "readable")}
+        await self._session.execute(
+            put.on_conflict_do_update(
+                index_elements=[MemberRow.story_id, MemberRow.item_id], set_=said | restamped(put)
+            )
+        )
+
+
+def _story(row: StoryRow, subjects: tuple[SubjectId, ...]) -> Story:
+    return Story(
+        story_id=StoryId(row.story_id),
+        version=row.version,
+        follows=None if row.follows is None else StoryId(row.follows),
+        description=StoryDescription.model_validate(row.description),
+        subjects=subjects,
+        lead_reading=ReportReading.model_validate(row.lead_reading),
+        headline=_LINE.validate_python(row.headline),
+        summary=tuple(_LINE.validate_python(line) for line in row.summary),
+        lead=Lead.model_validate(row.lead),
+        lead_item_id=ItemId(row.lead_item_id),
+        members=tuple(
+            Member(
+                item_id=ItemId(member.item_id),
+                revision=member.revision,
+                readable=member.readable,
+                source_id=SourceId(member.source_id),
+                publisher=Host(member.publisher),
+                link=_LINK.validate_python(member.link),
+            )
+            for member in row.members
+        ),
+        first_seen=row.first_seen,
+        last_seen=row.last_seen,
+    )
+
+
+async def _names(session: AsyncSession, subject_ids: set[SubjectId]) -> Mapping[SubjectId, SubjectName]:
+    if not subject_ids:
+        return {}
+    held = await session.execute(
+        select(SubjectRow.subject_id, SubjectRow.name).where(SubjectRow.subject_id.in_(subject_ids))
+    )
+    return {SubjectId(subject_id): UntrustedText(name) for subject_id, name in held}
 
 
 class SqlSubjects:
-    """Satisfies ``story_desk.ports.SubjectRepository``."""
+    """Satisfies ``story_desk.ports.SubjectRepository``. Names and aliases are kept as a reader sees them
+    (``checked_line.pruning.readable``)."""
 
     def __init__(self, session: AsyncSession) -> None:
-        raise NotImplementedError
+        self._session = session
 
     async def readings(self, subject_ids: Sequence[SubjectId]) -> tuple[SubjectReading, ...]:
-        raise NotImplementedError
+        if not subject_ids:
+            return ()
+        names = await _names(self._session, set(subject_ids))
+        aliases: dict[SubjectId, list[SubjectName]] = {}
+        held = await self._session.execute(
+            select(SubjectAliasRow.subject_id, SubjectAliasRow.alias)
+            .where(SubjectAliasRow.subject_id.in_(subject_ids))
+            .order_by(SubjectAliasRow.created_at, SubjectAliasRow.alias)
+        )
+        for subject_id, alias in held:
+            aliases.setdefault(SubjectId(subject_id), []).append(UntrustedText(alias))
+        return tuple(
+            SubjectReading(subject_id=subject, name=names[subject], aliases=tuple(aliases.get(subject, ())))
+            for subject in dict.fromkeys(subject_ids)
+            if subject in names
+        )
 
     async def apply(
         self, choices: Sequence[SubjectChoice], *, under: Fingerprint, new_id: Callable[[], SubjectId]
     ) -> tuple[SubjectId, ...]:
-        raise NotImplementedError
+        named: list[SubjectId] = []
+        for choice in choices:
+            match choice:
+                case NewSubject(name=name):
+                    subject = new_id()
+                    await self._session.execute(
+                        insert(SubjectRow).values(subject_id=subject, name=readable(name), named_under=under)
+                    )
+                case KnownSubject(subject_id=subject, alias=alias):
+                    if alias is not None and (said := readable(alias)):
+                        await self._session.execute(
+                            insert(SubjectAliasRow)
+                            .values(subject_id=subject, alias=said, added_under=under)
+                            .on_conflict_do_nothing()
+                        )
+            named.append(subject)
+        return tuple(dict.fromkeys(named))
 
 
 _PLACING: Final = (0x6E65_7773, 1)
@@ -163,30 +348,97 @@ class SqlPlacementLog:
     """Satisfies ``story_desk.ports.PlacementLog``: ``placements``, insert only."""
 
     def __init__(self, session: AsyncSession) -> None:
-        raise NotImplementedError
+        self._session = session
 
     async def one_at_a_time(self) -> None:
         """``pg_advisory_xact_lock`` on :data:`_PLACING`."""
-        raise NotImplementedError
+        await self._session.execute(select(func.pg_advisory_xact_lock(*_PLACING)))
 
     async def append(self, record: PlacementRecord) -> Literal["added", "held"]:
-        raise NotImplementedError
+        outcome = record.outcome
+        founded = isinstance(outcome, Founded)
+        added = await self._session.execute(
+            insert(PlacementRow)
+            .values(
+                placement_id=record.placement_id,
+                item_id=record.report.item_id,
+                revision=record.report.revision,
+                outcome="founded" if founded else "joined",
+                story_id=outcome.story_id,
+                follows=outcome.follows if isinstance(outcome, Founded) else None,
+                cause=record.cause,
+                judge_prompt=record.judge.prompt,
+                judge_model=record.judge.model,
+                judge_version=record.version.version,
+                guide=record.version.guide,
+                example_set=record.version.examples,
+                examples_read=list(record.examples_read),
+                finder=record.finder.version,
+                finder_mark=record.finder.mark,
+                offered_stories=[str(story) for story in record.offered.stories],
+                offered_subjects=[str(subject) for subject in record.offered.subjects],
+                offered_descriptions=list(record.offered.descriptions),
+                subjects=[choice.model_dump(mode="json") for choice in record.subjects],
+            )
+            .on_conflict_do_nothing(index_elements=[PlacementRow.placement_id])
+            .returning(PlacementRow.placement_id)
+        )
+        return "held" if added.scalar_one_or_none() is None else "added"
 
     async def is_empty(self) -> bool:
-        raise NotImplementedError
+        return not await self._session.scalar(select(exists().select_from(PlacementRow)))
 
 
 class SqlJudgeVersions:
     """Satisfies ``story_desk.ports.JudgeVersions``: ``judge_versions`` and ``versions_in_force``, insert only."""
 
     def __init__(self, session: AsyncSession) -> None:
-        raise NotImplementedError
+        self._session = session
 
     async def archive(self, version: JudgeVersion) -> Literal["added", "held"]:
-        raise NotImplementedError
+        evidence = None if version.evidence is None else version.evidence.model_dump(mode="json")
+        added = await self._session.execute(
+            insert(JudgeVersionRow)
+            .values(
+                fingerprint=version.fingerprint,
+                guide=version.guide.text,
+                guide_fingerprint=version.guide.fingerprint,
+                examples=as_json(version.examples.pairs),
+                examples_fingerprint=version.examples.fingerprint,
+                parent=version.parent,
+                evidence=evidence,
+            )
+            .on_conflict_do_nothing()
+            .returning(JudgeVersionRow.fingerprint)
+        )
+        return "held" if added.scalar_one_or_none() is None else "added"
 
     async def put_in_force(self, version: VersionFingerprint) -> None:
-        raise NotImplementedError
+        await self._session.execute(insert(VersionInForceRow).values(fingerprint=version))
+
+
+class SqlReadingVectors:
+    """The reading-vectors cache (``reading_vectors``): by model and reading fingerprint. Not a port: only
+    ``adapters.vectors.CachedReadingVectors`` reads and writes it, behind ``sameness.examples.ReadingVectors``."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def held(self, model: str, readings: Sequence[Fingerprint]) -> dict[Fingerprint, Vector]:
+        row = ReadingVectorRow
+        found = await self._session.execute(
+            select(row.reading, row.vector).where(row.model == model, row.reading.in_(readings))
+        )
+        return {Fingerprint(reading): tuple(float(each) for each in vector) for reading, vector in found}
+
+    async def keep(self, model: str, vectors: Mapping[Fingerprint, Vector]) -> None:
+        """A row stored meanwhile by another call is left as it is."""
+        for reading, vector in vectors.items():  # one row a statement: the audit stamps go with each
+            await self._session.execute(
+                insert(ReadingVectorRow)
+                .values(model=model, reading=reading, vector=list(vector))
+                .on_conflict_do_nothing()
+            )
 
 
 class SqlModelAnswers:
@@ -211,40 +463,54 @@ class SqlStoryDeskScope:
     """Satisfies ``story_desk.ports.StoryDeskScope`` on one session."""
 
     def __init__(self, session: AsyncSession, *, waiting_max_attempts: int, finder: FinderSettings) -> None:
-        raise NotImplementedError
+        self._replies = SqlStoredReplies(session, SHARED)
+        self._held = SqlHeldItems(session)
+        self._stories = SqlStories(session)
+        self._subjects = SqlSubjects(session)
+        self._placements = SqlPlacementLog(session)
+        self._versions = SqlJudgeVersions(session)
+        self._finder = TablesFinder(session, finder)
+        self._waiting = SqlWaitingWork(session, SHARED, max_attempts=waiting_max_attempts)
+        self._answers = SqlModelAnswers(session)
+        self._reading_vectors = SqlReadingVectors(session)
 
     @property
     def replies(self) -> StoredReplies:
-        raise NotImplementedError
+        return self._replies
 
     @property
     def held(self) -> SqlHeldItems:
-        raise NotImplementedError
+        return self._held
 
     @property
     def stories(self) -> SqlStories:
-        raise NotImplementedError
+        return self._stories
 
     @property
     def subjects(self) -> SqlSubjects:
-        raise NotImplementedError
+        return self._subjects
 
     @property
     def placements(self) -> SqlPlacementLog:
-        raise NotImplementedError
+        return self._placements
 
     @property
     def versions(self) -> SqlJudgeVersions:
-        raise NotImplementedError
+        return self._versions
 
     @property
     def finder(self) -> TablesFinder:
-        raise NotImplementedError
+        return self._finder
 
     @property
     def waiting(self) -> WaitingWork:
-        raise NotImplementedError
+        return self._waiting
 
     @property
     def answers(self) -> SqlModelAnswers:
-        raise NotImplementedError
+        return self._answers
+
+    @property
+    def reading_vectors(self) -> SqlReadingVectors:
+        """Not part of ``StoryDeskScope``: the cache behind ``CachedReadingVectors`` only."""
+        return self._reading_vectors

@@ -10,6 +10,9 @@ from typing import final
 from models.port import ModelPort, PromptRef
 from primitives.fingerprint import Fingerprint
 from primitives.result import Result
+from sameness.compare import ask_compare
+from sameness.describe import ask_describe
+from sameness.place import ask_place
 from sameness.readings import StoryDescription
 from sameness.tasks import CompareTask, Comparison, DescribeTask, JudgeError, PlaceTask, Verdict
 
@@ -40,20 +43,22 @@ class JudgeSetup:
 class SamenessJudge:
     def __init__(self, *, models: ModelPort, mechanics: Mechanics, judge_model: str) -> None:
         """``judge_model`` is the name the models adapter asks for; it is only recorded here (``setup``)."""
-        raise NotImplementedError
+        self._models = models
+        self._mechanics = mechanics
+        self._setup = JudgeSetup(prompt=Fingerprint(mechanics.place.version), model=judge_model)
 
     @property
     def setup(self) -> JudgeSetup:
-        raise NotImplementedError
+        return self._setup
 
     async def place(self, task: PlaceTask) -> Result[Verdict, JudgeError]:
         """``sameness.place.ask_place``."""
-        raise NotImplementedError
+        return await ask_place(self._models, self._mechanics.place, task)
 
     async def describe(self, task: DescribeTask) -> Result[StoryDescription, JudgeError]:
         """``sameness.describe.ask_describe``."""
-        raise NotImplementedError
+        return await ask_describe(self._models, self._mechanics.describe, task)
 
     async def compare(self, task: CompareTask) -> Result[Comparison, JudgeError]:
         """``sameness.compare.ask_compare``."""
-        raise NotImplementedError
+        return await ask_compare(self._models, self._mechanics.compare, task)

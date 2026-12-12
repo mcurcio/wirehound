@@ -1,0 +1,197 @@
+"""The tracer: real item revisions through Story desk on the sameness judge, its records on Postgres, one at a time."""
+
+from typing import TYPE_CHECKING, Any, cast
+from uuid import UUID
+
+import pytest
+from sqlalchemy import select
+
+from checked_line.untrusted import UntrustedText
+from contracts.ids import StoryId
+from events.handler import Stale
+from models.port import JudgeDatum
+from persistence.sqlalchemy.database import Database
+from sameness import files
+from sameness.place import NewAnswer, SameAnswer
+from sameness.readings import (
+    GradedPair,
+    KnownSubject,
+    NewSubject,
+    PairId,
+    ReportReading,
+    StoryDescription,
+    StoryReading,
+)
+from sameness.rendering import example_datum
+from sameness.version import ExampleSet, Guide, JudgeVersion
+from story_desk.adapters.tables import PlacementRow, SubjectAliasRow
+from story_desk.app.placing import Judged
+from story_desk.app.versions import take_up
+from story_desk.domain.identity import story_id_of
+from story_desk.ports import ReadyItem
+
+if TYPE_CHECKING:
+    from services.story_desk.tests.conftest import Desk, Kit, Units
+
+pytestmark = pytest.mark.anyio
+
+
+async def placements(database: Database) -> list[PlacementRow]:
+    async with database.sessions() as session:
+        return list(await session.scalars(select(PlacementRow).order_by(PlacementRow.position)))
+
+
+def _example(kit: "Kit") -> GradedPair:
+    lead = ReportReading(titles=(UntrustedText("Harbor DB 3.1 released"),), text=None, readable=False, seen=kit.now)
+    a = StoryReading(story_id=StoryId(UUID(int=1)), subjects=(), happening=UntrustedText("3.1 is out"), lead=lead)
+    return GradedPair(
+        pair_id=PairId("pair-1"), a=a, b=lead, grade="same-news", graded_by="a grader", graded_at=kit.now, source=None
+    )
+
+
+async def test_an_item_is_founded_and_joined_and_each_placement_is_recorded_whole(
+    database: Database, kit: "Kit"
+) -> None:
+    version = JudgeVersion(Guide("Same event, same news."), ExampleSet((_example(kit),)))
+    units: Units = kit.scopes(database)
+    await take_up(units, version)
+    plain, seen, evidence = kit.plain, kit.seen, kit.evidence
+
+    def judged(asked: dict[str, JudgeDatum]) -> SameAnswer | NewAnswer:
+        candidates = cast("list[dict[str, Any]]", plain(asked["candidates"]))
+        subjects = cast("list[dict[str, Any]]", plain(asked["subjects"]))
+        if not candidates:
+            return kit.founds().model_copy(update={"subjects": (NewSubject(name=UntrustedText("Quillmark")),)})
+        alias = KnownSubject(subject_id=subjects[0]["id"], alias=UntrustedText("QM"))
+        return SameAnswer(verdict="same", story_id=candidates[0]["id"], subjects=(alias,))
+
+    desk = kit.Desk(units, kit.Models(verdict=judged), version=version)
+    first, second = seen("one"), seen("two")
+    assert await desk.take(first) == [], "half an item is only held"
+    (founded,) = await desk.take(evidence("one", "Quillmark 4.2 released | Site", text="It is out."))
+
+    story = await desk.story_of(first.item_id)
+    assert story is not None
+    assert founded.story_id == story.story_id == story_id_of(first.item_id, 1, held=False)
+    assert story.description.happening == UntrustedText("Something happened")
+    assert story.description.written_under == version.guide.fingerprint
+    assert founded.headline == story.headline
+    (subject,) = story.subjects
+
+    (asked,) = desk.models.placed
+    assert plain(asked.data["examples"]) == [plain(example_datum(_example(kit)))]
+    (record,) = await placements(database)
+    assert asked.about["placement"] == str(record.placement_id), "the trace names the placement"
+    expected: dict[str, object] = {
+        "item_id": first.item_id,
+        "revision": 1,
+        "outcome": "founded",
+        "story_id": story.story_id,
+        "follows": None,
+        "cause": "arrived",
+        "judge_prompt": files.mechanics().place.version,
+        "judge_model": "judge-1",
+        "judge_version": version.fingerprint,
+        "guide": version.guide.fingerprint,
+        "example_set": version.examples.fingerprint,
+        "examples_read": ["pair-1"],
+        "finder": kit.finder.fingerprint,
+        "finder_mark": 0,
+        "offered_stories": [],
+        "offered_subjects": [],
+        "offered_descriptions": [],
+        "subjects": [{"kind": "new", "name": "Quillmark"}],
+    }
+    assert {name: getattr(record, name) for name in expected} == expected
+    assert record.created_by.startswith("story-desk/event:")
+
+    await desk.take(second)
+    (joined,) = await desk.take(evidence("two", "Quillmark ships 4.2 | Elsewhere", text="Out now."))
+    assert joined.story_id == story.story_id
+    assert {member.item_id for member in joined.members} == {first.item_id, second.item_id}
+    _, record = await placements(database)
+    expected |= {
+        "item_id": second.item_id,
+        "outcome": "joined",
+        "finder_mark": 1,
+        "offered_stories": [str(story.story_id)],
+        "offered_subjects": [str(subject)],
+        "offered_descriptions": [story.description.fingerprint],
+        "subjects": [{"kind": "known", "subject_id": str(subject), "alias": "QM"}],
+    }
+    assert {name: getattr(record, name) for name in expected} == expected
+    async with database.sessions() as session:
+        assert list(await session.scalars(select(SubjectAliasRow.alias))) == ["QM"]
+
+
+async def _ready(desk: "Desk", kit: "Kit", name: str) -> tuple[ReadyItem, StoryId | None]:
+    async def at(scope: Any) -> tuple[ReadyItem, StoryId | None]:
+        item = await scope.held.ready(kit.seen(name).item_id)
+        assert item is not None
+        return item, await scope.stories.story_of_item(item.item_id)
+
+    return await desk.look(at)
+
+
+async def test_two_near_duplicates_decided_together_end_in_one_story(
+    desk: "Desk", kit: "Kit", database: Database
+) -> None:
+    halves = [kit.evidence("one", "Basalt shuts its bridge"), kit.evidence("two", "Basalt shuts its bridge!")]
+    await desk.told(kit.seen("one"), kit.seen("two"))
+
+    async def hold(scope: Any) -> None:
+        for half in halves:
+            await scope.held.hold_evidence(half)
+
+    await desk.look(hold)
+    one = await desk.placing.decide(*await _ready(desk, kit, "one"))
+    two = await desk.placing.decide(*await _ready(desk, kit, "two"))
+    assert one.candidates.stories == two.candidates.stories == (), "neither saw the other"
+    assert isinstance(two.outcome, Judged)
+
+    founded = await desk.units.run(kit.operator, lambda scope: desk.placing.commit(scope, one))
+    assert not isinstance(founded, Stale)
+    stale = await desk.units.run(kit.operator, lambda scope: desk.placing.commit(scope, two))
+    assert isinstance(stale, Stale), "the finder would offer the first one's story now"
+
+    again = await desk.placing.decide(*await _ready(desk, kit, "two"))
+    assert again.candidates.stories == (founded[0].story_id,)
+    joined = await desk.units.run(kit.operator, lambda scope: desk.placing.commit(scope, again))
+    assert not isinstance(joined, Stale)
+    assert [story.story_id for story in joined] == [founded[0].story_id]
+    assert {row.story_id for row in await placements(database)} == {founded[0].story_id}
+
+
+async def test_a_held_items_new_revision_is_judged_with_its_story_and_joins_it(desk: "Desk", kit: "Kit") -> None:
+    plain, item = kit.plain, kit.seen("one")
+    (founded,) = await desk.told(item, kit.evidence("one", "Tarnfield CLI 1.8 released"))
+
+    def same_as_offered(asked: dict[str, JudgeDatum]) -> SameAnswer | NewAnswer:
+        (story,) = cast("list[dict[str, Any]]", plain(asked["candidates"]))
+        return SameAnswer(verdict="same", story_id=story["id"], subjects=())
+
+    desk.models.verdict = same_as_offered
+    await desk.take(kit.evidence("one", "Release notes moved", revision=2, text="Another text"))
+    asked = desk.models.placed[-1]
+    report = cast("dict[str, Any]", plain(asked.data["report"]))
+    assert report["titles"] == ["Release notes moved"]
+    story = await desk.story_of(item.item_id)
+    assert story is not None
+    assert story.story_id == founded.story_id, "offered though nothing near"
+    assert [(member.item_id, member.revision) for member in story.members] == [(item.item_id, 2)]
+
+
+async def test_a_new_revision_judged_new_follows_nothing_the_judge_did_not_name(desk: "Desk", kit: "Kit") -> None:
+    item = kit.seen("one")
+    (founded,) = await desk.told(item, kit.evidence("one", "Pinecrest poll, week 14"))
+    desk.models.verdict = lambda asked: kit.founds()
+    (second,) = await desk.take(kit.evidence("one", "Pinecrest poll, week 15", revision=2))
+    offered = cast("list[dict[str, Any]]", kit.plain(desk.models.placed[-1].data["candidates"]))
+    assert [story["id"] for story in offered] == [str(founded.story_id)], "the holding story is offered"
+    assert second.story_id == story_id_of(item.item_id, 2, held=True) != founded.story_id
+    assert second.follows is None, "no story follows another by its address"
+    held = await desk.story_of(item.item_id)
+    assert held is not None
+    assert held.description == StoryDescription(
+        subjects=(), happening=UntrustedText("Something happened"), written_under=kit.version.guide.fingerprint
+    )

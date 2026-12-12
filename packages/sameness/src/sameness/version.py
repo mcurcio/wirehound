@@ -5,13 +5,14 @@ Every fingerprint here is derived at construction from the content it names, so 
 disagree cannot be built. The evidence a version was tested by is carried, never part of its fingerprint."""
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Literal, NewType, final
 
 from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
 from contracts.ids import Url
-from primitives.fingerprint import Fingerprint
-from sameness.readings import GradedPair
+from primitives.fingerprint import Fingerprint, fingerprint_of, fingerprint_of_parts
+from sameness.readings import GradedPair, canonical_json
 
 VersionFingerprint = NewType("VersionFingerprint", Fingerprint)
 """A judge version's name: ``fingerprint_of_parts("guide", guide, "examples", examples)``. What an install names."""
@@ -31,7 +32,7 @@ class Guide:
     """Of ``text``'s UTF-8 bytes, exactly."""
 
     def __post_init__(self) -> None:
-        raise NotImplementedError
+        object.__setattr__(self, "fingerprint", fingerprint_of(self.text.encode()))
 
 
 @final
@@ -46,7 +47,12 @@ class ExampleSet:
     """Of the pairs' canonical JSON in ``pair_id`` order; ``"none"`` when there are none."""
 
     def __post_init__(self) -> None:
-        raise NotImplementedError
+        pairs = tuple(sorted(self.pairs, key=lambda pair: pair.pair_id))
+        if doubled := sorted({each.pair_id for each, after in pairwise(pairs) if each.pair_id == after.pair_id}):
+            raise ValueError(f"two graded pairs share an id: {', '.join(doubled)}")
+        object.__setattr__(self, "pairs", pairs)
+        fingerprint: ExamplesFingerprint = fingerprint_of(canonical_json(as_json(pairs))) if pairs else "none"
+        object.__setattr__(self, "fingerprint", fingerprint)
 
 
 class Evidence(BaseModel):
@@ -92,8 +98,20 @@ class JudgeVersion:
     fingerprint: VersionFingerprint = field(init=False)
 
     def __post_init__(self) -> None:
-        raise NotImplementedError
+        fingerprint = VersionFingerprint(
+            fingerprint_of_parts("guide", self.guide.fingerprint, "examples", self.examples.fingerprint)
+        )
+        if self.evidence is not None and self.evidence.computed_for != fingerprint:
+            raise ValueError(f"the evidence was computed for {self.evidence.computed_for}, not for {fingerprint}")
+        object.__setattr__(self, "fingerprint", fingerprint)
 
     @property
     def ref(self) -> JudgeVersionRef:
-        raise NotImplementedError
+        return JudgeVersionRef(
+            version=self.fingerprint, guide=self.guide.fingerprint, examples=self.examples.fingerprint
+        )
+
+
+def as_json(pairs: tuple[GradedPair, ...]) -> list[object]:
+    """The pairs as ``examples.json`` holds them (and the version archive): JSON values, in the order given."""
+    return [pair.model_dump(mode="json") for pair in pairs]

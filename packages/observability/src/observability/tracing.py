@@ -39,11 +39,21 @@ class TracingSettings(BaseSettings):
     @model_validator(mode="after")
     def _langfuse_has_all_it_needs(self) -> Self:
         """``ValueError`` naming each missing variable (``TRACER=langfuse needs LANGFUSE_HOST, ...``)."""
-        raise NotImplementedError
+        if self.tracer == "langfuse":
+            wanted = ("langfuse_host", "langfuse_public_key", "langfuse_secret_key")
+            if missing := [name.upper() for name in wanted if getattr(self, name) is None]:
+                raise ValueError(f"TRACER=langfuse needs {', '.join(missing)}")
+        return self
 
     def project(self) -> LangfuseProject | None:
         """``None`` with ``TRACER=off``: the one place that decides, so no caller tells the modes apart."""
-        raise NotImplementedError
+        if self.tracer == "off" or not (self.langfuse_host and self.langfuse_public_key and self.langfuse_secret_key):
+            return None
+        return LangfuseProject(
+            host=str(self.langfuse_host).rstrip("/"),
+            public_key=self.langfuse_public_key,
+            secret_key=self.langfuse_secret_key,
+        )
 
 
 def trace_openai(project: LangfuseProject) -> Callable[[], None]:

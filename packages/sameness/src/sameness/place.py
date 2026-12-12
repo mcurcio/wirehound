@@ -6,10 +6,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
-from models.port import ModelPort, PromptRef
-from primitives.result import Result
-from sameness.readings import SubjectChoice
-from sameness.tasks import JudgeError, PlaceTask, Verdict
+from models.port import JudgeTask, ModelPort, PromptRef
+from primitives.result import Err, Ok, Result
+from sameness.readings import KnownSubject, StoryDescription, SubjectChoice, SubjectId
+from sameness.rendering import example_datum, instructions, report_datum, story_datum, subject_datum
+from sameness.tasks import JudgeError, ModelFailed, New, NotOffered, PlaceTask, Same, Verdict
 
 
 class SameAnswer(BaseModel):
@@ -47,4 +48,43 @@ async def ask_place(models: ModelPort, prompt: PromptRef, task: PlaceTask) -> Re
     - a model failure: ``ModelFailed``.
 
     Asked even with no candidates and no subjects: the judge founds every story."""
-    raise NotImplementedError
+    asked = JudgeTask(
+        prompt=instructions(prompt, task.version.guide),
+        data={
+            "report": report_datum(task.report),
+            "candidates": tuple(story_datum(story) for story in task.candidates),
+            "subjects": tuple(subject_datum(subject) for subject in task.subjects),
+            "examples": tuple(example_datum(pair) for pair in task.examples),
+        },
+        answer=PlaceAnswer,
+        about={**task.about, "guide": task.version.guide.fingerprint, "version": task.version.fingerprint},
+    )
+    match await models.judge(asked):
+        case Err(error=error):
+            return Err(ModelFailed(error))
+        case Ok(value=place):
+            return _taken(place.answer, task)
+
+
+def _taken(answer: SameAnswer | NewAnswer, task: PlaceTask) -> Result[Verdict, JudgeError]:
+    stories = {story.story_id for story in task.candidates}
+    subjects = {subject.subject_id for subject in task.subjects}
+    named: tuple[StoryId | None, ...] = (answer.story_id,) if isinstance(answer, SameAnswer) else (answer.follows,)
+    unknown: list[StoryId | SubjectId] = [story for story in named if story is not None and story not in stories]
+    unknown += [
+        each.subject_id
+        for each in answer.subjects
+        if isinstance(each, KnownSubject) and each.subject_id not in subjects
+    ]
+    if unknown:
+        return Err(NotOffered(unknown[0]))
+    if isinstance(answer, SameAnswer):
+        return Ok(Same(story_id=answer.story_id, subjects=answer.subjects))
+    description = StoryDescription(
+        subjects=answer.subjects,
+        happening=answer.happening,
+        occurrence=answer.occurrence,
+        happened_at=answer.happened_at,
+        written_under=task.version.guide.fingerprint,
+    )
+    return Ok(New(description=description, follows=answer.follows))

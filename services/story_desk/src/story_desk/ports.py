@@ -17,7 +17,7 @@ from sameness.readings import ReportReading, StoryReading, SubjectChoice, Subjec
 from sameness.version import JudgeVersion, VersionFingerprint
 from story_desk.domain.placement import IndexMark, ItemRevisionRef, PlacementRecord
 from story_desk.domain.story import Story
-from story_desk.domain.titles import newest_title
+from story_desk.domain.titles import newest_title, titles_since
 
 
 @final
@@ -50,7 +50,15 @@ class ReadyItem:
     def reading(self) -> ReportReading:
         """What the judge reads of it: every title, the newest first (``titles.titles_since``); the page's text when it
         could be read, else the newest source title's excerpt; ``seen`` = ``last_sighted_at``."""
-        raise NotImplementedError
+        named = self.evidence.source_titles
+        newest = max(range(len(named)), key=lambda place: named[place].since, default=None)
+        excerpt = None if newest is None else self.excerpts[newest]
+        return ReportReading(
+            titles=tuple(title for _, title in titles_since(self.evidence)),
+            text=self.evidence.text if self.evidence.readable else excerpt,
+            readable=self.evidence.readable,
+            seen=self.last_sighted_at,
+        )
 
     @classmethod
     def of(cls, sightings: Sequence[ItemSeen], evidence: Sequence[ItemEvidence]) -> "ReadyItem | None":

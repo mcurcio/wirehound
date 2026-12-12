@@ -1,10 +1,11 @@
 """Stands in for a language model, so the stack runs without one: OpenAI's two routes, on the standard library alone.
 
 It reads no meaning, it compares the words of titles. ``POST /v1/embeddings``: a vector of the first line's words.
-``POST /v1/chat/completions``: the same story when a title and a headline share nearly all their words, a development
-when they share about half, otherwise new; and as the headline the first title. A word with a slash (``owner/name``)
-weighs most, so two repositories with one description stay apart. Good enough to see the parts work together, and for
-nothing else: point ``MODEL_BASE_URL`` at a real endpoint to have news judged."""
+``POST /v1/chat/completions``: where a report goes (``PlaceAnswer``): the same story when its title and a candidate
+lead's share nearly all their words, a new story that follows it when they share about half, otherwise a new story
+(what happened: the title); and as the headline the first title. A word with a slash (``owner/name``) weighs most, so
+two repositories with one description stay apart. Good enough to see the parts work together, and for nothing else:
+point ``MODEL_BASE_URL`` at a real endpoint to have news judged."""
 
 import json
 from http import HTTPStatus
@@ -36,14 +37,20 @@ def vector(text: str) -> list[float]:
     return made if any(made) else [1.0] * DIMENSIONS
 
 
-def same_story(data: dict[str, Any]) -> dict[str, Any]:
-    likeness = {story: shared(data.get("title_1", ""), data[f"story {story} headline"]) for story in data["offered"]}
-    likest = max(likeness, key=lambda story: likeness[story])
-    if likeness[likest] >= SAME:
-        return {"answer": {"verdict": "same", "story_id": likest}}
-    if likeness[likest] >= DEVELOPMENT:
-        return {"answer": {"verdict": "development", "follows": likest}}
-    return {"answer": {"verdict": "new"}}
+def first_title(report: dict[str, Any]) -> str:
+    titles = report.get("titles") or [""]
+    return str(titles[0])
+
+
+def place(data: dict[str, Any]) -> dict[str, Any]:
+    title = first_title(data["report"])
+    likeness = {story["id"]: shared(title, first_title(story["lead"])) for story in data["candidates"]}
+    likest = max(likeness, key=lambda story: likeness[story], default=None)
+    if likest is not None and likeness[likest] >= SAME:
+        return {"answer": {"verdict": "same", "story_id": likest, "subjects": []}}
+    follows = likest if likest is not None and likeness[likest] >= DEVELOPMENT else None
+    new = {"verdict": "new", "subjects": [], "happening": title, "occurrence": None, "happened_at": None}
+    return {"answer": new | {"follows": follows}}
 
 
 def headline(data: dict[str, Any]) -> dict[str, Any]:
@@ -51,7 +58,7 @@ def headline(data: dict[str, Any]) -> dict[str, Any]:
     return {"headline": data.get("title_1", ""), "summary": [start] if start else []}
 
 
-ANSWERS = {"SameStoryAnswer": same_story, "HeadlineAnswer": headline}
+ANSWERS = {"PlaceAnswer": place, "HeadlineAnswer": headline}
 
 
 class Model(BaseHTTPRequestHandler):

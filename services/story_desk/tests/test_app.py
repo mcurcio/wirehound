@@ -8,20 +8,23 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from pydantic import SecretStr
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 
 import story_desk
 from persistence.sqlalchemy.migrations import upgrade_to_head
 from persistence.testing.postgres import fresh_database
-from story_desk.adapters.tables import StoryDeskBase
-from story_desk.main import StoryDeskSettings, create_app
+from primitives.errors import UnusableFile
+from sameness import files
+from sameness.bundle import write_bundle
+from sameness.version import ExampleSet, Guide, JudgeVersion, VersionFingerprint
+from story_desk.adapters.tables import JudgeVersionRow, StoryDeskBase, VersionInForceRow
+from story_desk.main import StoryDeskSettings, bundle_fingerprint, create_app
 
 pytestmark = pytest.mark.anyio
 
 MIGRATIONS = Path(story_desk.__file__).parent / "migrations"
 
 
-@pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="S2.1: revision 0002 is redone")
 def test_the_revisions_make_the_mapped_tables() -> None:
     with fresh_database() as url:
         upgrade_to_head(url, MIGRATIONS)
@@ -46,7 +49,9 @@ def settings(url: SecretStr, **changes: object) -> StoryDeskSettings:
     return StoryDeskSettings(**given | changes)  # type: ignore[arg-type]
 
 
-@pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="S2.1: the app is rebuilt on sameness")
+@pytest.mark.xfail(
+    strict=True, raises=NotImplementedError, reason="app.failures.put_back is a sibling slice's, not S2.1's"
+)
 async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
     token = token_urlsafe(24)
     item = "ab" * 32
@@ -85,3 +90,54 @@ async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
     assert "story_desk_items_without_story 1.0\n" in metrics
     assert "story_desk_newest_story_timestamp_seconds 0.0\n" in metrics
     assert 'events_handled_total{outcome="handled",type="news.item.evidence.v1"}' in metrics
+
+
+def _write(directory: Path, version: JudgeVersion) -> None:
+    for name, content in write_bundle(version).items():
+        (directory / name).write_bytes(content)
+
+
+def test_the_shipped_default_bundle_is_the_version_it_names() -> None:
+    with fresh_database() as url:
+        assert settings(url).version().fingerprint == files.DEFAULT_VERSION
+
+
+def test_a_bundle_and_its_version_go_together() -> None:
+    with (
+        fresh_database() as url,
+        pytest.raises(ValueError, match="STORY_DESK_JUDGE_BUNDLE and STORY_DESK_JUDGE_VERSION"),
+    ):
+        settings(url, judge_bundle=Path("."))
+
+
+def test_a_bundle_not_the_version_named_stops_the_start_naming_its_own_fingerprint(tmp_path: Path) -> None:
+    version = JudgeVersion(Guide("Another guide."), ExampleSet(()))
+    _write(tmp_path, version)
+    assert bundle_fingerprint(tmp_path) == version.fingerprint
+    named = VersionFingerprint(files.DEFAULT_VERSION)
+    with fresh_database() as url, pytest.raises(UnusableFile) as refused:
+        create_app(settings(url, judge_bundle=tmp_path, judge_version=named))
+    assert str(tmp_path) in str(refused.value)
+    assert f"its fingerprint is {version.fingerprint}" in str(refused.value)
+
+
+async def test_each_start_archives_the_version_and_puts_it_in_force(tmp_path: Path) -> None:
+    version = JudgeVersion(Guide("Another guide."), ExampleSet(()))
+    _write(tmp_path, version)
+    with fresh_database() as url:
+        upgrade_to_head(url, MIGRATIONS)
+        for given in ({}, {"judge_bundle": tmp_path, "judge_version": version.fingerprint}, {}):
+            app = create_app(settings(url, **given))
+            async with app.router.lifespan_context(app):
+                pass
+        engine = create_engine(url.get_secret_value())
+        with engine.connect() as connection:
+            archived = set(connection.scalars(select(JudgeVersionRow.fingerprint)))
+            in_force = list(
+                connection.scalars(select(VersionInForceRow.fingerprint).order_by(VersionInForceRow.position))
+            )
+            started_by = set(connection.scalars(select(VersionInForceRow.created_by)))
+        engine.dispose()
+    assert archived == {files.DEFAULT_VERSION, version.fingerprint}
+    assert in_force == [files.DEFAULT_VERSION, version.fingerprint, files.DEFAULT_VERSION]
+    assert started_by == {"story-desk/command:start"}

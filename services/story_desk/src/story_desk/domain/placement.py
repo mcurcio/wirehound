@@ -30,12 +30,17 @@ class ItemRevisionRef:
     @property
     def subject(self) -> str:
         """``<item_id>/<revision>``: the waiting-work subject, so a new revision of an item starts its attempts anew."""
-        raise NotImplementedError
+        return f"{self.item_id}/{self.revision}"
 
     @classmethod
     def of_subject(cls, subject: str) -> Self:
         """The inverse of :attr:`subject`; ``ValueError`` for anything else."""
-        raise NotImplementedError
+        item_id, slash, revision = subject.rpartition("/")
+        if not (slash and item_id and revision.isascii() and revision.isdigit() and int(revision) >= 1):
+            raise ValueError(f"not an item revision: {subject!r}")
+        if str(int(revision)) != revision:
+            raise ValueError(f"not an item revision: {subject!r}")
+        return cls(ItemId(item_id), int(revision))
 
 
 @final
