@@ -12,6 +12,7 @@ from events.handler import Stale
 from models.port import Vector
 from persistence.ports import Actor, CommandCause, UnitOfWork
 from primitives.clock import Clock
+from primitives.fingerprint import Fingerprint
 from primitives.result import Err, Ok
 from sameness.examples import ReadingVectors, pick_examples
 from sameness.judge import SamenessJudge
@@ -84,6 +85,9 @@ class Decision:
     candidates: Candidates
     offered: tuple[StoryReading, ...]
     """What the judge was shown: the finder's stories and ``held_story``, as read from the records."""
+    descriptions: tuple[Fingerprint, ...]
+    """Each offered story's description fingerprint as the judge was shown it, in the order of ``offered``: read with
+    the readings, so the placement record names what was shown even when a placement changes a story meanwhile."""
     subjects: tuple[SubjectReading, ...]
     examples: tuple[PairId, ...]
     version: JudgeVersion
@@ -128,7 +132,7 @@ class Placing:
                 vector, failed = None, ModelFailed("malformed")
             case Err(error=error):
                 vector, failed = None, ModelFailed(error)
-        candidates, offered, subjects = await self._units.run(
+        candidates, offered, descriptions, subjects = await self._units.run(
             _READING, lambda scope: _offered(scope, report, vector, held_story)
         )
         pairs: tuple[GradedPair, ...] = ()
@@ -156,6 +160,7 @@ class Placing:
             vector=vector,
             candidates=candidates,
             offered=offered,
+            descriptions=descriptions,
             subjects=subjects,
             examples=tuple(pair.pair_id for pair in pairs),
             version=self._version,
@@ -223,12 +228,6 @@ class Placing:
     async def _carry_out(
         self, scope: StoryDeskScope, decision: Decision, item: ReadyItem, verdict: Verdict, words: StoryWords | None
     ) -> list[Story] | Stale:
-        descriptions = []
-        for story_id in (story.story_id for story in decision.offered):
-            shown = await scope.stories.get(story_id)
-            if shown is None:
-                return _STORY_MOVED
-            descriptions.append(shown.description.fingerprint)
         named = await scope.subjects.apply(
             verdict.subjects if isinstance(verdict, Same) else verdict.description.subjects,
             under=self._version.guide.fingerprint,
@@ -281,7 +280,7 @@ class Placing:
             offered=OfferedRef(
                 stories=tuple(story.story_id for story in decision.offered),
                 subjects=tuple(subject.subject_id for subject in decision.subjects),
-                descriptions=tuple(descriptions),
+                descriptions=decision.descriptions,
             ),
             subjects=verdict.subjects if isinstance(verdict, Same) else verdict.description.subjects,
         )
@@ -296,14 +295,20 @@ class Placing:
 
 async def _offered(
     scope: StoryDeskScope, report: ReportReading, vector: Vector | None, held_story: StoryId | None
-) -> tuple[Candidates, tuple[StoryReading, ...], tuple[SubjectReading, ...]]:
-    """The finder's answer, and what the judge reads of the stories it names (and of the one holding the item, always
-    offered) and of the subjects."""
+) -> tuple[Candidates, tuple[StoryReading, ...], tuple[Fingerprint, ...], tuple[SubjectReading, ...]]:
+    """The finder's answer, what the judge reads of the stories it names (and of the one holding the item, always
+    offered) with their descriptions' fingerprints, and what it reads of the subjects.
+
+    A reading and its fingerprint are read in one transaction, not one snapshot: in M1 a description is written once,
+    when its story is founded, so they agree. Whatever comes to rewrite descriptions (M4) must read both at once."""
     candidates = await scope.finder.candidates(report, vector)
     shown = list(candidates.stories)
     if held_story is not None and held_story not in shown:
         shown.append(held_story)
-    return candidates, await scope.stories.readings(shown), await scope.subjects.readings(candidates.subjects)
+    offered = await scope.stories.readings(shown)
+    stories = {story.story_id: story for story_id in shown if (story := await scope.stories.get(story_id)) is not None}
+    descriptions = tuple(stories[reading.story_id].description.fingerprint for reading in offered)
+    return candidates, offered, descriptions, await scope.subjects.readings(candidates.subjects)
 
 
 def _first_read(item: ReadyItem, story: Story) -> bool:

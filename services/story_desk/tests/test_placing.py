@@ -1,13 +1,17 @@
 """The tracer: real item revisions through Story desk on the sameness judge, its records on Postgres, one at a time."""
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from psycopg.errors import LockNotAvailable
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
+from contracts.internal.events import ItemEvidence, ItemSeen
 from events.handler import Stale
 from models.port import JudgeDatum
 from persistence.sqlalchemy.database import Database
@@ -24,10 +28,13 @@ from sameness.readings import (
 )
 from sameness.rendering import example_datum
 from sameness.version import ExampleSet, Guide, JudgeVersion
+from story_desk.adapters.repositories import SqlPlacementLog
 from story_desk.adapters.tables import PlacementRow, SubjectAliasRow
-from story_desk.app.placing import Judged
+from story_desk.app.placing import Decision, Judged
 from story_desk.app.versions import take_up
+from story_desk.domain.headline import ANY_ITEM_EVENT
 from story_desk.domain.identity import story_id_of
+from story_desk.domain.story import Story, next_version
 from story_desk.ports import ReadyItem
 
 if TYPE_CHECKING:
@@ -195,3 +202,84 @@ async def test_a_new_revision_judged_new_follows_nothing_the_judge_did_not_name(
     assert held.description == StoryDescription(
         subjects=(), happening=UntrustedText("Something happened"), written_under=kit.version.guide.fingerprint
     )
+
+
+async def _hold(desk: "Desk", *halves: ItemSeen | ItemEvidence) -> None:
+    async def hold(scope: Any) -> None:
+        for half in halves:
+            if isinstance(half, ItemSeen):
+                await scope.held.hold_sighting(half)
+            else:
+                await scope.held.hold_evidence(half)
+
+    await desk.look(hold)
+
+
+async def _commit(desk: "Desk", kit: "Kit", decision: Decision) -> list[Story] | Stale:
+    return await desk.units.run(kit.operator, lambda scope: desk.placing.commit(scope, decision))
+
+
+async def test_a_decision_is_stale_once_a_newer_revision_of_its_item_arrives(desk: "Desk", kit: "Kit") -> None:
+    await _hold(desk, kit.seen("one"), kit.evidence("one", "Larchmont opens a depot"))
+    decision = await desk.placing.decide(*await _ready(desk, kit, "one"))
+    await _hold(desk, kit.evidence("one", "Larchmont opens a depot, and a second", revision=2))
+    assert isinstance(await _commit(desk, kit, decision), Stale)
+    assert await desk.story_of(kit.seen("one").item_id) is None
+
+
+async def test_a_decision_is_stale_once_its_revision_is_given_up(desk: "Desk", kit: "Kit") -> None:
+    await _hold(desk, kit.seen("one"), kit.evidence("one", "Larchmont opens a depot"))
+    decision = await desk.placing.decide(*await _ready(desk, kit, "one"))
+    for _ in range(2):  # the desk's bound is 2 attempts
+        await desk.look(
+            lambda scope: scope.waiting.failed(decision.item.revision.subject, "judge-model-malformed", ANY_ITEM_EVENT)
+        )
+    assert isinstance(await _commit(desk, kit, decision), Stale)
+    assert await desk.story_of(kit.seen("one").item_id) is None
+
+
+async def test_a_decision_is_stale_once_another_story_holds_its_item(desk: "Desk", kit: "Kit") -> None:
+    (founded,) = await desk.told(kit.seen("one"), kit.evidence("one", "Tarnfield CLI 1.8 released"))
+    await _hold(desk, kit.evidence("one", "Tarnfield CLI 1.8 released, notes", revision=2))
+    item, held_story = await _ready(desk, kit, "one")
+    assert held_story == founded.story_id
+    decision = await desk.placing.decide(item, None)  # read before the first revision's placement committed
+    assert isinstance(await _commit(desk, kit, decision), Stale)
+
+
+async def test_the_record_names_the_descriptions_the_judge_was_shown(
+    desk: "Desk", kit: "Kit", database: Database
+) -> None:
+    (founded,) = await desk.told(kit.seen("one"), kit.evidence("one", "Basalt shuts its bridge"))
+    shown = await desk.story_of(kit.seen("one").item_id)
+    assert shown is not None
+    await _hold(desk, kit.seen("two"), kit.evidence("two", "Basalt shuts its bridge for good"))
+    decision = await desk.placing.decide(*await _ready(desk, kit, "two"))
+    assert [story.story_id for story in decision.offered] == [founded.story_id]
+
+    async def rewrite(scope: Any) -> None:  # as a later guide may rewrite a description
+        story = await scope.stories.get(founded.story_id)
+        description = story.description.model_copy(update={"happening": UntrustedText("Something else happened")})
+        moved = replace(story, description=description, version=next_version(story.version, kit.now))
+        assert await scope.stories.save(moved, over=story.version) == "saved"
+
+    await desk.look(rewrite)
+    joined = await _commit(desk, kit, decision)
+    assert not isinstance(joined, Stale)
+    _, record = await placements(database)
+    assert record.offered_descriptions == [shown.description.fingerprint], "as shown, not as found at commit"
+
+
+async def test_while_one_placement_commits_no_other_can(database: Database) -> None:
+    """``placements.one_at_a_time`` keeps a second transaction waiting until the first ends: without it, two commits
+    re-check their finders at once, see neither the other's story, and found two."""
+    async with database.sessions() as first, first.begin():
+        await SqlPlacementLog(first).one_at_a_time()
+        async with database.sessions() as second, second.begin():
+            await second.execute(text("SET LOCAL lock_timeout = '50ms'"))  # Postgres's own: a wait it gives up
+            with pytest.raises(DBAPIError) as waited:
+                await SqlPlacementLog(second).one_at_a_time()
+            assert isinstance(waited.value.orig, LockNotAvailable)
+    async with database.sessions() as after, after.begin():
+        await after.execute(text("SET LOCAL lock_timeout = '50ms'"))
+        await SqlPlacementLog(after).one_at_a_time()

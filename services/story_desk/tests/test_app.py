@@ -49,9 +49,6 @@ def settings(url: SecretStr, **changes: object) -> StoryDeskSettings:
     return StoryDeskSettings(**given | changes)  # type: ignore[arg-type]
 
 
-@pytest.mark.xfail(
-    strict=True, raises=NotImplementedError, reason="app.failures.put_back is a sibling slice's, not S2.1's"
-)
 async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
     token = token_urlsafe(24)
     item = "ab" * 32

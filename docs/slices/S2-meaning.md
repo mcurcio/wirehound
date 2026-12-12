@@ -389,13 +389,16 @@ async def drop(scope: StoryDeskScope, parked: Parked) -> None
 Mutation probes: `still_holds` always true (two near-duplicates make two stories); evidence folded into the version's
 fingerprint; `read_bundle` without its named check; `commit` without `placements.append`; `unsure` mapped to
 `same-news`; `written_under` from the parent's guide; a `follows` answered `same` counted as a split; `unavailable`
-counted as an attempt.
+counted as an attempt; each of `commit`'s three checks before the finder's (a lost or newer revision, another story
+holding the item); `one_at_a_time` without its lock; the offered descriptions read at commit.
 
 ## Open points
 
 - **Tracing keeps the full text.** S1's tracer port refused source text in a span by its type; that port is deleted,
   and `TRACER=langfuse` sends prompts and replies whole, the sources' texts included, so that online evaluations can
   grade what the judge saw and said.
+- **A record names no trace.** The trace names the placement (`about["placement"]`); the system page's `trace` field on
+  the placement record is not built.
 - **A lost revision** is given up rather than founding a story by its title. It still counts in
   `story_desk_items_without_story`.
 - **One commit at a time.** Placements commit under one lock, and the finder's query is run again inside it, rather
