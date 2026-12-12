@@ -22,7 +22,7 @@ out wrong or impossible, stop and say so in an issue or on the pull request: the
 | `Stale` | `apply`'s answer when what `prepare` read has changed: both run again |
 | to park | to keep an item that cannot be finished now as waiting work, with the event that resumes it (its trigger) |
 | period | the stretch of time in which a source is read once (S3) |
-| judge | a question to a language model with a fixed form of answer (S2) |
+| judge | a question to a language model with a fixed form of answer; the sameness judge decides which story an item belongs to (S2) |
 
 The interfaces are in the repository as compiling code; what is not built yet has bodies that `raise
 NotImplementedError`. A page lists the signatures, the module's docstrings carry the invariants. "interfaces §n" and
@@ -32,7 +32,7 @@ protocol.
 | Slice | What it delivers | Packages | After | Runs beside |
 |---|---|---|---|---|
 | [S1](S1-tracer.md) | Tracer: a tick to a feed entry, end to end, on real Bento and Kafka (built) | all (the tracer exception) | — | — |
-| [S2](S2-meaning.md) | Story desk places by meaning: model port, meaning index, judges, summaries, the feed that shows them, the command that measures the judgement | `models`, `observability`, `checked_line`, `persistence`, `story_desk`, `consumer_api`, `launcher`; every dependency | S1 | S3, R1, D1 |
+| [S2](S2-meaning.md) | Story desk places items with the sameness judge: model port, judge versions and their bundle, the placement log, the candidate finder, summaries, the feed that shows them, the store eval that measures the desk | `primitives`, `sameness`, `models`, `observability`, `checked_line`, `persistence`, `story_desk`, `consumer_api`, `launcher`; every dependency | S1 | S3, R1, D1 |
 | [S3](S3-sourcing-breadth.md) | Feed sources, article text, an age limit, a story for a page that cannot be read, reading a page again | `sourcing`, `fetcher`, one module of `contracts` | S1 | S2, R1, D1 |
 | [R1](R1-ci-release.md) | semantic-release with the image (CI's checks are in place) | repo root only | S1 | S2, S3, D1 |
 | [S4](S4-recovery.md) | Recover from a backup; stored replies clean up after themselves | `persistence`, each service's settings and one revision, `launcher` | S2, S3 | D1 |
@@ -50,8 +50,13 @@ D1's: a slice that makes a line of it untrue says so on its pull request.
 |---|---|
 | An address's id, and which parameters and fragments are part of it | `checked_line.link` |
 | When an address says something different: `ItemEvidence.revision` | `contracts.internal.events`, `sourcing.domain.items.revision_of` |
-| Which versions a title names, and when two titles cannot be the same news | `story_desk.domain.versions` |
-| A story's id, and a first text told from another one | `story_desk.domain.identity` |
+| Whether an item is the same news as a story, which story it follows, and what a story is about: the judge's alone | `sameness.place` (`SamenessJudge`) |
+| A judge version and its fingerprint | `sameness.version` |
+| The bundle a judge version is read from and written to | `sameness.bundle` |
+| Which graded pairs the judge is shown | `sameness.examples` |
+| Placing one item revision, for the service and the store eval alike | `story_desk.app.placing` |
+| When a failed placement is an attempt, and why it waits | `story_desk.domain.attempts` |
+| A story's id | `story_desk.domain.identity.story_id_of` |
 | A story's version | `story_desk.domain.story.next_version` |
 | What a receiver does with a field it does not know, and what a new field has to be | `contracts._wire.WireModel` |
 

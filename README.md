@@ -14,7 +14,7 @@ between Kafka and each service's `POST /v1/events` route. The services never spe
 
 | Path | Holds |
 |---|---|
-| `packages/` | shared code: the event contracts, the checked-line type, persistence, the event route, the model port, observability |
+| `packages/` | shared code: the event contracts, the checked-line type, persistence, the event route, the model port, observability, and `sameness`, the judge that decides which story an item belongs to |
 | `services/` | one directory per service: `domain/` (pure rules), `ports.py`, `app/` (handlers), `adapters/`, `main.py` |
 | `pipelines/` | the two Bento files: `hop.v1.yaml` (every service's hop) and `clock.v1.yaml` |
 | `src/launcher/` | the command line every service is started by |
@@ -59,6 +59,24 @@ runs without them takes the defaults, and an `up` then makes the containers agai
 
 This version reads GitHub Trending pages only; feeds come in a later one.
 
+**The language model.** Story desk asks a language model which story each item belongs to, and writes each story's
+headline and summary. Until `MODEL_BASE_URL` is set, `compose.yaml` runs `examples/model-stub` in its place, which
+compares the words of titles and judges no news. Any endpoint that speaks OpenAI's API will do:
+
+| Variable | Is | Example |
+|---|---|---|
+| `MODEL_BASE_URL` | the endpoint, up to and with its `/v1` | `https://models.example/v1` |
+| `MODEL_API_KEY` | its key | |
+| `JUDGE_MODEL` | the model that judges and writes headlines | `my-chat-model` |
+| `EMBED_MODEL` | the model that turns text into vectors | `my-embedding-model` |
+| `TRACER` | `langfuse` to send every model call to a Langfuse project, `off` (the default) for none | `langfuse` |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | that project; all three with `TRACER=langfuse` | `https://langfuse.example` |
+
+`compose.yaml` hands the first four to Story desk as `STORY_DESK_MODEL_BASE_URL` and so on (its full settings are
+below). **Tracing keeps everything:** with `TRACER=langfuse` each call is stored whole in that project, the
+instructions, the sources' titles and texts, and the model's reply, so that what the judge saw and said can be graded
+later. Choose where it goes with that in mind.
+
 **Restrict the Fetcher's network.** The Fetcher reads every address it is sent to and refuses none, and a page can send
 it on, by a redirect, to a private one. What it can reach is therefore yours to limit, with a firewall or a network
 policy: out to the public internet and a name server, in from Sourcing only. `compose.yaml` keeps it away from Kafka and
@@ -86,6 +104,58 @@ After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes 
 release the tables themselves can change, and `migrate` does not notice: start from empty ones, with `down --volumes`
 (below), or the services fail on a column that is missing.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.
+
+## Story desk's settings
+
+Run anywhere other than `compose.yaml`, Story desk reads these. Each is `STORY_DESK_` and the name, except the last
+five, which carry no prefix: every service of an install traces to one project.
+
+| Variable | Default | Is |
+|---|---|---|
+| `STORY_DESK_DATABASE_URL` | required | its Postgres database (with the `vector` extension, which only a superuser can create) |
+| `STORY_DESK_HOP_TOKEN` | required | what its hop sends to `POST /v1/events` |
+| `STORY_DESK_MODEL_BASE_URL`, `STORY_DESK_MODEL_API_KEY` | required | any endpoint that speaks OpenAI's API, up to and with its `/v1` |
+| `STORY_DESK_JUDGE_MODEL`, `STORY_DESK_EMBED_MODEL` | required | the judging model and the embedding model |
+| `STORY_DESK_MODEL_TIMEOUT_SECONDS` | `30` | for one model call |
+| `STORY_DESK_CANDIDATE_LIMIT` | `5` | stories offered to the judge by meaning, and as many more that share a subject with the item |
+| `STORY_DESK_MAX_DISTANCE` | `0.35` | a story farther than this (cosine distance) is not offered by meaning |
+| `STORY_DESK_EXAMPLE_LIMIT` | `4` | graded example pairs shown to the judge, the nearest first |
+| `STORY_DESK_JUDGE_BUNDLE`, `STORY_DESK_JUDGE_VERSION` | neither | a judge version bundle's directory, and the fingerprint it has to have (`judge-version`, below); both or neither. Neither: the bundle the project ships |
+| `STORY_DESK_WAITING_MAX_ATTEMPTS` | `5` | how often an item is tried before it is given up |
+| `TRACER` | `off` | `langfuse`: every model call, whole, to the project below |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | none | the Langfuse project; all three with `TRACER=langfuse` |
+| `STORE_EVAL_DATABASE_URL` | required by `store-eval` | an empty scratch database for `store-eval`, never Story desk's own |
+
+A setting that cannot be used stops the start, named by its variable, never with its value. Once stories have
+vectors, changing `STORY_DESK_EMBED_MODEL` stops it too, until the table `story_vectors` is emptied: vectors of two models
+cannot be compared, and older stories are then offered by their subjects only.
+
+**The judge version.** How the judge decides is a *judge version*: a guide (plain-text rules) and a set of graded
+example pairs, kept as a directory with `guide.md`, `examples.json` and `bundle.json`. The project ships one
+(`packages/sameness/src/sameness/default/`). To use your own, print its fingerprint and name both:
+
+```bash
+uv run wirehound judge-version /path/to/bundle     # prints sha256:...
+export STORY_DESK_JUDGE_BUNDLE=/path/to/bundle STORY_DESK_JUDGE_VERSION=sha256:...
+```
+
+Story desk refuses to start on a bundle whose fingerprint is not the one named, and says which one it has: an edited
+file cannot change the judge unnoticed. Every placement Story desk records names the version it was made under.
+
+**Measuring the desk.** `store-eval` places the seed cases the project ships (pairs of invented items, each `same`,
+`follows` or `new`) through the whole desk, with your models, on an empty scratch database, and prints each wrong join
+(news lost), each wrong split (news repeated), the totals, how often the right story was among those offered, and the
+model calls and seconds per item:
+
+```bash
+export STORE_EVAL_DATABASE_URL=postgresql+psycopg://user:password@localhost/scratch
+export STORY_DESK_MODEL_BASE_URL=... STORY_DESK_MODEL_API_KEY=... STORY_DESK_JUDGE_MODEL=... STORY_DESK_EMBED_MODEL=...
+uv run wirehound store-eval
+```
+
+It brings the scratch database to the current tables itself (create the `vector` extension there first, as for Story
+desk). It refuses a database that already holds placements, and stops when the models do not answer. Each case costs a few
+model calls, and its answer moves with the model: CI does not run it.
 
 ## Development
 
