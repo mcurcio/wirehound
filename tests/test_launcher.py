@@ -1,6 +1,12 @@
 """The command line, as an operator runs it."""
 
+import re
+import runpy
+import shutil
+from collections.abc import Iterator
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 import psycopg
@@ -9,6 +15,7 @@ from fastapi.testclient import TestClient
 
 import launcher
 from persistence.testing.postgres import fresh_database
+from sameness import files
 
 ROOT = Path(__file__).parents[1]
 EXAMPLES = ROOT / "examples"
@@ -18,12 +25,6 @@ MODEL_SETTINGS = {
     "STORY_DESK_JUDGE_MODEL": "judge-1",
     "STORY_DESK_EMBED_MODEL": "embed-1",
 }
-
-
-_STORY_DESK = pytest.param(
-    "story-desk",
-    marks=pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="S2.1: Story desk is rebuilt on sameness"),
-)
 
 
 @pytest.fixture
@@ -53,7 +54,7 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("settings")
-@pytest.mark.parametrize("service", ["sourcing", "fetcher", _STORY_DESK, "consumer-api"])
+@pytest.mark.parametrize("service", ["sourcing", "fetcher", "story-desk", "consumer-api"])
 def test_serve_runs_the_named_service(service: str, served: list[dict[str, Any]]) -> None:
     assert launcher.main(["serve", service, "--host", "192.0.2.1", "--port", "81"]) == 0
 
@@ -142,7 +143,7 @@ def test_an_unusable_file_is_told_in_one_line(
     assert "hunter" not in said
 
 
-@pytest.mark.parametrize("service", ["sourcing", _STORY_DESK, "consumer-api"])
+@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api"])
 def test_migrate_makes_the_tables_and_may_run_again(service: str, monkeypatch: pytest.MonkeyPatch) -> None:
     with fresh_database() as url:
         monkeypatch.setenv(f"{service.replace('-', '_').upper()}_DATABASE_URL", url.get_secret_value())
@@ -152,7 +153,7 @@ def test_migrate_makes_the_tables_and_may_run_again(service: str, monkeypatch: p
             assert connection.execute("SELECT to_regclass('stored_replies') IS NOT NULL").fetchone() == (True,)
 
 
-@pytest.mark.parametrize("service", ["sourcing", _STORY_DESK, "consumer-api"])
+@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api"])
 def test_prune_replies_forgets_the_old_ones(
     service: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -198,3 +199,99 @@ def test_a_bad_entry_is_told_with_its_line(tmp_path: Path, capsys: pytest.Captur
     assert launcher.main(["check-sources", str(listed)]) == 1
 
     assert capsys.readouterr().err.startswith(f"{listed}:2: ")
+
+
+@pytest.fixture
+def model_stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The model's stand-in of the example stack, and Story desk's model settings for it."""
+    stub = runpy.run_path(str(EXAMPLES / "model-stub/server.py"))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), stub["Model"])
+    Thread(target=server.serve_forever, daemon=True).start()
+    for setting, value in MODEL_SETTINGS.items():
+        monkeypatch.setenv(setting, value)
+    monkeypatch.setenv("STORY_DESK_MODEL_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    monkeypatch.delenv("TRACER", raising=False)
+    yield
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.usefixtures("model_stub")
+def test_store_eval_runs_every_shipped_case_on_a_scratch_store_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cases = files.seed_cases()
+    with fresh_database() as url:
+        monkeypatch.setenv("STORE_EVAL_DATABASE_URL", url.get_secret_value())
+        assert launcher.main(["store-eval"]) == 0
+        said = capsys.readouterr().out
+        assert re.match(
+            rf"judge judge-1, embeddings embed-1, finder sha256:\w+, version {files.DEFAULT_VERSION}, "
+            rf"{len(cases)} cases\n",
+            said,
+        )
+        assert re.search(r"^\d+ wrong joins \(news lost\), \d+ wrong splits \(news repeated\)$", said, re.MULTILINE)
+        listed = [line.rsplit(maxsplit=1)[-1] for line in said.split("\n\n", 1)[1].splitlines()[1:]]
+        assert listed == sorted(case.id for case in cases)
+
+        assert launcher.main(["store-eval"]) == 1
+        told = capsys.readouterr()
+        assert (
+            told.err
+            == "store-eval cannot run: the store holds placements: the store eval runs on an empty scratch store only\n"
+        )
+        assert told.out == ""
+
+
+def test_store_eval_names_each_setting_it_lacks_by_its_own_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for setting in (*MODEL_SETTINGS, "STORE_EVAL_DATABASE_URL", "TRACER"):
+        monkeypatch.delenv(setting, raising=False)
+    assert launcher.main(["store-eval"]) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("store-eval cannot start:\n")
+    assert all(f"\n  {setting}: " in said for setting in (*MODEL_SETTINGS, "STORE_EVAL_DATABASE_URL"))
+    assert "STORY_DESK_STORE_EVAL" not in said
+
+    for setting, value in MODEL_SETTINGS.items():
+        monkeypatch.setenv(setting, value)
+    monkeypatch.setenv("STORE_EVAL_DATABASE_URL", "postgresql+psycopg://eval:hunter2@db/eval")
+    monkeypatch.setenv("TRACER", "langfuse")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "hunter3")
+    assert launcher.main(["store-eval"]) == 1
+    said = capsys.readouterr().err
+    assert said == "store-eval cannot start:\n  Value error, TRACER=langfuse needs LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY\n"
+    assert "hunter" not in said
+
+
+def test_judge_version_prints_the_fingerprint_of_a_bundle(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    default = Path(files.__file__).parent / "default"
+    assert launcher.main(["judge-version", str(default)]) == 0
+    assert capsys.readouterr().out == f"{files.DEFAULT_VERSION}\n"
+
+    shutil.copytree(default, tmp_path / "bundle")
+    (tmp_path / "bundle" / "guide.md").unlink()
+    assert launcher.main(["judge-version", str(tmp_path / "bundle")]) == 1
+    told = capsys.readouterr()
+    assert told.err == f"{tmp_path / 'bundle'}: missing-file: guide.md missing\n"
+    assert told.out == ""
+
+
+def test_the_shipped_seed_cases_hold_pr_2s_pairs_relabelled_and_the_alias_cases() -> None:
+    cases = {case.id: case for case in files.seed_cases()}
+    # Another version of a program is new; what is caused by or changes the first follows it.
+    labelled = {
+        "tidewater-release": "same",
+        "larkspur-next": "new",
+        "wren-model-sizes": "new",
+        "heron-patch": "follows",
+        "gannet-rumour": "follows",
+        "nimbus-outage": "follows",
+        "orrery-twice": "new",
+    }
+    assert {case_id: cases[case_id].label for case_id in labelled} == labelled
+    assert len(cases) >= 9 + 45
+    assert sum(case.aliases for case in cases.values()) >= 6
+    links = [link for case in cases.values() for link in {case.first.link, case.second.link}]
+    assert len(links) == len(set(links)), "no link is in two cases; a second with its first's link is its revision"

@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.anyio
 
+# The domain page's 9 cases. The other shipped cases (PR 2's pairs, the alias cases) share their store, so this test's
+# crude model would join them across cases; the launcher's test runs every shipped case through the real command.
 ANSWERS = {
     # The test's model calls two titles the same story when their first words match, and nothing else near.
     "release-same-twice": ("same", True),
@@ -27,12 +29,13 @@ ANSWERS = {
 }
 
 
-async def test_every_seed_case_is_measured_through_the_desk(units: "Units", kit: "Kit") -> None:
+async def test_the_domain_seed_cases_are_measured_through_the_desk(units: "Units", kit: "Kit") -> None:
+    cases = [case for case in files.seed_cases() if case.id in ANSWERS]
     models = kit.Models()
     counted = CountedModels(models)
     desk = kit.Desk(units, models)
     placing = kit.placing(counted, units, desk.clock)  # type: ignore[arg-type]
-    measured = await measure(files.seed_cases(), placing=placing, units=units, counted=counted, clock=desk.clock)
+    measured = await measure(cases, placing=placing, units=units, counted=counted, clock=desk.clock)
 
     assert {each.case.id: (each.answer, each.found_first) for each in measured} == ANSWERS
     assert {each.case.id for each in measured if each.wrong_join} == {
@@ -45,7 +48,7 @@ async def test_every_seed_case_is_measured_through_the_desk(units: "Units", kit:
     assert all(each.model_calls > 0 for each in measured)
 
     with pytest.raises(StoreNotEmpty):
-        await measure(files.seed_cases(), placing=placing, units=units, counted=counted, clock=desk.clock)
+        await measure(cases, placing=placing, units=units, counted=counted, clock=desk.clock)
 
 
 async def test_a_model_outage_stops_the_store_eval(units: "Units", kit: "Kit") -> None:
