@@ -4,7 +4,8 @@ Collects news from public sources (feeds, list pages such as GitHub Trending), f
 from many places into one story, and publishes each story once, with a checked headline and a link
 to the original, as a standard Atom feed any reader can follow.
 
-**Status: pre-alpha.** The thinnest path runs end to end: GitHub Trending, one story per repository, the feed.
+**Status: early.** It reads GitHub Trending and feeds, places every item into a story by meaning, and serves the stories
+as an Atom feed. Releases follow semantic versioning.
 
 ## Shape
 
@@ -100,9 +101,9 @@ Run elsewhere, the Fetcher needs a writable temporary directory (`/tmp`), on a r
 each page in a process of its own, and stops at its start where it cannot. Give it 1 GB of memory, or lower
 `FETCHER_PAGES_AT_ONCE` (2) and `FETCHER_PARSE_MEMORY_BYTES` (335544320, which is 320 MiB, for each page).
 
-After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image. Until the first
-release the tables themselves can change, and `migrate` does not notice: start from empty ones, with `down --volumes`
-(below), or the services fail on a column that is missing.
+After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image. Tables made
+by a build older than the first release (1.0.0) are not upgraded by `migrate`: start from empty ones, with
+`down --volumes` (below), or the services fail on a column that is missing.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.
 
 ## Story desk's settings
