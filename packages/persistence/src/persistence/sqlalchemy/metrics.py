@@ -5,10 +5,10 @@ would drift from what is held. Every pod reports the same figures; a query over 
 
 import asyncio
 import math
-from typing import Final
+from typing import Any, Final
 
 from prometheus_client import Gauge
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 
 from persistence.sqlalchemy.database import Database, database_errors
 from persistence.sqlalchemy.tables import SharedTables
@@ -22,6 +22,18 @@ _READ_SECONDS: Final = 3.0
 """Bound on the read, under a scraper's own timeout: the rest of ``/metrics`` matters most when the database hangs."""
 
 
+async def read_figures(database: Database, query: Select[*tuple[Any, ...]], *, count: int) -> tuple[float, ...]:
+    """The ``count`` figures of ``query``'s one row, for gauges read at a scrape; every one ``NaN`` when they cannot be
+    read in time, never the last ones."""
+    try:
+        async with asyncio.timeout(_READ_SECONDS):
+            with database_errors():
+                async with database.sessions() as session:
+                    return tuple(float(figure) for figure in (await session.execute(query)).one())
+    except (Unavailable, TimeoutError):
+        return (math.nan,) * count
+
+
 class WaitingWorkMetrics:
     """One service's waiting work. Its ``main`` passes :meth:`refresh` to ``observability.http.refresh_on_scrape``."""
 
@@ -30,22 +42,12 @@ class WaitingWorkMetrics:
         self._table = tables.waiting_work
 
     async def refresh(self) -> None:
-        """Set the gauges from the table; ``NaN`` when it cannot be read, never the last figures."""
-        try:
-            async with asyncio.timeout(_READ_SECONDS):
-                parked, oldest, lost = await self._read()
-        except (Unavailable, TimeoutError):
-            parked = oldest = lost = math.nan
-        _PARKED.set(parked)
-        _OLDEST.set(oldest)
-        _LOST.set(lost)
-
-    async def _read(self) -> tuple[float, float, float]:
+        """Set the gauges from the table."""
         held = self._table.c
         waiting = held.lost.is_(False)
         age = func.extract("epoch", func.statement_timestamp() - func.min(held.created_at).filter(waiting))
         figures = select(func.count().filter(waiting), func.coalesce(age, 0), func.count().filter(held.lost))
-        with database_errors():
-            async with self._database.sessions() as session:
-                parked, oldest, lost = (await session.execute(figures)).one()
-        return float(parked), float(oldest), float(lost)
+        parked, oldest, lost = await read_figures(self._database, figures, count=3)
+        _PARKED.set(parked)
+        _OLDEST.set(oldest)
+        _LOST.set(lost)

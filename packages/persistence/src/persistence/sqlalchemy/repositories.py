@@ -48,20 +48,43 @@ class SqlWaitingWork:
         self._max_attempts = max_attempts
 
     async def park(self, subject: str, reason: str, trigger: Trigger) -> ParkResult:
+        return await self._put_back(subject, reason, trigger, counted=0)
+
+    async def failed(self, subject: str, reason: str, trigger: Trigger) -> ParkResult:
+        return await self._put_back(subject, reason, trigger, counted=1)
+
+    async def _put_back(self, subject: str, reason: str, trigger: Trigger, *, counted: int) -> ParkResult:
         held = self._table.c
-        parked = insert(self._table).values(subject=subject, reason=reason, trigger=trigger, attempts=0, lost=False)
+        parked = insert(self._table).values(
+            subject=subject, reason=reason, trigger=trigger, attempts=counted, lost=counted >= self._max_attempts
+        )
         written = await self._session.execute(
             parked.on_conflict_do_update(
                 index_elements=[held.subject],
                 set_={
                     "reason": parked.excluded.reason,
                     "trigger": parked.excluded.trigger,
-                    "lost": or_(held.lost, held.attempts >= self._max_attempts),
+                    "attempts": func.least(held.attempts + counted, self._max_attempts),
+                    "lost": or_(held.lost, held.attempts + counted >= self._max_attempts),
                     **restamped(parked),
                 },
             ).returning(held.lost)
         )
         return "lost" if written.scalar_one() else "parked"
+
+    async def oldest(self, trigger: Trigger) -> Parked | None:
+        held = self._table.c
+        waiting = (
+            select(held.subject, held.reason, held.attempts, held.created_at)
+            .where(held.trigger == trigger, held.lost.is_(False))
+            .order_by(held.updated_at, held.subject)
+            .limit(1)
+        )
+        row = (await self._session.execute(waiting)).one_or_none()
+        if row is None:
+            return None
+        subject, reason, attempts, parked_at = row
+        return Parked(subject=subject, reason=reason, trigger=trigger, attempts=attempts, parked_at=parked_at)
 
     async def due(self, trigger: Trigger) -> Sequence[Parked]:
         held = self._table.c

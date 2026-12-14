@@ -1,0 +1,103 @@
+# Seed cases for the store eval: pairs of items with what the second is to the story of the first. Every name is
+# invented and every text the project's own. `same` joins the first's story; `follows` founds a story that follows it;
+# `new` founds a story with no link. A second with the first's link is that address's next revision.
+
+- id: release-same-twice
+  label: same
+  first:
+    title: Quillmark 4.2 released
+    text: Quillmark 4.2 is out. The note-taking app gains offline sync and a faster search index.
+    link: https://quillmark.example.com/blog/4-2
+  second:
+    title: Quillmark 4.2 brings offline sync
+    text: The new Quillmark release, 4.2, adds offline sync. Search is faster too, the team says.
+    link: https://news.example.com/quillmark-4-2-offline-sync
+
+- id: release-next-occurrence
+  label: new
+  first:
+    title: Tarnfield CLI 1.8 released
+    text: Tarnfield CLI 1.8 adds shell completion for zsh and fish.
+    link: https://tarnfield.example.com/releases/1-8
+  second:
+    title: Tarnfield CLI 1.9 released
+    text: Tarnfield CLI 1.9 adds a dry-run flag to every command.
+    link: https://tarnfield.example.com/releases/1-9
+
+- id: flaw-then-fix
+  label: follows
+  first:
+    title: Login flaw found in Brindle Server
+    text: Researchers found a flaw in Brindle Server's login that lets anyone skip the password check.
+    link: https://security.example.com/brindle-login-flaw
+  second:
+    title: Brindle Server patches its login flaw
+    text: Brindle Server 2.0.1 fixes the login flaw reported last week. Every install should update.
+    link: https://brindle.example.com/news/2-0-1
+
+- id: council-same-in-other-words
+  label: same
+  first:
+    title: Council votes to close the Old Mill bridge
+    text: Ashcombe's council voted on Tuesday to close the Old Mill bridge to cars from June.
+    link: https://ashcombe-post.example.com/old-mill-bridge-vote
+  second:
+    title: Old Mill bridge to shut to cars, Ashcombe decides
+    text: Cars will no longer cross the Old Mill bridge from June, after a council vote on Tuesday.
+    link: https://valley-news.example.com/ashcombe-bridge
+
+- id: council-reversal
+  label: follows
+  first:
+    title: Ashcombe council plans a car-free market square
+    text: The council plans to close the market square to cars on weekends from spring.
+    link: https://ashcombe-post.example.com/market-square-plan
+  second:
+    title: Ashcombe drops its car-free market square plan
+    text: After objections from traders, the council has dropped its plan for a car-free market square.
+    link: https://ashcombe-post.example.com/market-square-dropped
+
+- id: same-subject-other-event
+  label: new
+  first:
+    title: Lumenhall raises 40 million for its solar tiles
+    text: Lumenhall, which makes solar roof tiles, raised 40 million in new funding.
+    link: https://business.example.com/lumenhall-funding
+  second:
+    title: Lumenhall opens its first factory
+    text: Lumenhall has opened its first factory, in Dunmere, with room for 300 workers.
+    link: https://business.example.com/lumenhall-factory
+
+- id: alias-same-news
+  label: same
+  aliases: true
+  first:
+    title: Copperline Editor adds live collaboration
+    text: Copperline Editor now lets several people edit one file at once.
+    link: https://copperline.example.com/blog/live-collaboration
+  second:
+    title: Orrin Labs' code editor gets multiplayer editing
+    text: Orrin Labs has added live collaboration to its editor, so a team can work in one file together.
+    link: https://devnews.example.com/orrin-editor-multiplayer
+
+- id: page-moved-on
+  label: new
+  first:
+    title: Pinecrest weekly poll, week 14
+    text: In week 14, 52 percent of readers said they cycle to work.
+    link: https://pinecrest.example.com/poll/latest
+  second:
+    title: Pinecrest weekly poll, week 15
+    text: In week 15, 47 percent of readers said they work from home at least twice a week.
+    link: https://pinecrest.example.com/poll/latest
+
+- id: unrelated
+  label: new
+  first:
+    title: Marlow Rovers win the regional cup
+    text: Marlow Rovers beat Eastby 2-1 to win the regional cup for the first time.
+    link: https://sport.example.com/marlow-cup
+  second:
+    title: Fernway library extends its opening hours
+    text: Fernway's library will open until 9pm on weekdays from next month.
+    link: https://fernway-gazette.example.com/library-hours

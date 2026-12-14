@@ -19,6 +19,7 @@ import models
 import observability
 import persistence
 import primitives
+import sameness
 import sourcing
 import story_desk
 from consumer_api.adapters.routes import router as consumer_router
@@ -36,6 +37,7 @@ ROOTS = (
     persistence,
     events,
     models,
+    sameness,
     sourcing,
     fetcher,
     story_desk,

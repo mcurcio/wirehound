@@ -1,27 +1,29 @@
-"""Story desk's ports (interfaces §8), and ``HeldItemRepository``: an item's sighting and its evidence are two events,
-so the first to come has to be kept until the other does."""
+"""Story desk's ports: its records (the source of truth: stories, subjects, the placement log, the judge versions it put
+in force), the candidate finder built from them, and ``HeldItemRepository`` (an item's sighting and its evidence are
+two events, so the first to come is kept until the other does)."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol, final
 
-from checked_line.line import CheckedLine
-from checked_line.untrusted import UntrustedText
+from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import ItemId, StoryId
-from contracts.internal.events import ItemEvidence, ItemSeen
+from contracts.internal.events import ItemEvidence, ItemSeen, SourceTitle
 from models.port import Vector
 from persistence.ports import TransactionScope, WaitingWork
-from story_desk.domain.placement import PlacementError, PlacementStep
+from primitives.fingerprint import Fingerprint
+from sameness.readings import ReportReading, StoryReading, SubjectChoice, SubjectId, SubjectReading
+from sameness.version import JudgeVersion, VersionFingerprint
+from story_desk.domain.placement import IndexMark, ItemRevisionRef, PlacementRecord
 from story_desk.domain.story import Story
-from story_desk.domain.titles import newest_title
-from story_desk.domain.versions import Version
+from story_desk.domain.titles import newest_title, titles_since
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class ReadyItem:
-    """An item whose first sighting and evidence are both held and which belongs to no story yet."""
+    """An item whose first sighting and evidence are both held, and whose newest evidence is in no story."""
 
     sighting: ItemSeen
     """The first one, by the time of the sighting."""
@@ -29,22 +31,58 @@ class ReadyItem:
     """The newest."""
     last_sighted_at: datetime
     """An item can be seen again before its evidence comes (a fetch that failed first)."""
+    excerpts: tuple[UntrustedText | None, ...]
+    """The sources' own words, one for each of ``evidence.source_titles``: those that came with that title."""
+
+    @property
+    def item_id(self) -> ItemId:
+        return self.evidence.item_id
+
+    @property
+    def revision(self) -> ItemRevisionRef:
+        return ItemRevisionRef(self.evidence.item_id, self.evidence.revision)
 
     @property
     def title(self) -> UntrustedText:
-        """What a headline is made from."""
+        """The one its news goes by, which a headline is made from without a judge's: the newest that says something."""
         return newest_title(self.evidence)
+
+    def reading(self) -> ReportReading:
+        """What the judge reads of it: every title, the newest first (``titles.titles_since``); the page's text when it
+        could be read, else the newest source title's excerpt; ``seen`` = ``last_sighted_at``."""
+        named = self.evidence.source_titles
+        newest = max(range(len(named)), key=lambda place: named[place].since, default=None)
+        excerpt = None if newest is None else self.excerpts[newest]
+        return ReportReading(
+            titles=tuple(title for _, title in titles_since(self.evidence)),
+            text=self.evidence.text if self.evidence.readable else excerpt,
+            readable=self.evidence.readable,
+            seen=self.last_sighted_at,
+        )
 
     @classmethod
     def of(cls, sightings: Sequence[ItemSeen], evidence: Sequence[ItemEvidence]) -> "ReadyItem | None":
         """One item's sightings and evidence, in any order; ``None`` while either is missing."""
         if not sightings or not evidence:
             return None
+        newest = max(evidence, key=lambda each: each.revision)
         return cls(
             sighting=min(sightings, key=lambda seen: (seen.sighted_at, seen.read_id)),
-            evidence=max(evidence, key=lambda each: each.revision),
+            evidence=newest,
             last_sighted_at=max(seen.sighted_at for seen in sightings),
+            excerpts=tuple(_excerpt(sightings, named) for named in newest.source_titles),
         )
+
+
+def _excerpt(sightings: Sequence[ItemSeen], named: SourceTitle) -> UntrustedText | None:
+    """Of the sightings by the source of that title that show it, the latest read's."""
+    title = storable(named.title.untrusted_str())
+    showing = [
+        seen
+        for seen in sightings
+        if seen.source_id == named.source_id and storable(seen.title.untrusted_str()) == title
+    ]
+    return max(showing, key=lambda seen: seen.read_id).excerpt if showing else None
 
 
 class HeldItemRepository(Protocol):
@@ -57,62 +95,130 @@ class HeldItemRepository(Protocol):
     async def hold_evidence(self, evidence: ItemEvidence) -> Literal["newer", "stale"]: ...
 
     async def ready(self, item_id: ItemId, *, arriving: ItemSeen | ItemEvidence | None = None) -> ReadyItem | None:
-        """``None`` while a half is missing or once the item has a story. ``arriving`` is the event in hand, counted
-        as if held: ``prepare`` never writes, so it could not find the half it was just given. A held sighting whose
-        link no longer passes its check does not count (logged, counted)."""
+        """``None`` while a half is missing; once a story holds the item at the newest evidence's revision or a later
+        one; or when the waiting work of the newest revision (``ItemRevisionRef.subject``) is lost: it was given up,
+        and only a newer revision is placed again. ``arriving`` is the event in hand, counted as if held. A held
+        sighting whose link no longer passes its check does not count (logged, counted)."""
         ...
 
 
 class StoryRepository(Protocol):
     async def story_of_item(self, item_id: ItemId) -> StoryId | None:
-        """The story holding this item's newest text: a held link (item ids are hashes of links). An address whose text
-        changed for good has an earlier story too."""
+        """The story holding this item's newest placed revision."""
         ...
 
     async def get(self, story_id: StoryId) -> Story | None:
-        """``None`` for a story not held, or held with a headline or link that no longer passes its check (logged,
-        counted)."""
+        """``None`` for a story not held, or held with a headline, link or reading that no longer passes its check
+        (logged, counted). Read afresh, never from the session's memory."""
         ...
 
-    async def save(self, story: Story) -> None:
-        """Insert or update at ``story.version`` (S1). S2 makes it ``save(story, *, over: int | None) ->
-        Literal["saved", "moved"]``: written only over the version it was read at."""
+    async def readings(self, story_ids: Sequence[StoryId]) -> tuple[StoryReading, ...]:
+        """Each held story as the judge reads it (``story.reading_of`` with its subjects' names), in the order given;
+        a story :meth:`get` would not answer is left out."""
+        ...
+
+    async def save(self, story: Story, *, over: int | None) -> Literal["saved", "moved"]:
+        """Write ``story`` (its row, its members, its subject links) over the version it was read at, ``None`` for one
+        not held yet. ``moved``: another transaction has written it since, and nothing is changed."""
+        ...
+
+
+class SubjectRepository(Protocol):
+    async def readings(self, subject_ids: Sequence[SubjectId]) -> tuple[SubjectReading, ...]:
+        """Each held subject with its name and aliases, in the order given; unknown ids are left out."""
+        ...
+
+    async def apply(
+        self, choices: Sequence[SubjectChoice], *, under: Fingerprint, new_id: Callable[[], SubjectId]
+    ) -> tuple[SubjectId, ...]:
+        """Carry out the judge's choices, stamped with the guide ``under``: a new subject per ``NewSubject`` (its id
+        from ``new_id``), an alias added per ``KnownSubject`` with one it does not have yet. Decides nothing. Answers
+        the subjects named, in order, each once."""
+        ...
+
+
+class PlacementLog(Protocol):
+    """Only added to. Its order (``position``) is what an ``IndexMark`` points into."""
+
+    async def one_at_a_time(self) -> None:
+        """Wait until no other transaction is committing a placement, and keep others waiting until this one ends. Taken
+        before any story is written, so a finder's re-check holds until the commit."""
+        ...
+
+    async def append(self, record: PlacementRecord) -> Literal["added", "held"]:
+        """``held``: a record with this ``placement_id`` is stored already; nothing changes."""
+        ...
+
+    async def is_empty(self) -> bool:
+        """No record yet: the store eval runs only on a store that answers ``True``."""
+        ...
+
+
+class JudgeVersions(Protocol):
+    """The version archive (every version Story desk put in force, by fingerprint, only added to) and the versions in
+    force (one row per start, only added to)."""
+
+    async def archive(self, version: JudgeVersion) -> Literal["added", "held"]: ...
+
+    async def put_in_force(self, version: VersionFingerprint) -> None:
+        """Record that this process places under ``version`` from now on. The version is archived already."""
         ...
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class Near:
-    """A story an item could belong to."""
+class Candidates:
+    """A finder's answer: ids only. What the judge reads of them comes from the records, never from the finder."""
 
-    story_id: StoryId
-    versions: tuple[frozenset[Version], ...]
-    """The versions each title in it names, its sources' and its pages', for ``story_desk.domain.versions.told_apart``:
-    a set per title, never one set of them all."""
+    stories: tuple[StoryId, ...]
+    """Nearest in meaning first, then those sharing a subject the report names; each once."""
+    subjects: tuple[SubjectId, ...]
+    """Known subjects whose name or an alias the report contains."""
+    mark: IndexMark
+    finder: Fingerprint
 
 
-class MeaningIndex(Protocol):
-    """What an item is compared with: one vector and its titles' versions per story (S2). Its only owner."""
+class CandidateFinder(Protocol):
+    """Finds the stories a report may belong to, and the known subjects it names. Built from the records, rebuildable,
+    never a source of fact; the only part a store choice changes (tables now, a graph library measured at M4). Given
+    within a transaction: it reads, and keeps its projection current, in the transaction of the scope it belongs to."""
 
-    async def nearest(self, vector: Vector, *, k: int, max_distance: float) -> tuple[Near, ...]:
-        """The ``k`` stories nearest to ``vector``, the nearest first, none farther than ``max_distance``."""
+    @property
+    def fingerprint(self) -> Fingerprint:
+        """Of its adapter, its embedding model and its settings."""
         ...
 
-    async def get(self, story_id: StoryId) -> Near | None:
-        """``None`` for a story with no vector: one placed before there was an index, or without a model."""
+    async def candidates(self, report: ReportReading, vector: Vector | None) -> Candidates:
+        """``vector``: the report's (``None``: it says nothing, and only subjects are searched)."""
         ...
 
-    async def put(self, story_id: StoryId, vector: Vector, versions: tuple[frozenset[Version], ...]) -> None:
-        """Insert or replace."""
+    async def still_holds(self, report: ReportReading, vector: Vector | None, answer: Candidates) -> bool:
+        """Under ``PlacementLog.one_at_a_time``: whether :meth:`candidates` would answer the same stories and subjects
+        now. ``False`` sends the item back to be judged again (``Stale``); two near-duplicates placed together still
+        make one story, and a placement elsewhere disturbs nobody."""
         ...
 
-    async def one_at_a_time(self) -> None:
-        """Wait until no other transaction is placing an item, and keep others waiting until this one ends: what
-        :meth:`nearest` answers afterwards holds until the commit. Taken before any story is written."""
+    async def recorded(self, story_id: StoryId, lead_vector: Vector) -> None:
+        """Keep the projection current with a story's lead vector: on founding, and when the lead's first readable
+        revision joins. Insert or replace."""
         ...
 
     async def embedding_models(self) -> frozenset[str]:
-        """The models the held vectors are from, for the check at start: vectors of two models cannot be compared."""
+        """The models its vectors are from, for the check at start: vectors of two models cannot be compared."""
+        ...
+
+
+class ModelAnswers(Protocol):
+    """When the models last placed an item: what tells an endpoint that is down from an item revision it gives no
+    answer for. Kept with the records, because several pods place items."""
+
+    async def note(self) -> None:
+        """They have placed an item."""
+        ...
+
+    async def since_tried(self, subject: str) -> bool:
+        """Whether they have placed one since the waiting ``subject`` was last tried; ``False`` for one that does not
+        wait yet."""
         ...
 
 
@@ -124,22 +230,19 @@ class StoryDeskScope(TransactionScope, Protocol):
     def stories(self) -> StoryRepository: ...
 
     @property
+    def subjects(self) -> SubjectRepository: ...
+
+    @property
+    def placements(self) -> PlacementLog: ...
+
+    @property
+    def versions(self) -> JudgeVersions: ...
+
+    @property
+    def finder(self) -> CandidateFinder: ...
+
+    @property
     def waiting(self) -> WaitingWork: ...
 
-
-@final
-@dataclass(frozen=True, slots=True)
-class Placement:
-    """What ``prepare`` decided for a ready item."""
-
-    outcome: PlacementStep | PlacementError
-    headline: CheckedLine | None
-    """The new story's checked headline when ``outcome`` founds one."""
-
-
-class Placer(Protocol):
-    """Decides where a ready item goes, outside any transaction. S1: ``LinkPlacer`` (a held link is a sighting,
-    else a new story headed by the cleaned title). S2: ``JudgedPlacer`` (meaning index, same-story and headline
-    judges) replaces it; ``LinkPlacer`` is then deleted, not kept as a mode."""
-
-    async def place(self, item: ReadyItem, held_story: StoryId | None, attempt: int) -> Placement: ...
+    @property
+    def answers(self) -> ModelAnswers: ...

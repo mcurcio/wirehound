@@ -13,7 +13,7 @@ from pydantic_core import CoreSchema, core_schema
 class UntrustedText:
     """A page's title or text, a feed entry's title, a model's free-text answer.
 
-    Invariant: not a ``str`` subtype, so every API typed ``str`` (the tracer, log fields, published fields) refuses it
+    Invariant: not a ``str`` subtype, so every API typed ``str`` (log fields, published fields) refuses it
     at type-check time. ``repr`` shows only the length, so it never leaks into logs by accident. On the wire
     (Pydantic) it is a JSON string.
     """

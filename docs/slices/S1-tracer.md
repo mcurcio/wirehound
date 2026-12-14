@@ -119,6 +119,7 @@ type TraceValue = str | int | float | bool
 Span(Protocol).set(key, value: TraceValue); .outcome(kind: str); Generation(Span).usage(*, input_tokens, output_tokens)
 Tracer(Protocol).span(name, *, traceparent=None, attributes=None); .generation(name, *, prompt, prompt_version, model, attributes=None)
 OffTracer; router: GET /metrics, GET /healthz
+# (S2 replaced Tracer, Span, Generation and OffTracer with observability.tracing; see S2-meaning.md)
 type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI, refresh: Refresh) -> None
 
 # sourcing (domain, ports, app, adapters, main): see the modules; S1 implements all of them except
@@ -154,6 +155,7 @@ type Refresh = Callable[[], Awaitable[None]]; def refresh_on_scrape(app: FastAPI
 #   hold_evidence, ready(item_id, *, arriving=None): `arriving` is the event in hand, counted as if held);
 #   ReadyItem(sighting, evidence, last_sighted_at), its `title`, ReadyItem.of(sightings, evidence);
 #   titles: titles_since(evidence), newest_title(evidence): the page's and every source's, the newest first;
+#   (S2 replaced Placer and LinkPlacer with the sameness judge and app/placing.py; see S2-meaning.md)
 #   versions: Version, versions_named(title), titles_of(evidence), told_apart(story, arrived: ItemEvidence);
 #   StoryRepository (story_of_item, get, save(story) -> None); Placement, Placer;
 #   StoryDeskScope (replies, held, stories, waiting); NotReady | HeldSighting | Placement = Plan;
