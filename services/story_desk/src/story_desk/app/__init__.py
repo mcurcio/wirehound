@@ -1,3 +1,4 @@
-"""Story desk's handlers: an ``ItemSeen`` or ``ItemEvidence`` is held; once the item is ready it is placed; a held
-item seen again moves its story's ``last_seen`` and publishes nothing. Waiting placements resume on any
-item event."""
+"""Story desk's application layer: ``placing`` (decide with the models, commit in one transaction: the one placing
+core), ``handlers`` (the two item events), ``failures`` (an item revision no judge answered for), ``words`` (the
+headline judge), ``versions`` (taking up the judge version at start), ``store_eval`` and ``store_report`` (the store
+eval). No I/O library here."""

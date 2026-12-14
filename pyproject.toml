@@ -33,6 +33,7 @@ dev = [
     "ruff==0.17.6",
     "testcontainers[postgres]==4.15.0",
     "types-pyyaml==6.0.12.20261206",
+    "types-regex==2026.12.8.20261209",
 ]
 
 [tool.uv]
@@ -49,6 +50,7 @@ events = { workspace = true }
 persistence = { workspace = true }
 models = { workspace = true }
 observability = { workspace = true }
+sameness = { workspace = true }
 sourcing = { workspace = true }
 fetcher = { workspace = true }
 story-desk = { workspace = true }
@@ -109,6 +111,7 @@ mypy_path = [
     "packages/persistence/src",
     "packages/events/src",
     "packages/models/src",
+    "packages/sameness/src",
     "services/sourcing/src",
     "services/fetcher/src",
     "services/story_desk/src",
@@ -146,6 +149,7 @@ root_packages = [
     "persistence",
     "events",
     "models",
+    "sameness",
     "sourcing",
     "fetcher",
     "story_desk",
@@ -155,10 +159,10 @@ include_external_packages = true
 
 [[tool.importlinter.contracts]]
 id = "shared-layers"
-name = "shared packages: events > persistence | models > observability > contracts > checked_line > primitives"
+name = "shared packages: events | sameness > persistence | models > observability > contracts > checked_line > primitives"
 type = "layers"
 layers = [
-    "events",
+    "events | sameness",
     "persistence | models",
     "observability",
     "contracts",
@@ -170,7 +174,16 @@ layers = [
 id = "shared-not-services"
 name = "no shared package imports a service or the launcher"
 type = "forbidden"
-source_modules = ["primitives", "checked_line", "contracts", "observability", "persistence", "events", "models"]
+source_modules = [
+    "primitives",
+    "checked_line",
+    "contracts",
+    "observability",
+    "persistence",
+    "events",
+    "models",
+    "sameness",
+]
 forbidden_modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "launcher"]
 
 [[tool.importlinter.contracts]]
@@ -213,11 +226,22 @@ name = "domain, ports, app and the shared port modules reach no I/O or wire libr
 type = "forbidden"
 source_modules = [
     "primitives.result",
+    "primitives.fingerprint",
     "checked_line",
     "contracts",
     "persistence.ports",
     "models.port",
-    "observability.port",
+    "sameness.readings",
+    "sameness.version",
+    "sameness.bundle",
+    "sameness.tasks",
+    "sameness.examples",
+    "sameness.rendering",
+    "sameness.place",
+    "sameness.describe",
+    "sameness.compare",
+    "sameness.judge",
+    "sameness.seeds",
     "events.handler",
     "events.emitter",
     "sourcing.domain",
@@ -255,8 +279,9 @@ forbidden_modules = [
     "persistence.sqlalchemy",
     "events.intake",
     "observability.http",
-    "observability.langfuse",
+    "observability.tracing",
     "models.openai_compatible",
+    "sameness.files",
 ]
 
 [[tool.importlinter.contracts]]
@@ -271,6 +296,7 @@ source_modules = [
     "observability",
     "events",
     "models",
+    "sameness",
     "persistence.ports",
     "sourcing.domain",
     "sourcing.ports",
@@ -302,6 +328,7 @@ source_modules = [
     "persistence",
     "events",
     "models.port",
+    "sameness",
     "sourcing.domain",
     "sourcing.ports",
     "sourcing.app",
@@ -329,6 +356,7 @@ source_modules = [
     "persistence",
     "events",
     "models",
+    "sameness",
     "sourcing",
     "story_desk",
     "consumer_api",
@@ -340,7 +368,7 @@ id = "fetcher-isolated"
 name = "the Fetcher holds no event route and no database: it never imports events or persistence"
 type = "forbidden"
 source_modules = ["fetcher"]
-forbidden_modules = ["events", "persistence", "models"]
+forbidden_modules = ["events", "persistence", "models", "sameness"]
 
 [[tool.importlinter.contracts]]
 id = "witness-private"
@@ -354,6 +382,7 @@ source_modules = [
     "persistence",
     "events",
     "models",
+    "sameness",
     "sourcing",
     "fetcher",
     "story_desk",

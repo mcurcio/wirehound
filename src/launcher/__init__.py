@@ -4,6 +4,8 @@
 ``<cli> migrate <service>``                      apply the service's Alembic revisions, then exit
 ``<cli> prune-replies <service> --older-than-days D``  forget the replies stored longer ago than that, then exit
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
+``<cli> store-eval``                             run the seed cases through Story desk on a scratch store, then exit
+``<cli> judge-version <directory>``              print the fingerprint of the judge version bundle there, then exit
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``; the Fetcher has no database, so
 ``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never its value. So does a
@@ -23,7 +25,8 @@ from fastapi import FastAPI
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from primitives.errors import UnusableFile
+from observability.tracing import TracingSettings
+from primitives.errors import Unavailable, UnusableFile
 
 type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api"]
 type _MigratedService = Literal["sourcing", "story-desk", "consumer-api"]
@@ -43,8 +46,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Parse ``argv`` (``sys.argv[1:]`` when ``None``) and run the command; the exit status."""
     arguments = _parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    # It logs every request's URL, and a private feed's URL is a credential.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # They log every request's URL, and a private feed's URL is a credential. The model client brings the second.
+    for client in ("httpx", "httpx2"):
+        logging.getLogger(client).setLevel(logging.WARNING)
     match arguments.command:
         case "serve":
             return _serve(arguments.service, host=arguments.host, port=arguments.port)
@@ -52,6 +56,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _migrate(arguments.service)
         case "prune-replies":
             return _prune_replies(arguments.service, older_than=timedelta(days=arguments.older_than_days))
+        case "store-eval":
+            return _store_eval()
+        case "judge-version":
+            return _judge_version(arguments.directory)
         case _:
             return _check_sources(arguments.file)
 
@@ -80,6 +88,17 @@ def _parser() -> argparse.ArgumentParser:
 
     check = commands.add_parser("check-sources", help="check a source list, then exit")
     check.add_argument("file", type=Path)
+
+    commands.add_parser(
+        "store-eval",
+        help="place the shipped seed cases with the configured models on an empty scratch store "
+        "(STORE_EVAL_DATABASE_URL) and print what the desk gets wrong, then exit (Story desk's model and judge "
+        "settings from the environment; every case costs a few model calls)",
+    )
+    judge_version = commands.add_parser(
+        "judge-version", help="print the fingerprint of a judge version bundle, for STORY_DESK_JUDGE_VERSION"
+    )
+    judge_version.add_argument("directory", type=Path)
     return parser
 
 
@@ -99,7 +118,8 @@ def _serve(service: ServiceArg, *, host: str, port: int) -> int:
     try:
         app = _app(service)
     except ValidationError as error:
-        return _fail(_unusable(service, error))
+        settings = getattr(import_module(f"{_package(service)}.main"), _SETTINGS[service])
+        return _fail(_unusable(service, error, (settings, _env_prefix(service)), (TracingSettings, "")))
     except UnusableFile as error:
         return _fail(f"{service} cannot start: {error}")
     uvicorn.run(app, host=host, port=port, log_config=None)
@@ -128,7 +148,7 @@ def _prune_replies(service: _MigratedService, *, older_than: timedelta) -> int:
     try:
         settings = _DatabaseSettings(_env_prefix=_env_prefix(service))
     except ValidationError as error:
-        return _fail(_unusable(service, error))
+        return _fail(_unusable(service, error, (_DatabaseSettings, _env_prefix(service))))
     tables = import_module(f"{_package(service)}.adapters.tables").SHARED
     pruned = prune_stored_replies(settings.database_url, tables, older_than=older_than)
     print(f"{service}: {pruned} stored replies forgotten")
@@ -141,7 +161,7 @@ def _migrate(service: _MigratedService) -> int:
     try:
         settings = _DatabaseSettings(_env_prefix=_env_prefix(service))
     except ValidationError as error:
-        return _fail(_unusable(service, error))
+        return _fail(_unusable(service, error, (_DatabaseSettings, _env_prefix(service))))
     package = import_module(_package(service))
     upgrade_to_head(settings.database_url, Path(package.__path__[0]) / "migrations")
     return 0
@@ -158,6 +178,40 @@ def _check_sources(file: Path) -> int:
     return 0
 
 
+def _store_eval() -> int:
+    """``story_desk.main.store_eval`` with ``StoreEvalSettings()``: unusable settings named as ``serve`` names them
+    (``STORE_EVAL_DATABASE_URL`` and ``TRACER`` by their own names, without the service's prefix); ``UnusableFile``,
+    ``Unavailable`` and ``StoreNotEmpty`` in one line; exit 1."""
+    from story_desk.app.store_eval import StoreNotEmpty
+    from story_desk.main import StoreEvalSettings, store_eval
+
+    try:
+        settings = StoreEvalSettings()
+        TracingSettings()  # the store eval reads it too: refused here, before the scratch store is touched
+    except ValidationError as error:
+        return _fail(
+            _unusable("store-eval", error, (StoreEvalSettings, _env_prefix("story-desk")), (TracingSettings, ""))
+        )
+    try:
+        told = store_eval(settings)
+    except (UnusableFile, Unavailable, StoreNotEmpty) as error:
+        return _fail(f"store-eval cannot run: {error}")
+    print(told)
+    return 0
+
+
+def _judge_version(directory: Path) -> int:
+    """``story_desk.main.bundle_fingerprint`` printed alone on a line; an ``UnusableFile`` in one line, exit 1."""
+    from story_desk.main import bundle_fingerprint
+
+    try:
+        fingerprint = bundle_fingerprint(directory)
+    except UnusableFile as error:
+        return _fail(str(error))
+    print(fingerprint)
+    return 0
+
+
 def _package(service: ServiceArg) -> str:
     return service.replace("-", "_")
 
@@ -166,12 +220,24 @@ def _env_prefix(service: ServiceArg) -> str:
     return f"{_package(service).upper()}_"
 
 
-def _unusable(service: ServiceArg, error: ValidationError) -> str:
+def _unusable(command: str, error: ValidationError, *settings: tuple[type[BaseSettings], str]) -> str:
     """Each refused setting by the name it is set under. Never the value: pydantic's own message prints the
-    environment it read, secrets included."""
+    environment it read, secrets included.
+
+    ``settings`` are the classes the command reads, each with the prefix it is read under; the one that refused is
+    the error's title. A field with an alias of its own (``STORE_EVAL_DATABASE_URL``) is named by it, unprefixed."""
+    prefix, aliases = "", set[str]()
+    for each, its_prefix in settings:
+        if each.__name__ == error.title:
+            prefix, aliases = its_prefix, {field.alias for field in each.model_fields.values() if field.alias}
     problems = error.errors(include_url=False, include_context=False, include_input=False)
-    lines = [f"{service} cannot start:"]
+    lines = [f"{command} cannot start:"]
     for problem in problems:
-        name = "_".join(map(str, problem["loc"])).upper()
-        lines.append(f"  {_env_prefix(service)}{name}: {problem['msg']}")
+        match [str(part) for part in problem["loc"]]:
+            case []:
+                # A rule about several settings is nobody's own; its message names them.
+                lines.append(f"  {problem['msg']}")
+            case [field, *rest]:
+                name = field if field in aliases else f"{prefix}{field.upper()}"
+                lines.append(f"  {'_'.join([name, *rest]).upper()}: {problem['msg']}")
     return "\n".join(lines)

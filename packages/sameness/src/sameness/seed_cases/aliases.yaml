@@ -1,0 +1,76 @@
+# Seed cases whose second item names a subject of the first only by another name: its maker, a nickname, an
+# abbreviation. The finder's hardest cases, so the store eval reports them apart. Every name is invented and every text
+# the project's own. `same` joins the first's story; `follows` founds a story that follows it; `new` founds a story
+# with no link.
+
+- id: alias-maker-for-product
+  label: same
+  aliases: true
+  first:
+    title: Ravelin 3 shows tasks on a timeline
+    text: Ravelin, the project planner from Tallis Works, shows tasks on a timeline from version 3.
+    link: https://ravelin.example.com/blog/version-3
+  second:
+    title: Tallis Works' planner gets a timeline view
+    text: Tallis Works has added a timeline to its project planner. Tasks can now be dragged along it.
+    link: https://apps.example.net/tallis-planner-timeline
+
+- id: alias-nickname
+  label: same
+  aliases: true
+  first:
+    title: Corvane Bank raises its savings rate to 3 percent
+    text: Corvane Bank, the lender on Mint Street, pays 3 percent on savings accounts from Monday.
+    link: https://money.example.com/corvane-savings-rate
+  second:
+    title: Mint Street lender lifts savings rate to 3 percent
+    text: Savers with the bank on Mint Street get 3 percent from Monday, up from 2.5.
+    link: https://citydesk.example.org/mint-street-savings
+
+- id: alias-abbreviation
+  label: same
+  aliases: true
+  first:
+    title: Ferrow Valley Railway Board halts night trains for track checks
+    text: The Ferrow Valley Railway Board stops all night trains from Friday while its tracks are inspected.
+    link: https://ferrow-courier.example.com/night-trains-halted
+  second:
+    title: FVRB stops night services for inspections
+    text: From Friday no night trains run on FVRB lines. Inspectors will check the track first.
+    link: https://transit.example.net/fvrb-night-services
+
+- id: alias-title-only
+  label: same
+  aliases: true
+  first:
+    title: Gleamwick 2.0 drops its subscription
+    text: Gleamwick, the screen recorder made by Ottery Labs, is a one-time purchase again from version 2.0.
+    link: https://gleamwick.example.com/news/2-0
+  second:
+    title: Ottery Labs' screen recorder goes back to a one-time price
+    text: ""
+    link: https://apps.example.net/ottery-recorder-price
+
+- id: alias-maker-follows
+  label: follows
+  aliases: true
+  first:
+    title: Kilnworth ticket shop leaks buyers' email addresses
+    text: Kilnworth, the ticket shop run by Pellmoor Events, left the email addresses of 50,000 buyers open to anyone.
+    link: https://security.example.org/kilnworth-leak
+  second:
+    title: Pellmoor Events fined over its ticket shop's leak
+    text: The regulator fines Pellmoor Events 400,000 euros because its ticket shop let strangers read buyers' addresses.
+    link: https://ledger.example.com/pellmoor-fine
+
+- id: alias-other-happening
+  label: new
+  aliases: true
+  first:
+    title: Halvard Air adds flights to Lisbon
+    text: Halvard Air, the airline of the Tamsin islands, flies to Lisbon three times a week from May.
+    link: https://travel.example.com/halvard-lisbon
+  second:
+    title: The Tamsin islands' airline raises its baggage fees
+    text: A checked bag on the islands' airline costs 35 euros from June, up from 25.
+    link: https://islandpost.example.org/airline-bag-fees

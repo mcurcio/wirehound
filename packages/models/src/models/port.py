@@ -1,45 +1,77 @@
 """``ModelPort`` (interfaces §3)."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol, final
+from typing import Literal, NewType, Protocol, TypeAliasType, final, get_args, get_origin
+from uuid import UUID
 
 from pydantic import BaseModel
 
 from checked_line.line import CheckedLine
 from checked_line.untrusted import UntrustedText
-from contracts.ids import StoryId
 from primitives.result import Result
 
 type Vector = tuple[float, ...]
 
-type ModelError = Literal["unavailable", "malformed", "refused"]
-"""``unavailable`` gateway down or timed out (waiting work); ``malformed`` failed our schema or named an id it was
-not offered; ``refused`` the model declined."""
+type ModelError = Literal["unavailable", "unanswered", "malformed", "refused"]
+"""``unavailable``: the endpoint says that it answers nobody now. ``unanswered``: this request got no answer, and that
+alone does not say whether the endpoint is at fault or the text in it; only whether others are answered does.
+``malformed``: the reply is not what was asked for. ``refused``: the model declined."""
 
-type JudgeDatum = UntrustedText | CheckedLine | datetime | tuple[StoryId, ...]
-"""What a prompt's data block may hold; rendered as data, never as instructions."""
+type JudgeDatum = (
+    UntrustedText | CheckedLine | datetime | UUID | bool | tuple[JudgeDatum, ...] | Mapping[str, JudgeDatum] | None
+)
+"""What a prompt's data block may hold, nested as deep as a reading needs (a story, its lead, its subjects); rendered
+as JSON data, never as instructions. A ``StoryId`` or ``SubjectId`` is a ``UUID``. No ``str``: a plain string would let
+unchecked text in without ``UntrustedText``'s mark."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class PromptRef:
-    """A prompt file in the repo and its version, stamped into the trace."""
+    """A prompt file in the repo: its name and version, stamped into the trace, and what it says."""
 
     name: str
     version: str
+    text: str
+    """Sent as the instructions. Whoever makes a ``PromptRef`` has read the file, so a missing one stops the start."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class JudgeTask[A: BaseModel]:
-    """One structured judgement. ``answer``'s text fields must be typed ``UntrustedText`` (refused at construction
+    """One structured judgement. ``answer``'s text fields must be typed ``UntrustedText`` (``TypeError`` at construction
     otherwise), so model output never becomes a plain string."""
 
     prompt: PromptRef
     data: Mapping[str, JudgeDatum]
     answer: type[A]
+    about: Mapping[str, str]
+    """The ids of the item and the stories the question is about, for the trace only: the model never gets them."""
+
+    def __post_init__(self) -> None:
+        if plain := tuple(_plain_text(self.answer, self.answer.__name__, frozenset())):
+            raise TypeError(f"a model's text is UntrustedText, not str: {', '.join(plain)}")
+
+
+def _plain_text(annotation: object, place: str, within: frozenset[object]) -> Iterator[str]:
+    """Every place in ``annotation`` typed ``str``, under whatever name, container or nested model."""
+    if annotation is str:
+        yield place
+    elif isinstance(annotation, NewType):
+        yield from _plain_text(annotation.__supertype__, place, within)
+    elif isinstance(annotation, TypeAliasType):
+        if annotation not in within:
+            yield from _plain_text(annotation.__value__, place, within | {annotation})
+    elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if annotation not in within:
+            for name, field in annotation.model_fields.items():
+                yield from _plain_text(field.annotation, f"{place}.{name}", within | {annotation})
+    else:
+        for part in (get_origin(annotation), *get_args(annotation)):
+            if part is not None:
+                yield from _plain_text(part, place, within)
 
 
 class ModelPort(Protocol):

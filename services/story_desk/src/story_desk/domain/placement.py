@@ -1,118 +1,93 @@
-"""Placement: the held link first; S2 adds meaning and the same-story judge."""
+"""The placement record: one decision, added once, never changed. An event
+row: its audit columns (``created_at``, ``created_by``) are when and by which event it was placed."""
 
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, assert_never, final
+from typing import Literal, NewType, Self, final
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from contracts.ids import ItemId, StoryId
+from primitives.fingerprint import Fingerprint
+from sameness.judge import JudgeSetup
+from sameness.readings import PairId, SubjectChoice, SubjectId
+from sameness.version import JudgeVersionRef
 
-from checked_line.line import LineRefusal
-from contracts.ids import StoryId
-from models.port import ModelError
-from primitives.result import Result
+PlacementId = NewType("PlacementId", UUID)
+"""UUIDv7 from the clock, minted when the decision is made (before the judge is asked), so the trace of that call can
+name it (``about["placement"]``)."""
+
+IndexMark = NewType("IndexMark", int)
+"""The point in the placement log a finder's answer reflects: the newest record's ``position`` then, 0 for none."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class Sighting:
-    """The item's link is already held by a story: no model."""
+class ItemRevisionRef:
+    """One item revision: what a placement places, and the subject of its waiting work."""
 
+    item_id: ItemId
+    revision: int
+
+    @property
+    def subject(self) -> str:
+        """``<item_id>/<revision>``: the waiting-work subject, so a new revision of an item starts its attempts anew."""
+        return f"{self.item_id}/{self.revision}"
+
+    @classmethod
+    def of_subject(cls, subject: str) -> Self:
+        """The inverse of :attr:`subject`; ``ValueError`` for anything else."""
+        item_id, slash, revision = subject.rpartition("/")
+        if not (slash and item_id and revision.isascii() and revision.isdigit() and int(revision) >= 1):
+            raise ValueError(f"not an item revision: {subject!r}")
+        if str(int(revision)) != revision:
+            raise ValueError(f"not an item revision: {subject!r}")
+        return cls(ItemId(item_id), int(revision))
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Joined:
     story_id: StoryId
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class NewStory:
-    """Nothing it could be is held, or the judge said it is news."""
-
-    follows: StoryId | None = None
-    """The story it moves on from: the judge's, or for another text of a held address the story holding the last one."""
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class AskJudge:
-    offered: tuple[StoryId, ...]
-
-
-type PlacementStep = Sighting | NewStory | AskJudge
-
-
-class Same(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    verdict: Literal["same"] = "same"
+class Founded:
     story_id: StoryId
-
-
-class Development(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    verdict: Literal["development"] = "development"
-    follows: StoryId
-
-
-class New(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    verdict: Literal["new"] = "new"
-
-
-class SameStoryAnswer(BaseModel):
-    """The same-story judge's structured output (S2). Holds ids only: no text field."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    answer: Same | Development | New
+    follows: StoryId | None
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class ModelFailed:
-    error: ModelError
+class FinderRef:
+    version: Fingerprint
+    """The candidate finder's fingerprint: its adapter, embedding model and settings."""
+    mark: IndexMark
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class NotOffered:
-    """Counted as ``malformed``."""
+class OfferedRef:
+    """What the judge was shown, as shown."""
 
-    story_id: StoryId
+    stories: tuple[StoryId, ...]
+    subjects: tuple[SubjectId, ...]
+    descriptions: tuple[Fingerprint, ...]
+    """Each offered story's description fingerprint, in the order of ``stories``."""
 
 
 @final
 @dataclass(frozen=True, slots=True)
-class LineRefused:
-    """The headline judge is asked again on resume."""
-
-    reason: LineRefusal
-
-
-type PlacementError = ModelFailed | NotOffered | LineRefused
-"""Each parks as waiting work, trigger: the next item event of any item."""
-
-
-def reason_of(error: PlacementError) -> str:
-    """Why an item waits, in a closed vocabulary for the waiting-work record: never outside text."""
-    match error:
-        case ModelFailed(error=kind):
-            return f"model-{kind}"
-        case NotOffered():
-            return "not-offered"
-        case LineRefused(reason=refusal):
-            return f"line-refused-{refusal}"
-        case _:
-            assert_never(error)
-
-
-def first_step(
-    held_story: StoryId | None, nearest: Sequence[tuple[StoryId, float]], *, max_distance: float, offer: int
-) -> PlacementStep:
-    """A held link wins; else the ``offer`` nearest within ``max_distance`` go to the judge; else a new story.
-    S1 calls it with no neighbours."""
-    if held_story is not None:
-        return Sighting(held_story)
-    if nearest:
-        raise NotImplementedError  # S2: what is near goes to the judge
-    return NewStory()
-
-
-def accept(answer: SameStoryAnswer, offered: Sequence[StoryId]) -> Result[Same | Development | New, NotOffered]:
-    """Refuse an answer naming a story it was not offered."""
-    raise NotImplementedError
+class PlacementRecord:
+    placement_id: PlacementId
+    report: ItemRevisionRef
+    outcome: Joined | Founded
+    cause: Literal["arrived"]
+    """M4 adds ``regroup``."""
+    judge: JudgeSetup
+    version: JudgeVersionRef
+    examples_read: tuple[PairId, ...]
+    """The graded pairs the judge was shown, nearest first."""
+    finder: FinderRef
+    offered: OfferedRef
+    subjects: tuple[SubjectChoice, ...]
+    """What the judge named: known subjects, aliases, new ones."""

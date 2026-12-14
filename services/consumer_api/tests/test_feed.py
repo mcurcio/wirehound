@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from hashlib import sha256
+from html import escape
 from pathlib import Path
 from secrets import token_urlsafe
 from uuid import UUID
@@ -12,7 +13,7 @@ import pytest
 from pydantic import SecretStr
 
 from checked_line.line import CheckedLine, check_line
-from checked_line.link import check_link
+from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
 from consumer_api.adapters.atom import FeedgenAtom
 from consumer_api.adapters.consumers import (
@@ -48,6 +49,10 @@ def story(number: int, headline: str = "A headline", **changes: object) -> ViewS
         headline=line(headline),
         lead=Lead(url=link.value, publisher=Host("example.com"), readable=True),
         first_seen=NOW + timedelta(hours=number),
+        follows=None,
+        summary=(),
+        folded_in=(),
+        changed_at=NOW + timedelta(hours=number),
     )
     return replace(made, **changes)  # type: ignore[arg-type]
 
@@ -85,12 +90,58 @@ def test_the_document_holds_what_rfc_4287_requires() -> None:
         updated = _one(entry, "updated")
         assert updated.endswith("+00:00")
         assert datetime.fromisoformat(updated) == NOW + timedelta(hours=hours)
-        assert _one(entry, "published") == updated, "nothing shown of a story changes after it was first seen"
+        assert _one(entry, "published") == updated, "it has not changed since it was first seen"
+        assert entry.findall(f"{ATOM}summary") == []
         (link,) = entry.findall(f"{ATOM}link")
         assert link.attrib["href"] == f"https://example.com/{hours}?a=1&b=2"
         assert link.get("rel", "alternate") == "alternate", "RFC 4287 §4.2.7.2: no rel means alternate"
         (author,) = entry.findall(f"{ATOM}author")
         assert _one(author, "name") == "example.com"
+
+
+def links(*urls: str) -> tuple[CheckedLink, ...]:
+    return tuple(checked.value for checked in map(check_link, urls) if isinstance(checked, Ok))
+
+
+def test_an_entry_says_what_changed_and_who_else_reports_it() -> None:
+    changed = story(
+        1,
+        summary=(line("It is < 5 & free"), line("From May")),
+        earlier=line("A plan & a date"),
+        folded_in=links("https://example.org/b?x=1&y='2'", "https://example.net/c"),
+        changed_at=NOW + timedelta(days=3),
+    )
+    feed = parsed(render(story(2), changed))
+    assert datetime.fromisoformat(_one(feed, "updated")) == NOW + timedelta(days=3), (
+        "the one changed last, not the first"
+    )
+    entry = feed.findall(f"{ATOM}entry")[1]
+    assert datetime.fromisoformat(_one(entry, "updated")) == NOW + timedelta(days=3)
+    assert datetime.fromisoformat(_one(entry, "published")) == NOW + timedelta(hours=1)
+    (summary,) = entry.findall(f"{ATOM}summary")
+    assert summary.attrib == {"type": "html"}
+    (second,) = links("https://example.org/b?x=1&y='2'")
+    assert summary.text == (
+        "<p>It is &lt; 5 &amp; free</p><p>From May</p><p>Update to: A plan &amp; a date</p>"
+        f'<p>Also reported here:</p><ul><li><a href="{escape(second)}">{escape(second)}</a></li>'
+        '<li><a href="https://example.net/c">https://example.net/c</a></li></ul>'
+    )
+
+
+@pytest.mark.parametrize(
+    ("shown", "html"),
+    [
+        ({"summary": (line("Only this"),)}, "<p>Only this</p>"),
+        ({"earlier": line("Before")}, "<p>Update to: Before</p>"),
+        (
+            {"folded_in": links("https://example.org/b")},
+            '<p>Also reported here:</p><ul><li><a href="https://example.org/b">https://example.org/b</a></li></ul>',
+        ),
+    ],
+)
+def test_each_part_of_a_summary_comes_alone_too(shown: dict[str, object], html: str) -> None:
+    (entry,) = parsed(render(story(1, **shown))).findall(f"{ATOM}entry")  # type: ignore[arg-type]
+    assert _one(entry, "summary") == html
 
 
 def test_entry_ids_are_unique_and_stay_with_their_story() -> None:
@@ -126,6 +177,7 @@ def test_the_etag_changes_exactly_when_an_entry_does() -> None:
     assert etag.endswith('"')
     assert FeedPage.of([one, two]).etag == etag
     others = [[one], [two, one], [one, replace(two, version=2)], [one, two, story(3)], []]
+    others += [[one, replace(two, earlier=line(earlier))] for earlier in ("What was told", "What was retold")]
     assert len({etag, *(FeedPage.of(each).etag for each in others)}) == len(others) + 1
 
 

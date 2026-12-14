@@ -1,3 +1,2 @@
-"""Traces and metrics. ``port`` is the Tracer every app and the model adapter use; ``http`` mounts ``/metrics`` and
-``/healthz``. A tracer never receives ``UntrustedText``: its values are ``str | int | float | bool``, and
-``UntrustedText`` is not a ``str``."""
+"""What every service shows its operator: ``tracing`` (one ``TRACER`` decision per install, Langfuse or ``off``) and
+``http`` (``/metrics`` and ``/healthz``)."""

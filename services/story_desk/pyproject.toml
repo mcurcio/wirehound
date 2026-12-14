@@ -11,6 +11,7 @@ dependencies = [
     "persistence",
     "models",
     "observability",
+    "sameness",
     "fastapi==0.166.0",
     "pgvector==0.5.1",
     "pydantic-settings==2.16.4",

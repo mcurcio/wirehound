@@ -5,7 +5,9 @@ description = "UntrustedText and the only constructors of CheckedLine and Checke
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "primitives",
+    "emoji==2.16.0",
     "pydantic==2.14.4",
+    "regex==2026.12.10",
 ]
 
 [build-system]
