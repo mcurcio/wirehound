@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"
+	xmlns:content="http://purl.org/rss/1.0/modules/content/"
+	xmlns:wfw="http://wellformedweb.org/CommentAPI/"
+	xmlns:dc="http://purl.org/dc/elements/1.1/"
+	xmlns:atom="http://www.w3.org/2005/Atom"
+	xmlns:sy="http://purl.org/rss/1.0/modules/syndication/"
+	xmlns:slash="http://purl.org/rss/1.0/modules/slash/"
+	>
+
+<channel>
+	<title>TechCrunch</title>
+	<atom:link href="https://techcrunch.com/feed/" rel="self" type="application/rss+xml" />
+	<link>https://techcrunch.com/</link>
+	<description>Startup and Technology News</description>
+	<lastBuildDate>Fri, 02 Jan 2026 03:35:07 +0000</lastBuildDate>
+	<language>en-US</language>
+	<sy:updatePeriod>
+	hourly	</sy:updatePeriod>
+	<sy:updateFrequency>
+	1	</sy:updateFrequency>
+	<generator>https://wordpress.org/?v=6.9.12</generator>
+
+<image>
+	<url>https://techcrunch.com/wp-content/uploads/favicon.png?w=32</url>
+	<title>TechCrunch</title>
+	<link>https://techcrunch.com/</link>
+	<width>32</width>
+	<height>32</height>
+</image> 
+	<item>
+		<title>Nestbox&#8217;s birdhouse gives back its smart roof</title>
+		<link>https://techcrunch.com/2026/01/01/nestboxs-birdhouse-gives-back-its-smart-roof/</link>
+		
+		<dc:creator><![CDATA[A Writer]]></dc:creator>
+		<pubDate>Fri, 02 Jan 2026 00:55:42 +0000</pubDate>
+				<category><![CDATA[Hardware]]></category>
+		<category><![CDATA[nestbox]]></category>
+		<guid isPermaLink="false">https://techcrunch.com/?p=3000001</guid>
+
+					<description><![CDATA[Nestbox isn't the only birdhouse maker to drop the roof; others, such as Twigly, did too.]]></description>
+		
+		
+		
+			</item>
+		<item>
+		<title>Tidepool raises $24.5M to bring weather forecasts to aquariums</title>
+		<link>https://techcrunch.com/2026/01/01/tidepool-raises-24-5m-to-bring-weather-forecasts-to-aquariums/</link>
+		
+		<dc:creator><![CDATA[Another Writer]]></dc:creator>
+		<pubDate>Thu, 01 Jan 2026 23:08:36 +0000</pubDate>
+				<category><![CDATA[Startups]]></category>
+		<guid isPermaLink="false">https://techcrunch.com/?p=3000002</guid>
+
+					<description><![CDATA[Tidepool wants fish to know about rain while it is still a cloud.]]></description>
+		
+		
+		
+			</item>
+	</channel>
+</rss>

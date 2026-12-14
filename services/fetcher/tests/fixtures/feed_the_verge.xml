@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?><feed
+	xmlns="http://www.w3.org/2005/Atom"
+	xmlns:thr="http://purl.org/syndication/thread/1.0"
+	xml:lang="en-US"
+	>
+	<title type="text">The Verge</title>
+	<subtitle type="text">The Verge is about technology and how it makes us feel.</subtitle>
+
+	<updated>2026-01-02T03:24:25+00:00</updated>
+
+	<link rel="alternate" type="text/html" href="https://www.theverge.com" />
+	<id>https://www.theverge.com/rss/index.xml</id>
+	<link rel="self" type="application/atom+xml" href="https://www.theverge.com/rss/index.xml" />
+
+	<icon>https://platform.theverge.com/wp-content/uploads/icon.png?w=150&amp;h=150&amp;crop=1</icon>
+		<entry>
+			
+			<author>
+				<name>A Writer</name>
+			</author>
+			
+			<title type="html"><![CDATA[Loomscript&#8217;s <em>Amber</em> update is a little too cute]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/tech/1000001/loomscript-amber-review" />
+			<id>https://www.theverge.com/?p=1000001</id>
+			<updated>2026-01-01T17:33:41-05:00</updated>
+			<published>2026-01-01T21:00:00-05:00</published>
+			<category scheme="https://www.theverge.com" term="Tech" />
+							<summary type="html"><![CDATA[The Amber update lives up to its name: it is amber. After a week with it, I can't tell you who it's for. I mean, I do know who it's [&#8230;]]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+
+						
+<figure>
+
+<img alt="A window full of amber text." data-caption="" src="https://platform.theverge.com/wp-content/uploads/amber.jpg?quality=90&#038;strip=all" />
+	<figcaption>
+		</figcaption>
+</figure>
+<p class="has-drop-cap wp-block-paragraph">The <a href="https://www.theverge.com/tech/900001/loomscript-review">Amber update</a> lives up to its name: it is amber. After a week with it, I can't tell you <a href="https://video.example.com/watch/7">who it's for</a>.</p>
+<p class="wp-block-paragraph">There's a …</p>
+<p><a href="https://www.theverge.com/tech/1000001/loomscript-amber-review">Read the full story at The Verge.</a></p>
+						]]>
+									</content>
+			
+					</entry>
+			<entry>
+			
+			<author>
+				<name>Another Writer</name>
+			</author>
+			
+			<title type="html"><![CDATA[The year in kettles]]></title>
+			<link rel="alternate" type="text/html" href="https://www.theverge.com/gadgets/1000002/kettles-2025" />
+			<id>https://www.theverge.com/?p=1000002</id>
+			<updated>2026-01-01T17:08:20-05:00</updated>
+			<published>2026-01-01T08:00:00-05:00</published>
+							<summary type="html"><![CDATA[They boiled.]]></summary>
+			
+							<content type="html">
+											<![CDATA[
+<p class="wp-block-paragraph">They boiled.</p>
+						]]>
+									</content>
+			
+					</entry>
+	</feed>

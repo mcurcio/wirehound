@@ -12,6 +12,7 @@ pytestmark = pytest.mark.timeout(400)
 
 def test_a_reply_committed_but_never_written_comes_again_with_its_resumed_work(stack: "Stack") -> None:
     page = "/protocol-a-quillfern-labs/tidepool-sync"
+    stack.open_list("protocol-a")
     stack.fail_page(page, times=1)
     _, first = stack.read("protocol-a", "2026-01-01T00:00Z")
     item_id = stack.tap.until(1, "items", "news.item.seen.v1", readId=first)[0].data["itemId"]
@@ -37,7 +38,9 @@ def test_a_reply_committed_but_never_written_comes_again_with_its_resumed_work(s
 
     stack.start("sourcing-hop")  # waits out the dead hop's place in the group
 
-    story = stack.tap.until(1, "stories", "news.story.changed.v1", seconds=120, leadItemId=item_id)[0]
+    # The README, where the first fetch had nothing but the source's title to tell.
+    stack.tap.until(1, "items", "news.item.evidence.v1", seconds=120, itemId=item_id, readable=True)
+    story = stack.tap.until(1, "stories", "news.story.changed.v1", leadItemId=item_id)[0]
     assert story.data["lead"]["url"] == f"https://github.com{page}"
     assert stack.metric("sourcing", repeated) > before
     written = [*stack.tap.on("items", readId=second), *stack.tap.on("reads", "news.fetch.due.v1", itemId=item_id)]

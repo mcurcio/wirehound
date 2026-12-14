@@ -9,10 +9,12 @@ objects to unpickle."""
 
 import asyncio
 import logging
+import math
 import multiprocessing
 import os
 import resource
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -67,6 +69,10 @@ class SeparateProcess:
     def __init__(self, *, limits: FetchLimits, at_once: int) -> None:
         self._limits = limits
         self._turns = ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="page")
+        self._starting_or_ending = threading.Lock()
+        """Starting a process also asks after every other one (``multiprocessing.process._cleanup``). Beside the end of
+        one, it can take that one's exit status, or read from a pipe that is another's by now and kill what it finds
+        there: a good page's process, or this app."""
 
     async def start(self) -> None:
         """Read nothing once, so that a machine where no process can be started stops the app's start."""
@@ -94,15 +100,17 @@ class SeparateProcess:
         with answers:
             with answering:
                 process = _PROCESSES.Process(
-                    target=_answer, args=(answering, read, page, answer, self._limits.parse_memory_bytes), daemon=True
+                    target=_answer, args=(answering, read, page, answer, self._limits), daemon=True
                 )
-                process.start()
+                with self._starting_or_ending:
+                    process.start()
             try:
                 said = self._received(answers)
             finally:
-                process.kill()
-                process.join()
-                process.close()
+                with self._starting_or_ending:
+                    process.kill()
+                    process.join()
+                    process.close()
         if isinstance(said, str):
             return _given_up(said)
         kind, rest = said[:1], said[1:]
@@ -147,13 +155,19 @@ def _answer[T](
     read: Callable[[Page], Result[T, Unparseable]],
     page: Page,
     answer: type[T],
-    memory_bytes: int,
+    limits: FetchLimits,
 ) -> None:
     """The process's whole work."""
+    logging.disable()  # what a parser's library has to say can hold the page's text or its address
     # It may start no process, which would outlive it.
     resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+    # It ends by itself, a little after the time it has, when nobody is left to end it: the process that starts the
+    # readers can be killed, and then it is not known any more which of them still run.
+    seconds = math.ceil(limits.parse_seconds) + 1
+    resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
     if sys.platform == "linux":  # the one that holds a process to it; macOS refuses the call
-        resource.setrlimit(resource.RLIMIT_DATA, (memory_bytes, memory_bytes))
+        resource.setrlimit(resource.RLIMIT_DATA, (limits.parse_memory_bytes, limits.parse_memory_bytes))
+    said = _RAISED  # also for a reader that answers neither, which its type rules out and a bug does not
     try:
         match read(page):
             case Ok(value=value):

@@ -22,8 +22,8 @@ from persistence.ports import Actor, EventCause, UnitOfWork
 from primitives.clock import Clock
 from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
-from sourcing.domain.items import AcceptedEntry, PageSaid, evidence_target, plan_sightings
-from sourcing.domain.sources import SourceConfig, fetch_of, next_read_of, read_id_of
+from sourcing.domain.items import NO_PAGE, AcceptedEntry, PageSaid, evidence_target, plan_sightings
+from sourcing.domain.sources import SourceConfig, fetch_of, next_read_of, period_of, read_id_of
 from sourcing.ports import (
     FetcherPort,
     ReadFailed,
@@ -36,18 +36,24 @@ _LOG: Final = logging.getLogger(__name__)
 
 
 class TickHandler:
-    """No outside call: one ``ReadDue`` per source due at the tick's slot."""
+    """No outside call: one ``ReadDue`` per source with no read recorded for its current period. The period is the
+    clock's, not the tick's slot, so a backlog of ticks asks for one read and a missed tick skips none."""
 
-    def __init__(self, sources: SourceList, emitter: Emitter) -> None:
+    def __init__(self, sources: SourceList, emitter: Emitter, clock: Clock) -> None:
         self._sources = sources
         self._emitter = emitter
+        self._clock = clock
 
     async def prepare(self, event: Envelope[Tick], attempt: int) -> None:
         return None
 
     async def apply(self, event: Envelope[Tick], prepared: None, scope: SourcingScope) -> Applied | Stale:
-        slot = event.data.slot
-        due = [ReadDue(read_id=read_id_of(source.id, slot), source_id=source.id) for source in self._sources.due(slot)]
+        now = self._clock.now()
+        reads = [
+            ReadDue(read_id=read_id_of(source.id, period_of(source, now)), source_id=source.id)
+            for source in self._sources.all()
+        ]
+        due = [read for read in reads if await scope.reads.status(read.read_id) == "new"]
         return Applied(emit=tuple(self._emitter.emit(read, cause=event) for read in due))
 
 
@@ -65,8 +71,9 @@ class ReadFetched:
 
 class ReadDueHandler:
     """``prepare``: skip a held read, else fetch the source's feed or list page. ``apply``: record the read, add a
-    sighting per accepted entry (``ItemSeen`` unless ``held``), ``FetchDue`` per ``first``, and the source's resumed
-    waiting work as ``FetchDue`` (trigger ``next_read_of``), whether or not this read's own fetch succeeded."""
+    sighting per accepted entry (``ItemSeen`` unless ``held``), ``FetchDue`` per ``first`` and ``returned``, and the
+    source's resumed waiting work as ``FetchDue`` (trigger ``next_read_of``), whether or not this read's own fetch
+    succeeded. A known item whose source has left the list is this one's from now on, its waiting work included."""
 
     def __init__(
         self,
@@ -102,8 +109,8 @@ class ReadDueHandler:
         accepted: tuple[AcceptedEntry, ...] = ()
         outcome: ReadSucceeded | ReadFailed
         match prepared.outcome:
-            case Ok(value=EntriesResult(entries=entries)):
-                plan = plan_sightings(source, entries)
+            case Ok(value=EntriesResult(entries=entries, final_url=read_from)):
+                plan = plan_sightings(source, entries, read_from=read_from, now=self._clock.now())
                 accepted = plan.accepted
                 outcome = ReadSucceeded(accepted=len(accepted), refused=plan.refused)
             case Ok():
@@ -112,19 +119,22 @@ class ReadDueHandler:
                 outcome = ReadFailed(error)
         if await scope.reads.record(read.read_id, source.id, outcome) == "held":
             return Applied(emit=())
-        payloads = [
-            *await self._sight(read, source, accepted, scope),
-            *await self._resume(source, scope),
-        ]
+        if isinstance(outcome, ReadFailed):
+            _LOG.warning("a read of the source %s failed: %s", source.id, outcome.error.kind)
+        seen, fetches = await self._sight(read, source, accepted, scope)
+        asked = {fetch.item_id for fetch in fetches}
+        resumed = [fetch for fetch in await self._resume(source, scope) if fetch.item_id not in asked]
+        payloads: list[EventPayload] = [*seen, *fetches, *resumed]
         return Applied(emit=tuple(self._emitter.emit(payload, cause=event) for payload in payloads))
 
     async def _sight(
         self, read: ReadDue, source: SourceConfig, accepted: Sequence[AcceptedEntry], scope: SourcingScope
-    ) -> list[EventPayload]:
-        """Every sighting in page order, then the first fetch of each item never seen before."""
-        seen: list[EventPayload] = []
-        fetches: list[EventPayload] = []
-        for entry in accepted:
+    ) -> tuple[list[ItemSeen], list[FetchDue]]:
+        """Every sighting, and the fetch of each item never seen before or back again, in page order. They are stored in
+        the order of their ids: two reads with the same new items in another order would each wait for the other."""
+        seen: dict[ItemId, ItemSeen] = {}
+        fetches: dict[ItemId, FetchDue] = {}
+        for entry in sorted(accepted, key=lambda entry: entry.item_id):
             sighting = ItemSeen(
                 item_id=entry.item_id,
                 read_id=read.read_id,
@@ -137,27 +147,38 @@ class ReadDueHandler:
                 published_at=entry.published_at,
             )
             held = await scope.items.add_sighting(sighting)
-            if held != "held":
-                seen.append(sighting)
-            if held == "first":
-                fetches.append(FetchDue(item_id=entry.item_id, what=evidence_target(source, entry.link)))
-        return seen + fetches
+            if held == "held":
+                continue
+            seen[entry.item_id] = sighting
+            if held != "first":
+                await self._take_over(entry, source, scope)
+            if held != "again":
+                fetches[entry.item_id] = FetchDue(item_id=entry.item_id, what=evidence_target(entry.link))
+        in_page_order = [entry.item_id for entry in accepted]
+        return [seen[each] for each in in_page_order if each in seen], [
+            fetches[each] for each in in_page_order if each in fetches
+        ]
 
-    async def _resume(self, source: SourceConfig, scope: SourcingScope) -> list[EventPayload]:
+    async def _take_over(self, entry: AcceptedEntry, source: SourceConfig, scope: SourcingScope) -> None:
+        item = await scope.items.find(entry.item_id)
+        if item is not None and self._sources.get(item.source_id) is None:
+            await scope.items.take_over(item.item_id, source.id)
+
+    async def _resume(self, source: SourceConfig, scope: SourcingScope) -> list[FetchDue]:
         """A fetch for each of the source's items whose last one failed. One whose record cannot be used any more stays
         parked: each read counts an attempt, so it ends lost and counted, not forgotten."""
-        fetches: list[EventPayload] = []
+        fetches: list[FetchDue] = []
         for parked in await scope.waiting.due(next_read_of(source.id)):
             item = await scope.items.find(ItemId(parked.subject))
             if item is not None:
-                fetches.append(FetchDue(item_id=item.item_id, what=evidence_target(source, item.link)))
+                fetches.append(FetchDue(item_id=item.item_id, what=evidence_target(item.link)))
         return fetches
 
 
 class FetchDueHandler:
-    """``prepare``: fetch the article or README. ``apply``: save the evidence (``ItemEvidence`` when it is
-    a new revision; waiting work ``done``), or park it (trigger ``next_read_of`` the item's source) on a
-    ``FetchError``."""
+    """``prepare``: fetch the article or README. ``apply``: save the evidence (``ItemEvidence`` when it is a new
+    revision), so an item has a story whatever its address answers. A ``FetchError`` is saved as :data:`NO_PAGE`, and
+    the fetch is parked (trigger ``next_read_of`` the item's source); else its waiting work is ``done``."""
 
     def __init__(self, fetcher: FetcherPort, emitter: Emitter) -> None:
         self._fetcher = fetcher
@@ -181,21 +202,20 @@ class FetchDueHandler:
             return Applied(emit=())
         match prepared:
             case Ok(value=PageResult() as page):
-                return await self._keep(event, page, scope)
+                await scope.waiting.done(item.item_id)
+                return await self._save(event, PageSaid.of(page), scope)
             case Ok():
                 raise Unavailable("fetcher")  # entries where a page was asked for: the Fetcher itself failed
             case Err(error=error):
                 await scope.waiting.park(item.item_id, error.kind, next_read_of(item.source_id))
-                return Applied(emit=())
+                return await self._save(event, NO_PAGE, scope)
 
-    async def _keep(self, event: Envelope[FetchDue], page: PageResult, scope: SourcingScope) -> Applied:
-        item_id = event.data.item_id
-        saved = await scope.items.save_evidence(item_id, PageSaid.of(page))
-        await scope.waiting.done(item_id)
+    async def _save(self, event: Envelope[FetchDue], page: PageSaid, scope: SourcingScope) -> Applied:
+        saved = await scope.items.save_evidence(event.data.item_id, page)
         if saved is None:
             return Applied(emit=())
         evidence = ItemEvidence(
-            item_id=item_id,
+            item_id=event.data.item_id,
             revision=saved.revision,
             source_titles=saved.source_titles,
             title=saved.page.title,

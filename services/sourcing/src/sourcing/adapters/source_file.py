@@ -1,7 +1,6 @@
 """The source list: one YAML file, ``sources:`` a list of ``SourceConfig`` mappings (``examples/sources.yaml``)."""
 
 from collections.abc import Iterator, Sequence
-from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -9,7 +8,7 @@ from pydantic import ValidationError
 
 from contracts.ids import SourceId
 from primitives.errors import UnusableFile
-from sourcing.domain.sources import SourceConfig, is_due
+from sourcing.domain.sources import SourceConfig
 
 
 class SourceListError(UnusableFile):
@@ -25,8 +24,8 @@ class FileSourceList:
         if len(self._sources) != len(sources):
             raise SourceListError("two sources have the same id")
 
-    def due(self, slot: datetime) -> Sequence[SourceConfig]:
-        return [source for source in self._sources.values() if is_due(source, slot)]
+    def all(self) -> Sequence[SourceConfig]:
+        return tuple(self._sources.values())
 
     def get(self, source_id: SourceId) -> SourceConfig | None:
         return self._sources.get(source_id)
@@ -77,8 +76,6 @@ def _entries(text: str) -> Iterator[tuple[int, SourceConfig]]:
             source = SourceConfig.model_validate(given, strict=True)
         except ValidationError as error:
             raise _BadEntry(line, _summary(error)) from error
-        if (unread := _not_read_yet(source)) is not None:
-            raise _BadEntry(line, unread)
         yield line, source
 
 
@@ -89,15 +86,6 @@ def _not_yaml(error: Exception, line: int) -> _BadEntry:
     if isinstance(error, yaml.MarkedYAMLError) and (mark := error.problem_mark or error.context_mark) is not None:
         line = mark.line + 1
     return _BadEntry(line, "not YAML: a sign is missing or misplaced, or a value is not what it is written as")
-
-
-def _not_read_yet(source: SourceConfig) -> str | None:
-    """What of a well-formed entry this version's Fetcher has no reader for. S3 brings both and deletes this."""
-    if source.kind == "feed":
-        return "kind: `feed` is not supported in this version, only `listing`"
-    if source.link != "repo":
-        return f"link: `{source.link}` is not supported in this version, only `repo`"
-    return None
 
 
 def _entry_nodes(root: yaml.Node | None) -> Sequence[yaml.Node]:

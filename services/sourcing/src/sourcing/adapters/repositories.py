@@ -1,11 +1,14 @@
 """SQLAlchemy repositories and the transaction scope for Sourcing."""
 
-from typing import Literal
+from collections.abc import Callable
+from typing import Final, Literal
 
+from prometheus_client import Counter
 from pydantic import TypeAdapter
-from sqlalchemy import select
+from sqlalchemy import event, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText
@@ -16,10 +19,13 @@ from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
 from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
 from sourcing.domain.items import Called, Evidence, PageSaid, revision_of
+from sourcing.domain.sources import next_read_of
 from sourcing.ports import ReadFailed, ReadSucceeded, StoredItem
 
 _LINK: TypeAdapter[CheckedLink] = TypeAdapter(CheckedLink)
 """A link read back is checked again, as every stored checked value is."""
+_READS: Final = Counter("sourcing_reads", "Reads recorded, by source and by ok or why it failed", ["source", "outcome"])
+_REFUSED: Final = Counter("sourcing_entries_refused", "Entries that became no item", ["source", "reason"])
 _TITLES: TypeAdapter[tuple[SourceTitle, ...]] = TypeAdapter(tuple[SourceTitle, ...])
 
 
@@ -47,7 +53,25 @@ class SqlReadRepository:
             .on_conflict_do_nothing(index_elements=[ReadRow.read_id])
             .returning(ReadRow.read_id)
         )
-        return "held" if recorded is None else "recorded"
+        if recorded is None:
+            return "held"
+        _once_committed(self._session, lambda: _count(source_id, outcome))
+        return "recorded"
+
+
+def _once_committed(session: AsyncSession, count: Callable[[], None]) -> None:
+    """A read whose transaction is undone comes again, and is counted then."""
+    event.listen(session.sync_session, "after_commit", lambda _: count(), once=True)
+
+
+def _count(source_id: SourceId, outcome: ReadSucceeded | ReadFailed) -> None:
+    match outcome:
+        case ReadSucceeded(refused=refused):
+            _READS.labels(source_id, "ok").inc()
+            for reason, entries in refused.items():
+                _REFUSED.labels(source_id, reason).inc(entries)
+        case ReadFailed(error=error):
+            _READS.labels(source_id, error.kind).inc()
 
 
 class SqlItemRepository:
@@ -75,7 +99,7 @@ class SqlItemRepository:
             ),
         )
 
-    async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "again", "held"]:
+    async def add_sighting(self, sighting: ItemSeen) -> Literal["first", "returned", "again", "held"]:
         created = await self._session.scalar(
             insert(ItemRow)
             .values(
@@ -105,7 +129,48 @@ class SqlItemRepository:
         )
         if added is None:
             return "held"
-        return "again" if created is None else "first"
+        if created is not None:
+            return "first"
+        return "returned" if await self._renamed(sighting) or not await self._shown_before(sighting) else "again"
+
+    async def _renamed(self, sighting: ItemSeen) -> bool:
+        """Whether this source gave it another title last time."""
+        title = sighting.title.untrusted_str()
+        last = await self._session.scalar(
+            select(SightingRow.title)
+            .where(
+                SightingRow.item_id == sighting.item_id,
+                SightingRow.source_id == sighting.source_id,
+                SightingRow.read_id < sighting.read_id,
+            )
+            .order_by(SightingRow.title == "", SightingRow.read_id.desc())
+            .limit(1)
+        )
+        return title != "" and last is not None and last != title
+
+    async def _shown_before(self, sighting: ItemSeen) -> bool:
+        """Whether any source's last good read before this one held it: it did when none came after the source's
+        sighting."""
+        shown, later = aliased(SightingRow), aliased(ReadRow)
+        none_after = ~exists().where(
+            later.source_id == shown.source_id,
+            later.outcome == "ok",
+            later.read_id > shown.read_id,
+            or_(later.source_id != sighting.source_id, later.read_id < sighting.read_id),
+        )
+        held = select(shown.read_id).where(
+            shown.item_id == sighting.item_id,
+            or_(shown.source_id != sighting.source_id, shown.read_id < sighting.read_id),
+            none_after,
+        )
+        return await self._session.scalar(held.limit(1)) is not None
+
+    async def take_over(self, item_id: ItemId, source_id: SourceId) -> None:
+        await self._session.execute(update(ItemRow).where(ItemRow.item_id == item_id).values(source_id=source_id))
+        waiting = SHARED.waiting_work
+        await self._session.execute(
+            update(waiting).where(waiting.c.subject == item_id).values(trigger=next_read_of(source_id))
+        )
 
     async def save_evidence(self, item_id: ItemId, page: PageSaid) -> Evidence | None:
         row = await self._session.get(EvidenceRow, item_id)

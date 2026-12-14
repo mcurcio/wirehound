@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<rss version="2.0">
+<channel>
+<title>Roundup</title>
+<link>https://www.news.example.com/</link>
+<description>Top news, from all around the web</description>
+<language>en-us</language>
+<pubDate>Thu, 01 Jan 2026 22:55:42 -0500</pubDate>
+<item>
+  <title>Opalridge closes its last quarry, after 90 years (A Writer/The Daily Pebble)</title>
+  <link>https://www.news.example.com/260102/p10#a260102p10</link>
+  <description><![CDATA[<A HREF="https://news.example.com/"><IMG VSPACE="4" HSPACE="4" BORDER="0" ALIGN="RIGHT" SRC="http://www.news.example.com/i10.jpg"></A>
+<P><A HREF="/260102/p10#a260102p10" TITLE="permalink"><IMG WIDTH=11 HEIGHT=12 SRC="http://www.news.example.com/img/pml.png"></A> A Writer / <A HREF="mailto:desk@pebble.example.org">The Daily Pebble</A>:<BR>
+<SPAN STYLE="font-size:1.3em;"><B><A HREF="https://pebble.example.org/quarry?a=1&amp;b=2">Opalridge closes its last quarry, after 90 years</A></B></SPAN>&nbsp; &mdash;&nbsp; The quarry fell silent on Thursday &hellip; </P>
+]]></description>
+  <pubDate>Thu, 01 Jan 2026 22:55:01 -0500</pubDate>
+  <guid>https://www.news.example.com/260102/p10#a260102p10</guid>
+</item>
+<item>
+  <title>What we read this week</title>
+  <link>https://www.news.example.com/260101/p1#a260101p1</link>
+  <description><![CDATA[<P><A HREF="https://www.news.example.com/260101/p1#a260101p1" TITLE="permalink">All of it</A></P>]]></description>
+  <guid>https://www.news.example.com/260101/p1#a260101p1</guid>
+</item>
+</channel>
+</rss>

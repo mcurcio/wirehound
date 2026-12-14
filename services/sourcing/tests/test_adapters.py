@@ -1,6 +1,7 @@
 """The source-list file, the Fetcher client, the revisions and the composed app."""
 
 import asyncio
+import gzip
 import json
 import secrets
 from collections.abc import AsyncIterator
@@ -30,9 +31,11 @@ from persistence.sqlalchemy.migrations import upgrade_to_head
 from persistence.testing.postgres import fresh_database
 from primitives.errors import Unavailable
 from primitives.result import Err, Ok
+from primitives.system_clock import SystemClock
 from sourcing.adapters.fetcher_client import MAX_ANSWER_BYTES, HttpFetcher
 from sourcing.adapters.source_file import FileSourceList, SourceListError, load_source_list
 from sourcing.adapters.tables import SourcingBase
+from sourcing.domain.sources import period_of, read_id_of
 from sourcing.main import SourcingSettings, create_app
 
 pytestmark = pytest.mark.anyio
@@ -54,6 +57,13 @@ sources:
     extractor: github-trending
     link: repo
     every_minutes: 15
+
+  - id: a-feed
+    url: https://news.example.com/feed
+    kind: feed
+    link: headline-link
+    every_minutes: 30
+    max_age_days: 2
 """
 
 
@@ -67,7 +77,11 @@ def test_a_source_list_is_loaded(tmp_path: Path) -> None:
     sources = load_source_list(write(tmp_path, SOURCES))
     weekly = sources.get(SourceId("weekly"))
     assert weekly is not None
-    assert (weekly.kind, weekly.every_minutes) == ("listing", 15)
+    assert (weekly.kind, weekly.every_minutes, weekly.max_age_days) == ("listing", 15, 7)
+    feed = sources.get(SourceId("a-feed"))
+    assert feed is not None
+    assert (feed.kind, feed.link, feed.max_age_days) == ("feed", "headline-link", 2)
+    assert [source.id for source in sources.all()] == ["trending", "weekly", "a-feed"]
     assert sources.get(SourceId("gone")) is None
 
 
@@ -81,14 +95,9 @@ def test_a_source_list_is_loaded(tmp_path: Path) -> None:
             "kind: Input should be 'feed' or 'listing'",
         ),
         ("    extractor: github-trending\n", "", 10, "a listing needs an extractor"),
-        (
-            "    kind: listing\n    extractor: github-trending\n",
-            "    kind: feed\n",
-            10,
-            "kind: `feed` is not supported",
-        ),
-        ("link: repo", "link: entry", 10, "link: `entry` is not supported"),
-        ("link: repo", "link: linked-article", 10, "link: `linked-article` is not supported"),
+        ("    kind: listing\n", "    kind: feed\n", 10, "a feed takes no extractor"),
+        ("link: repo", "link: linked-article", 10, "link: Input should be 'entry', 'headline-link' or 'repo'"),
+        ("max_age_days: 2", "max_age_days: 0", 17, "max_age_days: "),
         ("every_minutes: 15", "every_minutes: '15'", 10, "every_minutes: "),
         ("every_minutes: 15", "every_minute: 15", 10, "every_minute: "),
         ("id: weekly", "id: trending", 10, "already has the id 'trending'"),
@@ -169,6 +178,19 @@ async def test_the_fetchers_answer_is_a_result() -> None:
     assert await fetcher(answer).fetch(REQUEST) == Err(refusal)
 
 
+async def test_a_proxy_that_would_compress_the_answer_is_asked_not_to() -> None:
+    """Packed, every answer would be none, and every fetch come again."""
+
+    def compressing(request: httpx.Request) -> httpx.Response:
+        body = FetchOk(result=EntriesResult(kind="feed", final_url=REQUEST.url, entries=())).model_dump_json().encode()
+        packs = "gzip" in request.headers.get("accept-encoding", "")
+        headers = {"content-encoding": "gzip"} if packs else {}
+        return httpx.Response(200, headers=headers, stream=httpx.ByteStream(gzip.compress(body) if packs else body))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(compressing), base_url="http://fetcher:8000")
+    assert isinstance(await HttpFetcher(client).fetch(REQUEST), Ok)
+
+
 async def test_an_answer_too_large_to_hold_is_an_outcome_and_is_not_read_on() -> None:
     sent = 0
 
@@ -236,12 +258,15 @@ async def test_the_app_answers_a_tick_and_reports_its_work(tmp_path: Path) -> No
             app.router.lifespan_context(app),
             httpx.AsyncClient(transport=transport, base_url="http://a") as client,
         ):
+            before = SystemClock().now()
             answer = await client.post("/v1/events", headers=headers, json={"slot": "2026-01-02T03:00:00Z"})
             due = [event["envelope"]["data"] for event in answer.json()["emit"]]
-            assert due == [
-                {"readId": "trending@2026-01-02T03:00Z", "sourceId": "trending"},
-                {"readId": "weekly@2026-01-02T03:00Z", "sourceId": "weekly"},
-            ]
+            assert [read["sourceId"] for read in due] == ["trending", "weekly", "a-feed"]
+            trending = load_source_list(write(tmp_path, SOURCES)).get(SourceId("trending"))
+            assert trending is not None
+            assert due[0]["readId"] in {
+                read_id_of(trending.id, period_of(trending, now)) for now in (before, SystemClock().now())
+            }
             # The Fetcher does not answer: not now, and the event comes again.
             read = headers | {"ce_id": "01890000-0000-7000-8000-000000000002", "ce_type": "news.read.due.v1"}
             read["ce_subject"] = "trending"

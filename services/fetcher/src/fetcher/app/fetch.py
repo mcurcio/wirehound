@@ -18,6 +18,7 @@ from contracts.internal.fetch import (
     ReadmeRequest,
 )
 from fetcher.ports import EntriesParser, Isolation, PageClient, PageText, TextExtractor
+from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
 
 _FEED: Final = "application/atom+xml, application/rss+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.1"
@@ -34,8 +35,10 @@ class FetchUseCase:
         articles: TextExtractor,
         readmes: TextExtractor,
         isolation: Isolation,
+        at_once: int,
     ) -> None:
-        """``listings`` must cover every ``ExtractorName`` (refused at construction otherwise)."""
+        """``listings`` must cover every ``ExtractorName`` (refused at construction otherwise). ``at_once``: the
+        requests that may be in hand, each with a page of its own in memory while it waits to be read."""
         missing = set(get_args(ExtractorName.__value__)) - set(listings)
         if missing:
             raise ValueError(f"no list-page reader for {', '.join(sorted(missing))}")
@@ -45,9 +48,21 @@ class FetchUseCase:
         self._articles = articles
         self._readmes = readmes
         self._isolation = isolation
+        self._at_once = at_once
+        self._in_hand = 0
 
     async def fetch(self, request: FetchRequest) -> Result[FetchResult, FetchError]:
-        """``readme`` reads ``https://github.com/<owner>/<name>``."""
+        """``readme`` reads ``https://github.com/<owner>/<name>``. One request too many raises
+        ``primitives.errors.Unavailable`` before its site is asked, so that asking again costs the site nothing."""
+        if self._in_hand >= self._at_once:
+            raise Unavailable("place for another request")
+        self._in_hand += 1
+        try:
+            return await self._fetch(request)
+        finally:
+            self._in_hand -= 1
+
+    async def _fetch(self, request: FetchRequest) -> Result[FetchResult, FetchError]:
         match request:
             case FeedRequest(url=url):
                 return await self._entries("feed", url, _FEED, self._feeds)

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Cloudflare Blog</title>
+    <description>Technical deep dives, product updates, and insights from the teams that are helping to build a better Internet.</description>
+    <link>https://blog.cloudflare.com/</link>
+    <language>en-us</language>
+    <atom:link href="https://blog.cloudflare.com/rss/" rel="self" type="application/rss+xml"/>
+    <image>
+      <url>https://blog.cloudflare.com/favicon.ico</url>
+      <title>Cloudflare Blog</title>
+      <link>https://blog.cloudflare.com</link>
+    </image>
+    <lastBuildDate>Fri, 02 Jan 2026 03:45:24 GMT</lastBuildDate>
+    <item>
+      <title>Open-sourcing Puddle: Lessons from a cache that forgets</title>
+      <link>https://blog.cloudflare.com/open-sourcing-puddle/</link>
+      <pubDate>Fri, 02 Jan 2026 02:00:00 GMT</pubDate>
+      <description>We built Puddle to forget on purpose. Now, we’re open-sourcing it and sharing what we don’t remember.</description>
+      <dc:creator>A Writer</dc:creator>
+      <category>Open Source</category>
+      <content:encoded><![CDATA[<p>Last year, <a href="https://blog.cloudflare.com/introducing-puddle"><span style="text-decoration:underline">we introduced Puddle</span></a>, a cache that forgets. Today it is on <a href="https://github.com/opalridge/puddle">GitHub</a>.</p>]]></content:encoded>
+      <guid isPermaLink="false">01ABCDEFGHJKMNPQRSTVWXYZ00</guid>
+    </item>
+  </channel>
+</rss>

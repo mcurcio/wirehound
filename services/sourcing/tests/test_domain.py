@@ -1,5 +1,6 @@
 """Which sources are due, and which entries of a read become items."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from hashlib import sha256
@@ -21,6 +22,7 @@ from sourcing.domain.items import (
     EntryRefusal,
     Evidence,
     PageSaid,
+    SightingPlan,
     evidence_target,
     item_id_of,
     kept_text,
@@ -28,7 +30,7 @@ from sourcing.domain.items import (
     publisher_of,
     revision_of,
 )
-from sourcing.domain.sources import LinkRule, SourceConfig, fetch_of, is_due, next_read_of, read_id_of
+from sourcing.domain.sources import LinkRule, SourceConfig, fetch_of, next_read_of, period_of, read_id_of
 
 
 def source(**changes: object) -> SourceConfig:
@@ -42,8 +44,15 @@ def source(**changes: object) -> SourceConfig:
     return SourceConfig.model_validate(fields | changes)
 
 
-def entry(link: str | None, published_at: datetime | None = None) -> Entry:
-    return Entry(link=link, title=UntrustedText("t"), published_at=published_at)
+NOW = datetime(2026, 1, 9, 12, tzinfo=UTC)
+
+
+def entry(link: str | None, published_at: datetime | None = None, headline_link: str | None = None) -> Entry:
+    return Entry(link=link, headline_link=headline_link, title=UntrustedText("t"), published_at=published_at)
+
+
+def plan(of: SourceConfig, entries: Sequence[Entry], read_from: str | None = None) -> SightingPlan:
+    return plan_sightings(of, entries, read_from=Url(read_from or of.url), now=NOW)
 
 
 def checked(link: str) -> CheckedLink:
@@ -60,6 +69,8 @@ def checked(link: str) -> CheckedLink:
         ({"url": "news.example.com/feed"}, "absolute"),
         ({"url": "file:///etc/hosts"}, "absolute"),
         ({"every_minutes": 0}, "every_minutes"),
+        ({"max_age_days": 0}, "max_age_days"),
+        ({"link": "linked-article"}, "link"),
         ({"kind": "listing"}, "needs an extractor"),
         ({"extractor": "github-trending"}, "takes no extractor"),
         ({"schedule": "hourly"}, "schedule"),
@@ -70,18 +81,19 @@ def test_a_bad_source_is_refused(changes: dict[str, object], problem: str) -> No
         source(**changes)
 
 
-def test_a_source_is_due_when_the_epoch_minutes_divide() -> None:
+def test_a_period_starts_when_the_epoch_minutes_divide() -> None:
     midnight = datetime(2026, 1, 2, tzinfo=UTC)
-    due = [minute for minute in range(60) if is_due(source(), midnight + timedelta(minutes=minute))]
-    assert due == [0, 15, 30, 45]
+    periods = [period_of(source(), midnight + timedelta(minutes=minute, seconds=59)) for minute in range(60)]
+    assert periods == [midnight + timedelta(minutes=minute // 15 * 15) for minute in range(60)]
     india = midnight.astimezone(timezone(timedelta(hours=5, minutes=30)))
-    assert is_due(source(every_minutes=1440), india)
-    assert not is_due(source(every_minutes=1440), midnight + timedelta(hours=12))
+    assert period_of(source(every_minutes=1440), india + timedelta(hours=23)) == midnight
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    assert period_of(source(every_minutes=10**12), midnight) == epoch, "a period longer than time itself"
 
 
-def test_a_read_is_named_by_its_source_and_utc_slot() -> None:
-    slot = datetime(2026, 1, 2, 5, 34, tzinfo=timezone(timedelta(hours=5, minutes=30)))
-    assert read_id_of(SourceId("a-source"), slot) == "a-source@2026-01-02T00:04Z"
+def test_a_read_is_named_by_its_source_and_its_period_in_utc() -> None:
+    period = datetime(2026, 1, 2, 5, 34, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    assert read_id_of(SourceId("a-source"), period) == "a-source@2026-01-02T00:04Z"
     assert next_read_of(SourceId("a-source")) != next_read_of(SourceId("b-source"))
 
 
@@ -98,9 +110,6 @@ def test_a_read_is_one_fetch_of_the_sources_page() -> None:
         ("entry", "http://example.com/a", "link-refused"),
         ("entry", "/relative", "link-refused"),
         ("entry", "https://news.example.com/a", None),
-        ("linked-article", "https://news.example.com/item?id=1", "aggregator-link"),
-        ("linked-article", "https://www.news.example.com/item?id=1", "aggregator-link"),
-        ("linked-article", "https://example.com/a", None),
         ("repo", "https://github.com/owner/name.js", None),
         ("repo", "https://github.com/owner", "not-a-repo"),
         ("repo", "https://github.com/owner/name/issues", "not-a-repo"),
@@ -109,14 +118,56 @@ def test_a_read_is_one_fetch_of_the_sources_page() -> None:
     ],
 )
 def test_each_link_rule(rule: LinkRule, link: str | None, refusal: EntryRefusal | None) -> None:
-    plan = plan_sightings(source(link=rule), [entry(link)])
-    assert plan.refused == ({} if refusal is None else {refusal: 1})
-    assert [accepted.link for accepted in plan.accepted] == ([link] if refusal is None else [])
+    found = plan(source(link=rule), [entry(link, headline_link="https://example.org/b")])
+    assert found.refused == ({} if refusal is None else {refusal: 1})
+    assert [accepted.link for accepted in found.accepted] == ([link] if refusal is None else [])
+
+
+@pytest.mark.parametrize(
+    ("link", "headline_link", "refusal"),
+    [
+        ("https://news.example.com/item?id=1", "https://example.com/a", None),
+        (None, "https://example.com/a", None),
+        ("https://news.example.com/item?id=1", None, "aggregator-link"),
+        ("https://news.example.com/item?id=1", "https://news.example.com/item?id=2", "aggregator-link"),
+        ("https://news.example.com/item?id=1", "http://example.com/a", "link-refused"),
+    ],
+)
+def test_a_headline_link_is_the_one_in_the_text_that_leaves_the_source(
+    link: str | None, headline_link: str | None, refusal: EntryRefusal | None
+) -> None:
+    found = plan(source(link="headline-link"), [entry(link, headline_link=headline_link)])
+    assert found.refused == ({} if refusal is None else {refusal: 1})
+    assert [accepted.link for accepted in found.accepted] == ([headline_link] if refusal is None else [])
+
+
+def test_an_entry_is_too_old_past_its_sources_days() -> None:
+    a, b = "https://example.com/a", "https://example.com/b"
+    week = NOW - timedelta(days=7)
+    found = plan(
+        source(),
+        [
+            entry(a, week - timedelta(seconds=1)),
+            entry(b, week),
+            entry(a),
+            entry("https://example.com/c", NOW + timedelta(days=400)),
+            entry(None, week - timedelta(days=1)),
+        ],
+    )
+    assert [(accepted.link, accepted.published_at) for accepted in found.accepted] == [
+        (b, week),
+        (a, None),
+        ("https://example.com/c", NOW + timedelta(days=400)),
+    ]
+    assert found.refused == {"too-old": 2}, "whatever else is wrong with one"
+
+    lasting = source(max_age_days=10**12)
+    assert len(plan(lasting, [entry(a, datetime(1, 1, 1, tzinfo=UTC))]).accepted) == 1
 
 
 def test_entries_keep_the_page_order_and_the_first_of_duplicates() -> None:
-    early, late = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC)
-    plan = plan_sightings(
+    early, late = NOW - timedelta(days=2), NOW - timedelta(days=1)
+    found = plan(
         source(),
         [
             entry("https://www.example.com/b?utm_source=feed", early),
@@ -126,23 +177,64 @@ def test_entries_keep_the_page_order_and_the_first_of_duplicates() -> None:
             entry(None),
         ],
     )
-    assert [(accepted.link, accepted.published_at) for accepted in plan.accepted] == [
+    assert [(accepted.link, accepted.published_at) for accepted in found.accepted] == [
         ("https://www.example.com/b", early),
         ("https://example.com/a", None),
     ]
-    assert plan.accepted[0].publisher == "example.com"
-    assert plan.refused == {"no-link": 2, "repeated": 1}
+    assert found.accepted[0].publisher == "example.com"
+    assert found.refused == {"no-link": 2, "repeated": 1}
 
 
 def test_entries_past_the_limit_are_not_looked_at() -> None:
     """Whether they would be accepted or not."""
     links = [f"https://example.com/{number}" for number in range(MAX_ENTRIES_PER_READ + 3)]
-    plan = plan_sightings(source(), [entry(link) for link in links])
-    assert [accepted.link for accepted in plan.accepted] == links[:MAX_ENTRIES_PER_READ]
-    assert plan.refused == {"over-limit": 3}
+    found = plan(source(), [entry(link) for link in links])
+    assert [accepted.link for accepted in found.accepted] == links[:MAX_ENTRIES_PER_READ]
+    assert found.refused == {"over-limit": 3}
 
-    plan = plan_sightings(source(), [entry("http://example.com/")] * (MAX_ENTRIES_PER_READ + 3))
-    assert plan.refused == {"link-refused": MAX_ENTRIES_PER_READ, "over-limit": 3}
+    found = plan(source(), [entry("http://example.com/")] * (MAX_ENTRIES_PER_READ + 3))
+    assert found.refused == {"link-refused": MAX_ENTRIES_PER_READ, "over-limit": 3}
+
+
+def test_old_entries_take_no_place_from_the_news_behind_them() -> None:
+    """An archive listed oldest first."""
+    old = [entry(f"https://example.com/old/{number}", NOW - timedelta(days=900)) for number in range(600)]
+    links = [f"https://example.com/{number}" for number in range(MAX_ENTRIES_PER_READ + 3)]
+    found = plan(source(), [*old, *(entry(link, NOW) for link in links)])
+    assert [accepted.link for accepted in found.accepted] == links[:MAX_ENTRIES_PER_READ]
+    assert found.refused == {"too-old": 600, "over-limit": 3}
+
+
+PRIVATE = "https://feeds.example.com/rss?token=a-token&utm_source=x"
+
+
+@pytest.mark.parametrize("rule", ["entry", "headline-link"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://feeds.example.com/rss?token=a-token",
+        "https://FEEDS.example.com/rss?token=a-token&utm_source=x#post-1",
+        "https://feeds.example.com/%72ss?token=a%2Dtoken",
+    ],
+)
+@pytest.mark.parametrize(
+    ("listed", "read_from"),
+    [
+        (PRIVATE, "https://cdn.example.org/feed.xml"),
+        ("https://www.news.example.com/feed", PRIVATE),
+        ("https://www.news.example.com/feed", "https://reader:key@feeds.example.com:443/rss?token=a-token"),
+        ("http://feeds.example.com/rss?token=a-token", "https://cdn.example.org/feed.xml"),
+    ],
+    ids=["listed", "redirected", "with-a-login", "over-http"],
+)
+def test_the_address_a_source_is_read_at_is_never_an_items_link(
+    rule: LinkRule, link: str, listed: str, read_from: str
+) -> None:
+    """It can be private, and every reader of the feed would get it."""
+    own, other = entry(link, headline_link=link), "https://feeds.example.org/post?id=1"
+    found = plan(source(url=listed, link=rule), [own, entry(other, headline_link=other)], read_from)
+    assert [accepted.link for accepted in found.accepted] == [other]
+    assert sum(found.refused.values()) == 1
 
 
 def test_an_item_is_its_link() -> None:
@@ -153,9 +245,10 @@ def test_an_item_is_its_link() -> None:
 
 def test_what_an_items_evidence_is() -> None:
     repo, article = checked("https://github.com/owner/name"), checked("https://example.com/a")
-    assert evidence_target(source(link="repo"), repo) == ReadmeTarget(repo=GitHubRepo(owner="owner", name="name"))
-    assert evidence_target(source(link="entry"), repo) == ArticleTarget(url=Url(repo))
-    assert evidence_target(source(link="repo"), article) == ArticleTarget(url=Url(article))
+    assert evidence_target(repo) == ReadmeTarget(repo=GitHubRepo(owner="owner", name="name"))
+    assert evidence_target(article) == ArticleTarget(url=Url(article))
+    inside = checked("https://github.com/owner/name/releases/tag/v1")
+    assert evidence_target(inside) == ArticleTarget(url=Url(inside))
 
 
 def test_kept_text_is_cut_at_a_character() -> None:
@@ -169,7 +262,7 @@ def test_what_a_source_says_of_an_entry_is_kept_to_a_bound() -> None:
         Entry(link="https://example.com/a", title=long, excerpt=long),
         Entry(link="https://example.com/b", title=UntrustedText("")),
     ]
-    first, second = plan_sightings(source(), entries).accepted
+    first, second = plan(source(), entries).accepted
     assert first.title.untrusted_str() == "é" * (MAX_TITLE_BYTES // 2)
     assert first.excerpt is not None
     assert first.excerpt.untrusted_str() == "é" * (MAX_EXCERPT_BYTES // 2)
@@ -181,8 +274,8 @@ def test_a_title_of_blanks_is_none() -> None:
         Entry(link=f"https://example.com/{n}", title=UntrustedText(title))
         for n, title in enumerate([" \n\x00", " a b "])
     )
-    plan = plan_sightings(source(), [blank, spaced])
-    assert [accepted.title.untrusted_str() for accepted in plan.accepted] == ["", "a b"]
+    found = plan(source(), [blank, spaced])
+    assert [accepted.title.untrusted_str() for accepted in found.accepted] == ["", "a b"]
 
 
 def said(title: str, text: str | None) -> PageSaid:
