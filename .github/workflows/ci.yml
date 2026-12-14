@@ -165,7 +165,7 @@ jobs:
         run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
       - name: Push it as sha-<commit> and main
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}" # a registry takes lower case only
+          image="ghcr.io/$(tr '[:upper:]' '[:lower:]' <<<"$GITHUB_REPOSITORY")" # a registry takes lower case only
           for tag in "sha-$GITHUB_SHA" main; do
             docker tag built "$image:$tag"
             docker push "$image:$tag"
@@ -182,7 +182,7 @@ jobs:
     permissions:
       contents: write # the version's tag and its GitHub Release; nothing is committed to main
     outputs:
-      version: ${{ steps.release.outputs.version }} # empty when the commits ask for no release
+      version: ${{ steps.released.outputs.version }} # empty when this commit has no version
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -193,12 +193,27 @@ jobs:
           node-version-file: .nvmrc
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Release what the commits ask for
-        id: release
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: npx --no-install semantic-release
+      # semantic-release pushes the tag before it makes the GitHub Release, and finds nothing to do when it is run again
+      # after that. So the version is read from the tag on this commit, whichever attempt made it.
+      - name: Read the version from the tag, and make its GitHub Release if it is missing
+        id: released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(git tag --points-at "$GITHUB_SHA" 'v*')"
+          if [[ -z $tag ]]; then
+            echo "This commit has no version."
+            exit 0
+          fi
+          gh release view "$tag" >/dev/null ||
+            gh release create "$tag" --verify-tag --title "$tag" --generate-notes
+          echo "version=${tag#v}" >>"$GITHUB_OUTPUT"
 
   # The version's tag on the image that `image` pushed: not built again, so the release is the image that was started.
+  # Once it is there it stays: running every job again builds a new image, and a version must not change.
   publish:
     needs: release
     if: needs.release.outputs.version != ''
@@ -212,5 +227,9 @@ jobs:
         env:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="ghcr.io/$(tr '[:upper:]' '[:lower:]' <<<"$GITHUB_REPOSITORY")"
+          if docker buildx imagetools inspect "$image:$VERSION"; then
+            echo "$image:$VERSION is published already."
+            exit 0
+          fi
           docker buildx imagetools create --prefer-index=false --tag "$image:$VERSION" "$image:sha-$GITHUB_SHA"

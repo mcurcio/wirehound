@@ -15,8 +15,8 @@ pinned by commit SHA, Python comes through `uv sync --locked`, and the workflow 
 
 ## Owns
 
-`.github/workflows/ci.yml`, `.releaserc.json`, `package.json`, `package-lock.json`, `.nvmrc`, and the
-`node_modules/` line of `.gitignore`.
+`.github/workflows/ci.yml`, `.releaserc.json`, `package.json`, `package-lock.json`, `.nvmrc`, the
+`node_modules/` line of `.gitignore`, and `tests/test_release_job.py`.
 
 ## Frozen shape of what is left
 
@@ -25,12 +25,18 @@ pinned by commit SHA, Python comes through `uv sync --locked`, and the workflow 
   jobs because only a whole job can be given `packages: write`, and no pull request needs it.
 - `release` job: `needs:` every check job and `image`, runs only on a push to `main`,
   `concurrency: { group: release, cancel-in-progress: false }`, `contents: write`, checkout with
-  `fetch-depth: 0`, `persist-credentials: false`. Plugins: commit-analyzer, release-notes-generator, exec (writes
-  `version` to `GITHUB_OUTPUT`), github (comments, labels and failure issues off). The first two read commits with the
-  `conventionalcommits` preset: the default one does not understand `feat!:`, and would release nothing for it.
-- `publish` job after `release`, only when there is a version: adds the version as a tag to the image that `image`
-  pushed. Nothing is built again, so the release is the very image of `sha-<commit>`. The image name comes from
-  `GITHUB_REPOSITORY`, so the project name stays in one place.
+  `fetch-depth: 0`, `persist-credentials: false`. Plugins: commit-analyzer, release-notes-generator, github (comments,
+  labels and failure issues off). The first two read commits with the `conventionalcommits` preset: the default one does
+  not understand `feat!:`, and would release nothing for it.
+- The job's output `version` is read from the `v*` tag on the commit, in a step after semantic-release, never from
+  semantic-release itself. That pushes the tag before it makes the GitHub Release, and a run after a failure in between
+  finds nothing to release and passes. The same step makes the GitHub Release when the tag has none, with the notes that
+  GitHub generates (the list of pull requests) in place of semantic-release's, and fails when it cannot. So a run that
+  failed is repaired by running it again, its failed jobs or all of them.
+- `publish` job after `release`, only when the commit has a version: adds the version as a tag to the image that `image`
+  pushed. Nothing is built again, so the release is the very image of `sha-<commit>`. A version that is in the registry
+  already stays as it is: running all jobs again builds another image and moves `sha-<commit>`, never the version. The
+  image name comes from `GITHUB_REPOSITORY`, so the project name stays in one place.
 - New actions pinned by commit SHA like the others; Node from `.nvmrc`.
 
 **The notes are on the GitHub Release; there is no `CHANGELOG.md`.** This page first had the release commit one to `main`.
@@ -49,7 +55,8 @@ to `main` with this slice in it makes the release. After it a breaking change ma
 
 1. `actionlint` passes on the workflow.
 2. `npx semantic-release --dry-run --no-ci` runs. On the slice's branch, add `--branches <branch>`.
-3. The workflow runs green on the slice's pull request. `image`, `release` and `publish` run for the first time on `main`.
+3. `uv run pytest tests/test_release_job.py` passes: the steps that repair a release that stopped half way.
+4. The workflow runs green on the slice's pull request. `image`, `release` and `publish` run for the first time on `main`.
 
 ## Land
 
