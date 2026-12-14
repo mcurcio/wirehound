@@ -51,8 +51,9 @@ other as an article, whichever source shows it. One address read in two ways wou
 
 **An unreadable page is a story too.** At the first `FetchError`, or a page with no readable text, Sourcing sends
 `ItemEvidence` that is not `readable`, with the source's own title (`source_title`), and parks the fetch if it was an
-error. A later success is the next revision, with a text: the same story, improved. The Fetcher gives no `title` for an
-article it cannot read, because that is often its sign-in wall's; for a fetch error Sourcing has none either.
+error. A later success is the next revision, with a text; Story desk judges it with its story offered (S2), and a page
+that tells the same news joins that story. The Fetcher gives no `title` for an article it cannot read, because that is
+often its sign-in wall's; for a fetch error Sourcing has none either.
 
 **When a known address is read again.** `add_sighting` answers `returned`, and the item is fetched, when
 
@@ -146,8 +147,11 @@ Each is closed with a test that was red, or with a measurement that shows it can
 3. **Tried live**, once, by hand: each listed source and five of its articles, with the user agent the example ships. The
    pull request has the table: source, entries accepted and refused by reason, articles read and refused by status. A
    source whose articles mostly refuse stays listed only with a comment that says so: its stories are titles.
-4. End to end: a recorded feed with an unreadable article gives an entry for it; the page then answers, and the entry
-   keeps its id. Protocol tests a, b and c pass, also when the clock ticks between any two of their steps.
+4. End to end: a recorded feed with an unreadable article gives an entry for it; the page then answers with the same
+   news, it is judged with its story offered and joins it, and the entry keeps its id (on the model stub: this proves
+   the wiring, not the judge). The recorded web serves each article with its entry's title, and the stub compares every
+   title of a report with every title of a lead, leaving out empty ones: one shared page for every article, or a stub
+   that saw only the unreadable revision's empty page title, made the judge found a second story. Protocol tests a, b and c pass, also when the clock ticks between any two of their steps.
 5. Signals: reads by source and outcome, entries refused by source and reason (both counters), fetches by kind and
    result. A source that stops is an alert on reads that are not `ok`, and on no reads at all.
 6. The five leftovers are closed.

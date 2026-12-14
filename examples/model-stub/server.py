@@ -1,9 +1,10 @@
 """Stands in for a language model, so the stack runs without one: OpenAI's two routes, on the standard library alone.
 
 It reads no meaning, it compares the words of titles. ``POST /v1/embeddings``: a vector of the first line's words.
-``POST /v1/chat/completions``: where a report goes (``PlaceAnswer``): the same story when its title and a candidate
-lead's share nearly all their words, a new story that follows it when they share about half, otherwise a new story
-(what happened: the title); and as the headline the first title. A word with a slash (``owner/name``) weighs most, so
+``POST /v1/chat/completions``: where a report goes (``PlaceAnswer``): the same story when one of its titles and one of
+a candidate lead's share nearly all their words, a new story that follows it when they share about half, otherwise a
+new story (what happened: its first title); and as the headline the first title. An empty title says nothing and is
+left out, as is the one of a page that could not be read. A word with a slash (``owner/name``) weighs most, so
 two repositories with one description stay apart. Good enough to see the parts work together, and for nothing else:
 point ``MODEL_BASE_URL`` at a real endpoint to have news judged."""
 
@@ -37,18 +38,24 @@ def vector(text: str) -> list[float]:
     return made if any(made) else [1.0] * DIMENSIONS
 
 
-def first_title(report: dict[str, Any]) -> str:
-    titles = report.get("titles") or [""]
-    return str(titles[0])
+def titles(report: dict[str, Any]) -> list[str]:
+    """Each title that says something, in the order given."""
+    return [str(title) for title in report.get("titles") or [] if str(title).strip()]
+
+
+def likeness(report: list[str], lead: list[str]) -> float:
+    """The most words any title of the one shares with any of the other's."""
+    return max((shared(one, other) for one in report for other in lead), default=0.0)
 
 
 def place(data: dict[str, Any]) -> dict[str, Any]:
-    title = first_title(data["report"])
-    likeness = {story["id"]: shared(title, first_title(story["lead"])) for story in data["candidates"]}
-    likest = max(likeness, key=lambda story: likeness[story], default=None)
-    if likest is not None and likeness[likest] >= SAME:
+    told = titles(data["report"])
+    title = told[0] if told else ""
+    alike = {story["id"]: likeness(told, titles(story["lead"])) for story in data["candidates"]}
+    likest = max(alike, key=lambda story: alike[story], default=None)
+    if likest is not None and alike[likest] >= SAME:
         return {"answer": {"verdict": "same", "story_id": likest, "subjects": []}}
-    follows = likest if likest is not None and likeness[likest] >= DEVELOPMENT else None
+    follows = likest if likest is not None and alike[likest] >= DEVELOPMENT else None
     new = {"verdict": "new", "subjects": [], "happening": title, "occurrence": None, "happened_at": None}
     return {"answer": new | {"follows": follows}}
 

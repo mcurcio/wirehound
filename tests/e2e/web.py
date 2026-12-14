@@ -2,10 +2,10 @@
 
 https://github.com and https://news.example.com (port 443, one answer for both): ``/trending`` the recorded page;
 ``/trending?rows=3&of=x`` its first three rows with every owner renamed ``x-<owner>``, so each test reads repositories
-of its own; ``/feed`` a recorded feed, its news made today's and its links this host's; the articles it links to, the
-one about aquariums as a page with nothing to read; ``/worst/<kind>`` five megabytes that cost much memory;
-``/<owner>/<name>`` a repository page. A list page or a feed answers 503 until the test that reads it opens it, because
-the clock reads every new source once by itself.
+of its own; ``/feed`` a recorded feed, its news made today's and its links this host's; the articles it links to, each
+a page with its entry's title, the one about aquariums as a page with nothing to read; ``/worst/<kind>`` five megabytes
+that cost much memory; ``/<owner>/<name>`` a repository page. A list page or a feed answers 503 until the test that
+reads it opens it, because the clock reads every new source once by itself.
 http port 8000, the tests' own: ``GET /requests`` every page asked for; ``POST /open`` ``{"path"}`` opens a list;
 ``POST /fail`` ``{"path", "times"}`` answers 500 for a page that often; ``POST /v1/events`` answers each event from the
 list of answers in its own body, the last one again and again; ``GET /calls`` each event's calls."""
@@ -30,6 +30,12 @@ FEED = (
     .replace("https://techcrunch.com", "https://news.example.com")
 )
 ARTICLE = (PAGES / "article.html").read_text(encoding="utf-8")
+ARTICLE_TITLE = "Opalridge closes its last quarry"
+TITLES = {
+    urlsplit(link).path: title
+    for title, link in re.findall(r"<item>\s*<title>([^<]*)</title>\s*<link>([^<]*)</link>", FEED)
+}
+"""Each article's path, and its entry's title in the feed."""
 WALLED = (PAGES / "article_walled.html").read_text(encoding="utf-8")
 
 PAGE_BYTES = 5 * 1024 * 1024
@@ -100,7 +106,8 @@ class GitHub(Answering):
             page = start + unit * ((PAGE_BYTES - len(start + end)) // len(unit)) + end
             return self.answer(HTTPStatus.OK, page, "text/html; charset=utf-8")
         if address.path.count("/") > 3:  # /2026/01/01/<name>/
-            return self.answer(HTTPStatus.OK, WALLED if "aquariums" in address.path else ARTICLE, "text/html")
+            article = ARTICLE.replace(ARTICLE_TITLE, TITLES.get(address.path, ARTICLE_TITLE))
+            return self.answer(HTTPStatus.OK, WALLED if "aquariums" in address.path else article, "text/html")
         page = REPOSITORY.replace("sable-otter/otterlint", address.path.strip("/"))
         return self.answer(HTTPStatus.OK, page, "text/html; charset=utf-8")
 
