@@ -155,7 +155,8 @@ services:
     command: [serve, fetcher, --host, 0.0.0.0]
     environment:
       FETCHER_USER_AGENT: ${FETCHER_USER_AGENT:-news-reader/0 (a private feed reader)}
-    # For the app and the two pages it reads at a time, each in a process of its own that gets 384 MB and no more.
+    # For the app and the two pages it reads at a time, each in a process of its own with a limit
+    # (`parse_memory_bytes` in services/fetcher/src/fetcher/main.py has the sum).
     mem_limit: 1g
     networks: [fetch]
 

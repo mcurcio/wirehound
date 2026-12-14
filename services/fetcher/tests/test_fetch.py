@@ -287,9 +287,10 @@ def given_up(why: str) -> float:
 async def test_pages_made_to_take_long_are_given_up_and_hold_up_nothing() -> None:
     """More of them than are read at a time: what else the app does goes on meanwhile, name lookups in the loop's own
     threads included, and a good page gets its turn."""
+    limit = 1.0
     loop = asyncio.get_running_loop()
     loop.set_default_executor(ThreadPoolExecutor(1))
-    isolation = apart(seconds=1)
+    isolation = apart(seconds=limit)
     await isolation.start()
     page = Page(final_url=Url(REPO), content_type="text/html", body=SLOW)
     before = given_up("too-long")
@@ -303,11 +304,11 @@ async def test_pages_made_to_take_long_are_given_up_and_hold_up_nothing() -> Non
             asked = loop.time()
             await loop.getaddrinfo("127.0.0.1", 80)
             assert (await client.get("/healthz")).status_code == 200
-            slowest = max(slowest, loop.time() - asked)
             await asyncio.sleep(0.01)
+            slowest = max(slowest, loop.time() - asked)
     assert [await task for task in reading] == [Err(Unparseable())] * 3
     assert given_up("too-long") == before + 3
-    assert slowest < 0.5
+    assert slowest < limit, "a round that waited for a page took at least the page's whole time"
     assert isinstance(await good, Ok)
 
 

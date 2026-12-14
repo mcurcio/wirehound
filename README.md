@@ -4,7 +4,8 @@ Collects news from public sources (feeds, list pages such as GitHub Trending), f
 from many places into one story, and publishes each story once, with a checked headline and a link
 to the original, as a standard Atom feed any reader can follow.
 
-**Status: pre-alpha.** The thinnest path runs end to end: GitHub Trending, one story per repository, the feed.
+**Status: early.** It reads GitHub Trending and feeds, places every item into a story by meaning, and serves the stories
+as an Atom feed. Releases follow semantic versioning.
 
 ## Shape
 
@@ -98,11 +99,11 @@ event for the topic's `retention.ms` and `segment.ms` together, 7 and 7 days unl
 
 Run elsewhere, the Fetcher needs a writable temporary directory (`/tmp`), on a read-only root file system too: it reads
 each page in a process of its own, and stops at its start where it cannot. Give it 1 GB of memory, or lower
-`FETCHER_PAGES_AT_ONCE` (2) and `FETCHER_PARSE_MEMORY_BYTES` (384 MB for each page).
+`FETCHER_PAGES_AT_ONCE` (2) and `FETCHER_PARSE_MEMORY_BYTES` (335544320, which is 320 MiB, for each page).
 
-After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image. Until the first
-release the tables themselves can change, and `migrate` does not notice: start from empty ones, with `down --volumes`
-(below), or the services fail on a column that is missing.
+After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image. Tables made
+by a build older than the first release (1.0.0) are not upgraded by `migrate`: start from empty ones, with
+`down --volumes` (below), or the services fail on a column that is missing.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.
 
 ## Story desk's settings
@@ -180,6 +181,11 @@ bento lint /pipelines/hop.v1.yaml /pipelines/clock.v1.yaml && bento test /pipeli
 The end-to-end tests start the stack above with recorded pages in place of the web. `E2E_LOGS=<file>` keeps its logs.
 
 Every pull request runs all of these, and builds the image (`.github/workflows/ci.yml`).
+
+**Releases.** Each push to `main` publishes the image, for `linux/amd64`, as `ghcr.io/mcurcio/wirehound:sha-<commit>` and
+`:main`. When its commits ask for a release (`fix`, `feat` or a breaking change, as
+[Conventional Commits](https://www.conventionalcommits.org/) has them), the same image is also tagged with the version,
+`:1.2.3`, and the notes are on the GitHub Release. Nobody sets a version by hand.
 
 ## License
 
