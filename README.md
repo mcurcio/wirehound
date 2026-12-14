@@ -98,7 +98,7 @@ event for the topic's `retention.ms` and `segment.ms` together, 7 and 7 days unl
 
 Run elsewhere, the Fetcher needs a writable temporary directory (`/tmp`), on a read-only root file system too: it reads
 each page in a process of its own, and stops at its start where it cannot. Give it 1 GB of memory, or lower
-`FETCHER_PAGES_AT_ONCE` (2) and `FETCHER_PARSE_MEMORY_BYTES` (384 MB for each page).
+`FETCHER_PAGES_AT_ONCE` (2) and `FETCHER_PARSE_MEMORY_BYTES` (335544320, which is 320 MiB, for each page).
 
 After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image. Until the first
 release the tables themselves can change, and `migrate` does not notice: start from empty ones, with `down --volumes`

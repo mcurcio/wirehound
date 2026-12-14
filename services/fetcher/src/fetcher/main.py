@@ -28,7 +28,9 @@ class FetcherSettings(BaseSettings):
     max_redirects: PositiveInt = 5
     parse_memory_bytes: PositiveInt = 320 * 1024 * 1024
     """What reading one page may take. The container's own limit has to hold this times ``pages_at_once``, ``max_bytes``
-    times ``fetches_at_once``, and some 200 MB for the app: 880 MB as it comes, where the example gives 1 GB."""
+    times ``fetches_at_once``, and some 200 MiB for the app and the process its readers are forked from: 880 MiB as it
+    comes, where the example gives 1 GiB. Measured in the image, on arm64, with every place taken and both readers
+    filling their memory: 755 MiB."""
     pages_at_once: PositiveInt = 2
     """How many pages are read at a time; the others wait."""
     fetches_at_once: PositiveInt = 8
