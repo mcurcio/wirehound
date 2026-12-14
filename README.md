@@ -181,6 +181,11 @@ The end-to-end tests start the stack above with recorded pages in place of the w
 
 Every pull request runs all of these, and builds the image (`.github/workflows/ci.yml`).
 
+**Releases.** Each push to `main` publishes the image, for `linux/amd64`, as `ghcr.io/mcurcio/wirehound:sha-<commit>` and
+`:main`. When its commits ask for a release (`fix`, `feat` or a breaking change, as
+[Conventional Commits](https://www.conventionalcommits.org/) has them), the same image is also tagged with the version,
+`:1.2.3`, and the notes are on the GitHub Release. Nobody sets a version by hand.
+
 ## License
 
 MIT

@@ -1,4 +1,7 @@
-# Every check, on every pull request and on every push to main. Nothing here publishes: no job has a secret or a login.
+# Every check, on every pull request and on every push to main. A pull request publishes nothing, and its jobs may only
+# read the repository. A push to main publishes the image as `sha-<commit>` and `main` (job `image`). When every check has
+# passed, semantic-release decides from the commits whether there is a new version (`release`, .releaserc.json), and that
+# same image gets the version's tag (`publish`). The only credential is the run's own token.
 name: ci
 
 on:
@@ -130,9 +133,84 @@ jobs:
             echo "::endgroup::"
           done
 
-  image:
+  # The image, on a pull request: built and started, never pushed. A job of its own, because `image` may write packages.
+  image-check:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - *checkout
-      - run: docker build .
+      - &build
+        name: Build the image and start it
+        run: |
+          docker build --platform linux/amd64 --tag built \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          docker run --rm built --help
+
+  image:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *checkout
+      - *build
+      - &login
+        name: Log in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+      - name: Push it as sha-<commit> and main
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}" # a registry takes lower case only
+          for tag in "sha-$GITHUB_SHA" main; do
+            docker tag built "$image:$tag"
+            docker push "$image:$tag"
+          done
+
+  release:
+    needs: [lint, types, imports, unit, pipelines, e2e, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write # the version's tag and its GitHub Release; nothing is committed to main
+    outputs:
+      version: ${{ steps.release.outputs.version }} # empty when the commits ask for no release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # semantic-release reads every commit since the last tag
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Release what the commits ask for
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npx --no-install semantic-release
+
+  # The version's tag on the image that `image` pushed: not built again, so the release is the image that was started.
+  publish:
+    needs: release
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - *login
+      - name: Tag the image with the version
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx imagetools create --prefer-index=false --tag "$image:$VERSION" "$image:sha-$GITHUB_SHA"
