@@ -148,10 +148,11 @@ Each is closed with a test that was red, or with a measurement that shows it can
    pull request has the table: source, entries accepted and refused by reason, articles read and refused by status. A
    source whose articles mostly refuse stays listed only with a comment that says so: its stories are titles.
 4. End to end: a recorded feed with an unreadable article gives an entry for it; the page then answers with the same
-   news, it is judged with its story offered and joins it, and the entry keeps its id (on the model stub: this proves
-   the wiring, not the judge). The recorded web serves each article with its entry's title, and the stub compares every
-   title of a report with every title of a lead, leaving out empty ones: one shared page for every article, or a stub
-   that saw only the unreadable revision's empty page title, made the judge found a second story. Protocol tests a, b and c pass, also when the clock ticks between any two of their steps.
+   news, it is judged with its story offered and joins it, and the entry keeps its id. This runs on the model stub, so
+   it proves the wiring, not the judge. The recorded web serves each article with its entry's title, and the stub
+   compares every title of a report with every title of a lead, leaving out empty ones. Without either, the item founds
+   a second story: with one page for every article, or with a stub that sees only the empty page title of the
+   unreadable revision. Protocol tests a, b and c pass, also when the clock ticks between any two of their steps.
 5. Signals: reads by source and outcome, entries refused by source and reason (both counters), fetches by kind and
    result. A source that stops is an alert on reads that are not `ok`, and on no reads at all.
 6. The five leftovers are closed.

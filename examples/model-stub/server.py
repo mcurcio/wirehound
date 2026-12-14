@@ -3,9 +3,9 @@
 It reads no meaning, it compares the words of titles. ``POST /v1/embeddings``: a vector of the first line's words.
 ``POST /v1/chat/completions``: where a report goes (``PlaceAnswer``): the same story when one of its titles and one of
 a candidate lead's share nearly all their words, a new story that follows it when they share about half, otherwise a
-new story (what happened: its first title); and as the headline the first title. An empty title says nothing and is
-left out, as is the one of a page that could not be read. A word with a slash (``owner/name``) weighs most, so
-two repositories with one description stay apart. Good enough to see the parts work together, and for nothing else:
+new story (what happened: its first title); and as the headline the first title. An empty title (the page of an
+article that could not be read) says nothing and is left out. A word with a slash (``owner/name``) weighs most, so two
+repositories with one description stay apart. Good enough to see the parts work together, and for nothing else:
 point ``MODEL_BASE_URL`` at a real endpoint to have news judged."""
 
 import json

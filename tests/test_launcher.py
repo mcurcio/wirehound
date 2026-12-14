@@ -216,6 +216,18 @@ def model_stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     server.server_close()
 
 
+def test_the_model_stub_matches_any_title_of_a_report_with_any_title_of_a_lead() -> None:
+    place = runpy.run_path(str(EXAMPLES / "model-stub/server.py"))["place"]
+    released = "Harbor DB 3.1 released"
+    lead = {"id": "story-1", "lead": {"titles": ["", released]}}
+
+    joined = place({"report": {"titles": ["Other", released]}, "candidates": [lead]})
+    assert joined["answer"]["verdict"] == "same"
+    assert joined["answer"]["story_id"] == "story-1"
+    founded = place({"report": {"titles": ["", released]}, "candidates": []})
+    assert founded["answer"]["happening"] == released, "an empty title says nothing"
+
+
 @pytest.mark.usefixtures("model_stub")
 def test_store_eval_runs_every_shipped_case_on_a_scratch_store_once(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
