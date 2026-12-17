@@ -133,8 +133,9 @@ class OpenAICompatibleModels:
     async def judge[A: BaseModel](self, task: JudgeTask[A]) -> Result[A, ModelError]:
         """Asks for the answer three ways, since not every endpoint honours ``response_format`` (some drop it, and the
         model then answers free text): the strict JSON schema in ``response_format``, the same schema in the
-        instructions, and a reply read tolerantly, where the first JSON object in it that fits is the answer. A text
-        that does not fit is sent back once, with what was wrong; a second that does not fit is ``malformed``."""
+        instructions, and a reply read tolerantly, where the JSON object in it that fits is the answer. A text that
+        does not fit, or that holds two different objects that fit, is sent back once, with what was wrong; a second
+        that does not fit is ``malformed``."""
         schema = _strict_schema(task.answer)
         messages: list[ChatCompletionMessageParam] = [
             {"role": "system", "content": _instructions(task.prompt.text, schema)},
@@ -232,10 +233,18 @@ def _answer[A: BaseModel](reply: ChatCompletion, answer: type[A]) -> Result[A, M
     text = choice.message.content or ""
     try:
         return Ok(_read(text, answer))
-    except ValidationError as error:
+    except _NoAnswer as error:
         if not text.strip() or choice.finish_reason == "length":
             return Err("malformed")
-        return _Unfit(text, _problem(error))
+        return _Unfit(text, error.problem)
+
+
+class _NoAnswer(Exception):
+    """The text holds no one answer; ``problem`` says why, as the model is told it."""
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(problem)
+        self.problem = problem
 
 
 _TRIED_OBJECTS: Final = 64
@@ -243,19 +252,31 @@ _TRIED_OBJECTS: Final = 64
 
 
 def _read[A: BaseModel](text: str, answer: type[A]) -> A:
-    """``text`` as ``answer``, or else the first JSON object in it that is one: a model whose endpoint dropped
-    ``response_format`` may wrap its answer in prose or a code fence. Raises the error of the whole text when it holds
-    no JSON object, else that of the first object found."""
+    """``text`` as ``answer``, or else the one answer the JSON objects in it hold: a model whose endpoint dropped
+    ``response_format`` may wrap its answer in prose or a code fence. Every object in it that is an answer must be the
+    same answer, since which one is meant cannot be told: a model may quote one from its data or an example, or weigh
+    one it then rejects. Raises with the error of the whole text when it holds no JSON object, else with that of the
+    first object found, or with the count of the different answers."""
     try:
         return answer.model_validate_json(text)
     except ValidationError as whole:
+        fits: list[A] = []
         first: ValidationError | None = None
         for found in _objects(text):
             try:
-                return answer.model_validate_json(found)
+                fit = answer.model_validate_json(found)
             except ValidationError as error:
                 first = first or error
-        raise first or whole from None
+            else:
+                if fit not in fits:
+                    fits.append(fit)
+        if len(fits) == 1:
+            return fits[0]
+        if fits:
+            raise _NoAnswer(
+                f"- the answer: the reply holds {len(fits)} different JSON objects that match the schema"
+            ) from None
+        raise _NoAnswer(_problem(first or whole)) from None
 
 
 def _objects(text: str) -> Iterator[str]:
@@ -265,7 +286,11 @@ def _objects(text: str) -> Iterator[str]:
         tried += 1
         try:
             found, end = decoder.raw_decode(text, start)
-        except ValueError:
+        except json.JSONDecodeError as error:
+            # Up to where it broke, the text is inside the broken object: an object there is one of its parts.
+            start = text.find("{", max(error.pos, start + 1))
+            continue
+        except (ValueError, RecursionError):  # a number too long, or nested deeper than the decoder goes
             start = text.find("{", start + 1)
             continue
         if isinstance(found, dict):
@@ -277,7 +302,8 @@ _SHOWN_ERRORS: Final = 10
 
 
 def _problem(error: ValidationError) -> str:
-    """What was wrong, by place, without the text's own values."""
+    """What was wrong, by place, without the values the text holds. A place can be a key the model wrote itself (an
+    unknown one): that goes back only to the same model."""
     lines = [
         f"- {'.'.join(str(part) for part in each['loc']) or 'the answer'}: {each['msg']}"
         for each in error.errors(include_url=False, include_input=False, include_context=False)[:_SHOWN_ERRORS]
