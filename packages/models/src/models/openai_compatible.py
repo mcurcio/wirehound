@@ -3,13 +3,14 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
 from openai import AsyncOpenAI, OpenAIError
 from openai.types import CreateEmbeddingResponse
-from openai.types.chat import ChatCompletion
+from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr, ValidationError
 
@@ -22,6 +23,7 @@ from primitives.result import Err, Ok, Result
 _LOG: Final = logging.getLogger(__name__)
 
 _CALLS: Final = Counter("model_calls", "Model calls by what was asked and how it ended", ["call", "outcome"])
+_ASKED_AGAIN: Final = Counter("model_judge_asked_again", "Judgements whose first answer did not fit, asked once more")
 
 type _Call = Literal["embed", "judge"]
 
@@ -78,7 +80,8 @@ class _InTime(AsyncOpenAI):
 
 class OpenAICompatibleModels:
     """Satisfies ``models.port.ModelPort``. One call is one request, tried once and bounded by ``timeout_seconds`` from
-    start to end: whoever asked decides when to ask again.
+    start to end: whoever asked decides when to ask again. One exception, for a judgement: when the model answers with
+    a text that is not the answer asked for, it is asked once more, shown what was wrong (:meth:`judge`).
 
     A failure is ``refused`` when the model declines and ``malformed`` when the reply is not what was asked for. Without
     a reply it is ``unavailable`` when the endpoint says that it answers nobody now (:data:`_ANSWERS_NOBODY`), and
@@ -125,9 +128,33 @@ class OpenAICompatibleModels:
             case Ok(value=answer):
                 return _counted("embed", _vectors(answer, len(texts)))
             case Err():
-                return reply
+                return _counted("embed", reply)
 
     async def judge[A: BaseModel](self, task: JudgeTask[A]) -> Result[A, ModelError]:
+        """Asks for the answer three ways, since not every endpoint honours ``response_format`` (some drop it, and the
+        model then answers free text): the strict JSON schema in ``response_format``, the same schema in the
+        instructions, and a reply read tolerantly, where the first JSON object in it that fits is the answer. A text
+        that does not fit is sent back once, with what was wrong; a second that does not fit is ``malformed``."""
+        schema = _strict_schema(task.answer)
+        messages: list[ChatCompletionMessageParam] = [
+            {"role": "system", "content": _instructions(task.prompt.text, schema)},
+            {"role": "user", "content": _data_block(task.data)},
+        ]
+        first = await self._judged(task, schema, messages)
+        if not isinstance(first, _Unfit):
+            return _counted("judge", first)
+        _ASKED_AGAIN.inc()
+        _LOG.info("judge: the answer did not fit its schema, asked once more")
+        again = await self._judged(
+            task,
+            schema,
+            [*messages, {"role": "assistant", "content": first.text}, {"role": "user", "content": _retry(first)}],
+        )
+        return _counted("judge", Err("malformed") if isinstance(again, _Unfit) else again)
+
+    async def _judged[A: BaseModel](
+        self, task: JudgeTask[A], schema: dict[str, object], messages: list[ChatCompletionMessageParam]
+    ) -> "Result[A, ModelError] | _Unfit":
         name, version = task.prompt.name, task.prompt.version
         trace = self._trace and {
             **self._trace,
@@ -138,17 +165,10 @@ class OpenAICompatibleModels:
             "judge",
             lambda: self._client.chat.completions.create(
                 model=self._judge_model,
-                messages=[
-                    {"role": "system", "content": task.prompt.text},
-                    {"role": "user", "content": _data_block(task.data)},
-                ],
+                messages=messages,
                 response_format={
                     "type": "json_schema",
-                    "json_schema": {
-                        "name": task.answer.__name__,
-                        "schema": _strict_schema(task.answer),
-                        "strict": True,
-                    },
+                    "json_schema": {"name": task.answer.__name__, "schema": schema, "strict": True},
                 },
                 **trace,
             ),
@@ -156,12 +176,13 @@ class OpenAICompatibleModels:
         )
         match reply:
             case Ok(value=answer):
-                return _counted("judge", _answer(answer, task.answer))
+                return _answer(answer, task.answer)
             case Err():
                 return reply
 
     async def _ask[R](self, call: _Call, send: Callable[[], Awaitable[object]], kind: type[R]) -> Result[R, ModelError]:
-        """Log entries name the failure and never hold its message: an endpoint can repeat the request in it."""
+        """Log entries name the failure and never hold its message: an endpoint can repeat the request in it. Counts
+        nothing: whoever calls it counts the call once it has ended."""
         try:
             reply = await send()
         # From ValueError on: what the client or its tracing raise on a body that is no reply of this API.
@@ -169,10 +190,10 @@ class OpenAICompatibleModels:
             status = getattr(error, "status_code", None)
             failed: ModelError = "unavailable" if status in _ANSWERS_NOBODY else "unanswered"
             _LOG.warning("%s %s: %s%s", call, failed, type(error).__name__, f", status {status}" if status else "")
-            return _counted(call, Err(failed))
+            return Err(failed)
         if not isinstance(reply, kind):
             _LOG.warning("%s unanswered: the endpoint's reply is not JSON", call)
-            return _counted(call, Err("unanswered"))
+            return Err("unanswered")
         return Ok(reply)
 
 
@@ -192,14 +213,93 @@ def _vectors(reply: CreateEmbeddingResponse, asked: int) -> Result[tuple[Vector,
     return Ok(tuple(each.embedding for each in found))
 
 
-def _answer[A: BaseModel](reply: ChatCompletion, answer: type[A]) -> Result[A, ModelError]:
+@dataclass(frozen=True, slots=True)
+class _Unfit:
+    """The model answered a text that is not the answer: worth asking once more, shown ``problem``."""
+
+    text: str
+    problem: str
+
+
+def _answer[A: BaseModel](reply: ChatCompletion, answer: type[A]) -> Result[A, ModelError] | _Unfit:
+    """A cut-off answer (``length``) and an empty one are ``malformed`` at once: neither is a wrong form to correct."""
     try:
         choice = _Completion.model_validate(reply).choices[0]
-        if choice.message.refusal or choice.finish_reason == "content_filter":
-            return Err("refused")
-        return Ok(answer.model_validate_json(choice.message.content or ""))
     except ValidationError:
         return Err("malformed")
+    if choice.message.refusal or choice.finish_reason == "content_filter":
+        return Err("refused")
+    text = choice.message.content or ""
+    try:
+        return Ok(_read(text, answer))
+    except ValidationError as error:
+        if not text.strip() or choice.finish_reason == "length":
+            return Err("malformed")
+        return _Unfit(text, _problem(error))
+
+
+_TRIED_OBJECTS: Final = 64
+"""How many places in a reply a JSON object is looked for at, at most: each look reads on to that object's end."""
+
+
+def _read[A: BaseModel](text: str, answer: type[A]) -> A:
+    """``text`` as ``answer``, or else the first JSON object in it that is one: a model whose endpoint dropped
+    ``response_format`` may wrap its answer in prose or a code fence. Raises the error of the whole text when it holds
+    no JSON object, else that of the first object found."""
+    try:
+        return answer.model_validate_json(text)
+    except ValidationError as whole:
+        first: ValidationError | None = None
+        for found in _objects(text):
+            try:
+                return answer.model_validate_json(found)
+            except ValidationError as error:
+                first = first or error
+        raise first or whole from None
+
+
+def _objects(text: str) -> Iterator[str]:
+    """Each JSON object in ``text``, outermost, in order."""
+    decoder, start, tried = json.JSONDecoder(), text.find("{"), 0
+    while start != -1 and tried < _TRIED_OBJECTS:
+        tried += 1
+        try:
+            found, end = decoder.raw_decode(text, start)
+        except ValueError:
+            start = text.find("{", start + 1)
+            continue
+        if isinstance(found, dict):
+            yield text[start:end]
+        start = text.find("{", end)
+
+
+_SHOWN_ERRORS: Final = 10
+
+
+def _problem(error: ValidationError) -> str:
+    """What was wrong, by place, without the text's own values."""
+    lines = [
+        f"- {'.'.join(str(part) for part in each['loc']) or 'the answer'}: {each['msg']}"
+        for each in error.errors(include_url=False, include_input=False, include_context=False)[:_SHOWN_ERRORS]
+    ]
+    return "\n".join(lines)
+
+
+def _retry(unfit: _Unfit) -> str:
+    return (
+        "Your reply is not the JSON object asked for:\n"
+        f"{unfit.problem}\n"
+        "Reply again with only that JSON object, matching the schema in the instructions: no prose, no code fence."
+    )
+
+
+def _instructions(prompt: str, schema: dict[str, object]) -> str:
+    """The prompt, and the answer's form for an endpoint that drops ``response_format``."""
+    return (
+        f"{prompt.rstrip()}\n\n"
+        "Reply with only one JSON object, with no prose and no code fence around it. It must match this JSON schema:\n"
+        f"{json.dumps(schema, ensure_ascii=False)}"
+    )
 
 
 def _data_block(data: Mapping[str, JudgeDatum]) -> str:
