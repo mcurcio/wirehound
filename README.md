@@ -75,10 +75,10 @@ compares the words of titles and judges no news. Any endpoint that speaks OpenAI
 
 The judge asks for its answer as strict structured output (`response_format` with a JSON schema). An endpoint that
 ignores `response_format`, or drops it on the way to the model, works too, with no setting: the instructions state the
-same schema and ask for the JSON object alone, the first JSON object in a reply that wraps it in prose or a code fence
-is read, and an answer that does not fit the schema is sent back once with what is wrong with it. Such a judgement can
-take two model calls, each with its own `STORY_DESK_MODEL_TIMEOUT_SECONDS`; the metric `model_judge_asked_again_total`
-counts how often that happens.
+same schema and ask for the JSON object alone, the JSON object that fits the schema in a reply that wraps it in prose
+or a code fence is read, and an answer that does not fit the schema, or a reply with two different objects that fit,
+is sent back once with what is wrong with it. Such a judgement can take two model calls, each with its own
+`STORY_DESK_MODEL_TIMEOUT_SECONDS`; the metric `model_judge_asked_again_total` counts how often that happens.
 
 `compose.yaml` hands the first four to Story desk as `STORY_DESK_MODEL_BASE_URL` and so on (its full settings are
 below). **Tracing keeps everything:** with `TRACER=langfuse` each call is stored whole in that project, the

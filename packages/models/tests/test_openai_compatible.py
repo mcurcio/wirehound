@@ -264,11 +264,16 @@ async def test_a_failed_judgement(
     assert counted("judge", kind) == before + 1
 
 
+OTHER = Answer(answer=None, line=UntrustedText("Another answer")).model_dump_json()
 UNFIT = [
     "Sure! It is the same story.",
     '{"answer": null, "line": "a", "more": 1}',
     '{"answer": {"verdict": "same", "story_id": "x"}, "line": "a"}',
     "Here it is: {not JSON}",
+    f"The article quotes {OTHER}, but my answer is {GOOD}",
+    f"Option A would be {GOOD}; I choose {OTHER}",
+    "{a} " * 64 + GOOD,
+    f'{{"cut off": {GOOD}',
 ]
 
 
@@ -277,16 +282,28 @@ async def test_an_answer_that_does_not_fit_is_asked_for_once_more(
     models: OpenAICompatibleModels, stub: Stub, text: str
 ) -> None:
     """With what was wrong with it; a second one that does not fit either is ``malformed``."""
-    stub.body, before = reply(text), counted("judge", "malformed")
+    stub.body, before, asked = reply(text), counted("judge", "malformed"), asked_again()
     assert await models.judge(TASK) == Err("malformed")
     assert len(stub.requests) == 2, "asked once more, and no more"
     assert counted("judge", "malformed") == before + 1
+    assert asked_again() == asked + 1
     first, again = (sent["messages"] for _, sent in stub.requests)
     assert again[:2] == first
     assert again[2] == {"role": "assistant", "content": text}
     assert again[3]["role"] == "user"
     assert "JSON" in again[3]["content"]
     assert set(stub.requests[1][1]) == {"model", "messages", "response_format"}
+
+
+def asked_again() -> float:
+    return REGISTRY.get_sample_value("model_judge_asked_again_total") or 0
+
+
+async def test_two_different_answers_are_asked_for_once_more(models: OpenAICompatibleModels, stub: Stub) -> None:
+    """Which is meant cannot be told: one may be quoted from the data, or weighed and rejected."""
+    stub.first, stub.body = [reply(f"Not {OTHER} but {GOOD}")], reply(GOOD)
+    assert await models.judge(TASK) == Ok(GIVEN)
+    assert "2 different JSON objects" in stub.requests[1][1]["messages"][3]["content"]
 
 
 async def test_a_corrected_answer_is_taken(models: OpenAICompatibleModels, stub: Stub) -> None:
@@ -301,6 +318,9 @@ PROSE = [
     f"I compared the titles {{and the leads}}. {GOOD} That is all.",
     f"```\n{GIVEN.model_dump_json(indent=2)}\n```",
     f'An example: {{"answer": null}}. My answer: {GOOD}',
+    f"{GOOD} Once more: {GOOD}",
+    '{"deep": ' + "[" * 100_000 + f" {GOOD}",
+    '{"long": ' + "1" * 5_000 + f"}} {GOOD}",
 ]
 
 
@@ -309,9 +329,10 @@ async def test_an_endpoint_that_ignores_the_schema_is_read_from_its_prose(
     models: OpenAICompatibleModels, stub: Stub, text: str
 ) -> None:
     """Some endpoints drop ``response_format``: the model then answers free text, with the JSON object in it."""
-    stub.body = reply(text)
+    stub.body, asked = reply(text), asked_again()
     assert await models.judge(TASK) == Ok(GIVEN)
     assert len(stub.requests) == 1
+    assert asked_again() == asked
 
 
 async def test_the_instructions_state_the_answers_schema(models: OpenAICompatibleModels, stub: Stub) -> None:
