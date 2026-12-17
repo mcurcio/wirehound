@@ -59,6 +59,8 @@ class Stub:
     url: str = ""
     status: int = 200
     body: object = None
+    first: list[object] = field(default_factory=list)
+    """Bodies answered ahead of ``body``, one a request."""
     hang: threading.Event = field(default_factory=threading.Event)
     trickle: bool = False
     requests: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
@@ -78,7 +80,8 @@ def stub() -> Iterator[Stub]:
                 return
             state.requests.append((self.path, json.loads(content)))
             state.keys.append(self.headers["authorization"])
-            body = state.body if isinstance(state.body, str) else json.dumps(state.body)
+            answered = state.first.pop(0) if state.first else state.body
+            body = answered if isinstance(answered, str) else json.dumps(answered)
             self.send_response(state.status)
             self.send_header("content-type", "text/html" if body.startswith("<") else "application/json")
             self.end_headers()
@@ -184,7 +187,8 @@ async def test_a_judgement_is_asked_as_data_and_answered_checked(models: OpenAIC
     assert set(sent) == {"model", "messages", "response_format"}, "no tools, and nothing of the trace"
     assert sent["model"] == "judge-1"
     instructions, data = sent["messages"]
-    assert instructions == {"role": "system", "content": "Which story is it?"}
+    assert instructions["role"] == "system"
+    assert instructions["content"].startswith("Which story is it?\n\n")
     assert json.loads(data["content"]) == {
         "title": TITLE,
         "headline": "A headline",
@@ -248,10 +252,7 @@ EITHER: list[tuple[int, object, ModelError]] = [
         (200, {"choices": []}, "malformed"),
         (200, {"choices": None}, "malformed"),
         (200, reply(None), "malformed"),
-        (200, reply("Sure! It is the same story."), "malformed"),
         (200, reply(GOOD[:-5], finish="length"), "malformed"),
-        (200, reply('{"answer": null, "line": "a", "more": 1}'), "malformed"),
-        (200, reply('{"answer": {"verdict": "same", "story_id": "x"}, "line": "a"}'), "malformed"),
     ],
 )
 async def test_a_failed_judgement(
@@ -261,6 +262,67 @@ async def test_a_failed_judgement(
     assert await models.judge(TASK) == Err(kind)
     assert len(stub.requests) == 1, "asked once: whoever asked decides when to ask again"
     assert counted("judge", kind) == before + 1
+
+
+UNFIT = [
+    "Sure! It is the same story.",
+    '{"answer": null, "line": "a", "more": 1}',
+    '{"answer": {"verdict": "same", "story_id": "x"}, "line": "a"}',
+    "Here it is: {not JSON}",
+]
+
+
+@pytest.mark.parametrize("text", UNFIT)
+async def test_an_answer_that_does_not_fit_is_asked_for_once_more(
+    models: OpenAICompatibleModels, stub: Stub, text: str
+) -> None:
+    """With what was wrong with it; a second one that does not fit either is ``malformed``."""
+    stub.body, before = reply(text), counted("judge", "malformed")
+    assert await models.judge(TASK) == Err("malformed")
+    assert len(stub.requests) == 2, "asked once more, and no more"
+    assert counted("judge", "malformed") == before + 1
+    first, again = (sent["messages"] for _, sent in stub.requests)
+    assert again[:2] == first
+    assert again[2] == {"role": "assistant", "content": text}
+    assert again[3]["role"] == "user"
+    assert "JSON" in again[3]["content"]
+    assert set(stub.requests[1][1]) == {"model", "messages", "response_format"}
+
+
+async def test_a_corrected_answer_is_taken(models: OpenAICompatibleModels, stub: Stub) -> None:
+    stub.first, stub.body = [reply('{"answer": {"verdict": "same", "story_id": "x"}, "line": "a"}')], reply(GOOD)
+    assert await models.judge(TASK) == Ok(GIVEN)
+    assert len(stub.requests) == 2
+    assert "story_id" in stub.requests[1][1]["messages"][3]["content"], "it says what was wrong"
+
+
+PROSE = [
+    f"Here is my answer:\n```json\n{GOOD}\n```",
+    f"I compared the titles {{and the leads}}. {GOOD} That is all.",
+    f"```\n{GIVEN.model_dump_json(indent=2)}\n```",
+    f'An example: {{"answer": null}}. My answer: {GOOD}',
+]
+
+
+@pytest.mark.parametrize("text", PROSE)
+async def test_an_endpoint_that_ignores_the_schema_is_read_from_its_prose(
+    models: OpenAICompatibleModels, stub: Stub, text: str
+) -> None:
+    """Some endpoints drop ``response_format``: the model then answers free text, with the JSON object in it."""
+    stub.body = reply(text)
+    assert await models.judge(TASK) == Ok(GIVEN)
+    assert len(stub.requests) == 1
+
+
+async def test_the_instructions_state_the_answers_schema(models: OpenAICompatibleModels, stub: Stub) -> None:
+    """For an endpoint that drops ``response_format``, the instructions alone say what to answer."""
+    stub.body = reply(GOOD)
+    await models.judge(TASK)
+    sent = stub.requests[0][1]
+    instructions = sent["messages"][0]["content"]
+    stated = json.loads(instructions[instructions.index("{") :])
+    assert stated == sent["response_format"]["json_schema"]["schema"]
+    assert "only" in instructions
 
 
 @pytest.mark.parametrize(
@@ -335,7 +397,7 @@ async def test_a_trace_holds_the_prompt_the_ids_and_the_texts(models: OpenAIComp
     assert metadata == expected
     assert judged["langfuse.observation.model.name"] == "judge-1"
     instructions, data = json.loads(judged["langfuse.observation.input"])
-    assert instructions["content"] == "Which story is it?"
+    assert instructions["content"].startswith("Which story is it?")
     assert json.loads(data["content"])["title"] == TITLE
     assert json.loads(judged["langfuse.observation.output"])["content"] == GOOD
     assert "an embedded text" in embedded["langfuse.observation.input"]

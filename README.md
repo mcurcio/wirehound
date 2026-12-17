@@ -73,6 +73,13 @@ compares the words of titles and judges no news. Any endpoint that speaks OpenAI
 | `TRACER` | `langfuse` to send every model call to a Langfuse project, `off` (the default) for none | `langfuse` |
 | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | that project; all three with `TRACER=langfuse` | `https://langfuse.example` |
 
+The judge asks for its answer as strict structured output (`response_format` with a JSON schema). An endpoint that
+ignores `response_format`, or drops it on the way to the model, works too, with no setting: the instructions state the
+same schema and ask for the JSON object alone, the first JSON object in a reply that wraps it in prose or a code fence
+is read, and an answer that does not fit the schema is sent back once with what is wrong with it. Such a judgement can
+take two model calls, each with its own `STORY_DESK_MODEL_TIMEOUT_SECONDS`; the metric `model_judge_asked_again_total`
+counts how often that happens.
+
 `compose.yaml` hands the first four to Story desk as `STORY_DESK_MODEL_BASE_URL` and so on (its full settings are
 below). **Tracing keeps everything:** with `TRACER=langfuse` each call is stored whole in that project, the
 instructions, the sources' titles and texts, and the model's reply, so that what the judge saw and said can be graded
