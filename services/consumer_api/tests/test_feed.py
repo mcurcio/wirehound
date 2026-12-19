@@ -7,6 +7,7 @@ from hashlib import sha256
 from html import escape
 from pathlib import Path
 from secrets import token_urlsafe
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import pytest
@@ -15,6 +16,7 @@ from pydantic import SecretStr
 from checked_line.line import CheckedLine, check_line
 from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
+from consumer_api.adapters import atom
 from consumer_api.adapters.atom import FeedgenAtom
 from consumer_api.adapters.consumers import (
     ConfiguredConsumers,
@@ -23,7 +25,7 @@ from consumer_api.adapters.consumers import (
     load_consumers,
 )
 from consumer_api.domain.consumers import Consumer
-from consumer_api.domain.view import ViewStory
+from consumer_api.domain.view import FoldedIn, ViewStory
 from consumer_api.ports import FeedPage
 from contracts.ids import ConsumerName, Host, StoryId
 from contracts.published import Lead, Summary
@@ -91,7 +93,8 @@ def test_the_document_holds_what_rfc_4287_requires() -> None:
         assert updated.endswith("+00:00")
         assert datetime.fromisoformat(updated) == NOW + timedelta(hours=hours)
         assert _one(entry, "published") == updated, "it has not changed since it was first seen"
-        assert entry.findall(f"{ATOM}summary") == []
+        assert entry.findall(f"{ATOM}summary") == [], "no summary, none to show"
+        assert _content(entry) == "<p>The original at example.com was read; it is not summarised here.</p>"
         (link,) = entry.findall(f"{ATOM}link")
         assert link.attrib["href"] == f"https://example.com/{hours}?a=1&b=2"
         assert link.get("rel", "alternate") == "alternate", "RFC 4287 §4.2.7.2: no rel means alternate"
@@ -103,15 +106,32 @@ def links(*urls: str) -> tuple[CheckedLink, ...]:
     return tuple(checked.value for checked in map(check_link, urls) if isinstance(checked, Ok))
 
 
-def test_an_entry_says_what_changed_and_who_else_reports_it() -> None:
-    changed = story(
+def reports(*urls: str) -> tuple[FoldedIn, ...]:
+    """Each by the publisher ``Member.publisher`` would name: the host, without ``www.``."""
+    return tuple(FoldedIn(link, Host(urlsplit(link).netloc.removeprefix("www."))) for link in links(*urls))
+
+
+def _content(entry: ET.Element) -> str:
+    (content,) = entry.findall(f"{ATOM}content")
+    assert content.attrib == {"type": "html"}
+    assert content.text
+    return content.text
+
+
+def test_an_entry_holds_the_whole_report_in_order_and_the_opening_alone_as_its_summary() -> None:
+    (picture,) = links("https://example.com/pictures/a.jpg")
+    told = story(
         1,
-        summary=Summary(opening=(line("It is < 5 & free"), line("From May")), key_points=(line("Free for all"),)),
+        lead=Lead(url=links("https://example.com/1")[0], publisher=Host("example.com"), readable=True, image=picture),
+        summary=Summary(
+            opening=(line("It is < 5 & free"), line("From May")),
+            key_points=(line("One"), line("Two & more"), line("Three"), line("Four")),
+        ),
         earlier=line("A plan & a date"),
-        folded_in=links("https://example.org/b?x=1&y='2'", "https://example.net/c"),
+        folded_in=reports("https://www.example.org/b?x=1&y='2'", "https://example.net/c"),
         changed_at=NOW + timedelta(days=3),
     )
-    feed = parsed(render(story(2), changed))
+    feed = parsed(render(story(2), told))
     assert datetime.fromisoformat(_one(feed, "updated")) == NOW + timedelta(days=3), (
         "the one changed last, not the first"
     )
@@ -119,29 +139,61 @@ def test_an_entry_says_what_changed_and_who_else_reports_it() -> None:
     assert datetime.fromisoformat(_one(entry, "updated")) == NOW + timedelta(days=3)
     assert datetime.fromisoformat(_one(entry, "published")) == NOW + timedelta(hours=1)
     (summary,) = entry.findall(f"{ATOM}summary")
-    assert summary.attrib == {"type": "html"}
-    (second,) = links("https://example.org/b?x=1&y='2'")
-    assert summary.text == (
-        "<p>It is &lt; 5 &amp; free</p><p>From May</p><p>Free for all</p><p>Update to: A plan &amp; a date</p>"
-        f'<p>Also reported here:</p><ul><li><a href="{escape(second)}">{escape(second)}</a></li>'
-        '<li><a href="https://example.net/c">https://example.net/c</a></li></ul>'
+    assert (summary.attrib, summary.text) == ({"type": "text"}, "It is < 5 & free From May"), "the opening alone"
+    (second,) = links("https://www.example.org/b?x=1&y='2'")
+    assert _content(entry) == (
+        '<img src="https://example.com/pictures/a.jpg" alt="" referrerpolicy="no-referrer">'
+        "<p>It is &lt; 5 &amp; free From May</p>"
+        "<ul><li>One</li><li>Two &amp; more</li><li>Three</li><li>Four</li></ul>"
+        "<p>Summarised from the original at example.com.</p>"
+        "<p>Update to: A plan &amp; a date</p>"
+        f'<p>Also reported by: <a href="{escape(second)}">example.org</a>, '
+        '<a href="https://example.net/c">example.net</a></p>'
     )
+
+
+def test_a_picture_link_cannot_leave_its_quoted_attribute() -> None:
+    (picture,) = links("https://example.com/a'b\"c.jpg")
+    lead = Lead(url=links("https://example.com/1")[0], publisher=Host("example.com"), readable=True, image=picture)
+    (entry,) = parsed(render(story(1, lead=lead))).findall(f"{ATOM}entry")
+    assert _content(entry).startswith(f'<img src="{escape(picture)}" alt=""')
+    assert "&#x27;" in _content(entry), "the quote the link holds is escaped"
+
+
+@pytest.mark.parametrize(
+    ("readable", "summary", "said"),
+    [
+        (True, Summary(opening=(line("Only this"),)), "Summarised from the original at example.com."),
+        (True, None, "The original at example.com was read; it is not summarised here."),
+        (False, None, "The original at example.com could not be read; this entry is from its titles only."),
+    ],
+    ids=["read-summarised", "read-not-summarised", "not-read"],
+)
+def test_an_entry_says_whether_its_original_was_read(readable: bool, summary: Summary | None, said: str) -> None:
+    lead = Lead(url=links("https://example.com/1")[0], publisher=Host("example.com"), readable=readable)
+    (entry,) = parsed(render(story(1, lead=lead, summary=summary))).findall(f"{ATOM}entry")
+    assert f"<p>{said}</p>" in _content(entry)
+    assert "<img" not in _content(entry), "no picture without one"
 
 
 @pytest.mark.parametrize(
     ("shown", "html"),
     [
-        ({"summary": Summary(opening=(line("Only this"),))}, "<p>Only this</p>"),
+        ({"summary": Summary(opening=(line("Only this"),))}, "<p>Only this</p><p>Summarised from"),
         ({"earlier": line("Before")}, "<p>Update to: Before</p>"),
         (
-            {"folded_in": links("https://example.org/b")},
-            '<p>Also reported here:</p><ul><li><a href="https://example.org/b">https://example.org/b</a></li></ul>',
+            {"folded_in": reports("https://example.org/b")},
+            '<p>Also reported by: <a href="https://example.org/b">example.org</a></p>',
         ),
     ],
 )
-def test_each_part_of_a_summary_comes_alone_too(shown: dict[str, object], html: str) -> None:
+def test_each_part_of_an_entry_comes_alone_too(shown: dict[str, object], html: str) -> None:
     (entry,) = parsed(render(story(1, **shown))).findall(f"{ATOM}entry")  # type: ignore[arg-type]
-    assert _one(entry, "summary") == html
+    assert html in _content(entry)
+    assert "<ul>" not in _content(entry), "no key points, no list"
+    assert [part for part in ("<p>Update to", "<p>Also reported") if part in _content(entry)] == [
+        part for part in ("<p>Update to", "<p>Also reported") if part in html
+    ]
 
 
 def test_entry_ids_are_unique_and_stay_with_their_story() -> None:
@@ -179,6 +231,16 @@ def test_the_etag_changes_exactly_when_an_entry_does() -> None:
     others = [[one], [two, one], [one, replace(two, version=2)], [one, two, story(3)], []]
     others += [[one, replace(two, earlier=line(earlier))] for earlier in ("What was told", "What was retold")]
     assert len({etag, *(FeedPage.of(each).etag for each in others)}) == len(others) + 1
+
+
+def test_a_validator_from_before_the_entry_said_more_is_not_answered_not_modified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = {"feed_id": "urn:example:feed", "title": "News", "self_url": SELF}
+    page = FeedPage.of([story(1)])
+    now = page.document_etag(FeedgenAtom(**settings))
+    monkeypatch.setattr(atom, "_FORMAT", 3)
+    assert page.document_etag(FeedgenAtom(**settings)) != now, "format 3 wrote entries without their whole report"
 
 
 def test_the_fingerprint_changes_with_every_setting() -> None:

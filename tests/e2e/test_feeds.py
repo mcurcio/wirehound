@@ -1,9 +1,10 @@
 """A feed's items are entries of the feed this service gives, whether their pages can be read or not; and the Fetcher
 outlives the pages that cost the most."""
 
+import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from html import unescape
+from html import escape
 from typing import TYPE_CHECKING, Any
 
 import feedparser
@@ -46,8 +47,18 @@ def test_an_article_that_cannot_be_read_is_an_entry_and_stays_that_one_once_it_c
     told = stack.tap.on("stories", "news.story.changed.v2", leadItemId=items[failing])
     assert len({event.data["storyId"] for event in told}) == 1
     [opening] = told[-1].data["summary"]["opening"]  # the stub's: the text's first words
-    assert opening in unescape(_entry(stack, failing).summary), "the feed shows the summary"
-    assert _entry(stack, walled).id == other.id
+    read = _entry(stack, failing)
+    assert read.summary == opening, "the summary is the opening alone"
+    shown = read.content[0].value
+    assert f"<p>{escape(opening)}</p>" in shown, "the entry shows the summary"
+    # feedparser sanitises the HTML it shows (attributes reordered, referrerpolicy dropped): the address is what counts
+    assert re.search(r'<img [^>]*src="https://news\.example\.com/pictures/last-quarry\.jpg"', shown), "its picture"
+    assert "<p>Summarised from the original at news.example.com.</p>" in shown
+
+    unread = _entry(stack, walled)
+    assert unread.id == other.id
+    assert "<img" not in unread.content[0].value, "a page with nothing to read gives no picture"
+    assert "could not be read; this entry is from its titles only." in unread.content[0].value
 
 
 @pytest.mark.parametrize("kinds", [("article",), ("links", "feed", "answer")], ids=["hostile", "large"])
