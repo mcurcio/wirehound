@@ -1,8 +1,11 @@
 # wirehound
 
 Collects news from public sources (feeds, list pages such as GitHub Trending), folds the same news
-from many places into one story, and publishes each story once, with a checked headline and a link
-to the original, as a standard Atom feed any reader can follow.
+from many places into one story, and publishes each story once, as a standard Atom feed any reader can follow. Each
+entry carries the whole report, so that a reader, or an agent retelling it, needs no trip to the original: a checked
+headline and a link to the original; its picture, when the original declares one; a summary as long as the story needs,
+an opening and then the key points; whether the original was read; and every other report of the story, by its
+publisher. The entry's `summary` is the opening alone, for readers that show only that; its `content` is the rest.
 
 **Status: early.** It reads GitHub Trending and feeds, places every item into a story by meaning, and serves the stories
 as an Atom feed. Releases follow semantic versioning.
@@ -61,7 +64,11 @@ runs without them takes the defaults, and an `up` then makes the containers agai
 This version reads GitHub Trending pages only; feeds come in a later one.
 
 **The language model.** Story desk asks a language model which story each item belongs to, and writes each story's
-headline and summary. Until `MODEL_BASE_URL` is set, `compose.yaml` runs `examples/model-stub` in its place, which
+headline and summary: an opening (what happened, to whom, when) and key points (the figures, versions, dates and what
+changes for whom), as many sentences as the story needs, each one checked like the headline. It writes them from the
+original's own text only. When the first article of a story cannot be read (a sign-in wall, a refused fetch), the
+story takes its words, picture and link from the first one in it that can; until then the entry is told from the
+titles and says so. Until `MODEL_BASE_URL` is set, `compose.yaml` runs `examples/model-stub` in its place, which
 compares the words of titles and judges no news. Any endpoint that speaks OpenAI's API will do:
 
 | Variable | Is | Example |
@@ -84,6 +91,13 @@ is sent back once with what is wrong with it. Such a judgement can take two mode
 below). **Tracing keeps everything:** with `TRACER=langfuse` each call is stored whole in that project, the
 instructions, the sources' titles and texts, and the model's reply, so that what the judge saw and said can be graded
 later. Choose where it goes with that in mind.
+
+**Pictures and what a page asks.** An entry's picture is the one the original page declares as its preview
+(`og:image`), linked, never copied: the reader loads it from the address the original names, so its publisher can see
+who looks at it. A reader that wants the publisher not to see its views turns on its own picture proxy (many feed
+readers have one). A page that asks for no summary or no picture, by robots preview directives (`nosnippet`,
+`max-snippet:0`, `max-image-preview:none`, in its meta tags or an `X-Robots-Tag` header) or a TDM reservation, gets
+none.
 
 **Restrict the Fetcher's network.** The Fetcher reads every address it is sent to and refuses none, and a page can send
 it on, by a redirect, to a private one. What it can reach is therefore yours to limit, with a firewall or a network
@@ -108,7 +122,9 @@ Run elsewhere, the Fetcher needs a writable temporary directory (`/tmp`), on a r
 each page in a process of its own, and stops at its start where it cannot. Give it 1 GB of memory, or lower
 `FETCHER_PAGES_AT_ONCE` (2) and `FETCHER_PARSE_MEMORY_BYTES` (335544320, which is 320 MiB, for each page).
 
-After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image. Tables made
+After an upgrade run `examples/setup.sh` again: it keeps your secrets and takes the new pipeline image. The upgrade
+that brought the richer entry retires the event `news.story.changed.v1` for `v2`: stories told before it keep their
+lines as their opening, and a `v1` event still on the `stories` topic is skipped. Tables made
 by a build older than the first release (1.0.0) are not upgraded by `migrate`: start from empty ones, with
 `down --volumes` (below), or the services fail on a column that is missing.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.

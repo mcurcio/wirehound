@@ -35,7 +35,7 @@ from consumer_api.adapters.tables import ConsumerApiBase, ViewStoryRow
 from consumer_api.app.feed import FeedDocument, FeedQuery, NotModified
 from consumer_api.app.handlers import StoryChangedHandler
 from consumer_api.domain.consumers import Consumer
-from consumer_api.domain.view import ViewStory, in_feed, viewed
+from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
 from consumer_api.main import ConsumerApiSettings, create_app
 from consumer_api.ports import ConsumerApiScope, FeedPage
 from contracts.ids import ConsumerName, EventId, Host, ItemId, SourceId, StoryId
@@ -168,6 +168,19 @@ async def handle(units: UnitOfWork[ConsumerApiScope], *stories: StoryChanged, at
         assert await units.run(ACTOR, apply) == Applied(emit=())
 
 
+def _member(number: int, link: str, publisher: Host) -> Member:
+    checked = check_link(link)
+    assert isinstance(checked, Ok)
+    return Member(
+        item_id=ItemId(f"{number:064x}"),
+        revision=1,
+        readable=True,
+        source_id=SourceId("a-source"),
+        publisher=publisher,
+        link=checked.value,
+    )
+
+
 async def page(units: UnitOfWork[ConsumerApiScope], limit: int = 200) -> FeedPage:
     return await units.run(ACTOR, lambda scope: scope.view.feed(limit))
 
@@ -195,15 +208,21 @@ async def test_an_entry_shows_the_headline_its_earlier_story_has_now(units: Unit
     assert after.etag != before.etag
 
 
-async def test_a_storys_other_links_and_its_last_change_are_kept(units: UnitOfWork[ConsumerApiScope]) -> None:
+async def test_a_storys_other_reports_and_its_last_change_are_kept(units: UnitOfWork[ConsumerApiScope]) -> None:
+    """Each other report by its publisher, in member order; the lead's own link is not among them, also when another
+    item is at it."""
     story, joined = changed(1), changed(2).members[0]
+    elsewhere = _member(3, "https://www.example.org/3", Host("example.org"))
+    at_the_lead = _member(4, story.lead.url, story.lead.publisher)
     said = Summary(opening=(story.headline,), key_points=(story.headline,))
-    grown = story.model_copy(update={"version": 2, "members": (*story.members, joined), "summary": said})
+    members = (*story.members, joined, at_the_lead, elsewhere)
+    grown = story.model_copy(update={"version": 2, "members": members, "summary": said})
     later = NOW + timedelta(hours=5)
     await handle(units, story)
     await handle(units, grown, at=later)
     (shown,) = (await page(units)).stories
-    assert (shown.folded_in, shown.summary, shown.changed_at) == ((joined.link,), said, later)
+    reports = (FoldedIn(joined.link, Host("example.com")), FoldedIn(elsewhere.link, Host("example.org")))
+    assert (shown.folded_in, shown.summary, shown.changed_at) == (reports, said, later)
     assert shown.first_seen == story.first_seen
 
 
@@ -275,7 +294,7 @@ def test_the_revisions_make_the_mapped_tables() -> None:
 
 async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path: Path) -> None:
     first = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*"))
+    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*"))
     held = changed(1, "Told before")
     with fresh_database() as url:
         upgrade_to_head(url, first)
@@ -296,7 +315,7 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
     """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
     back)."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*"))
     said, silent = changed(1, "Said before"), changed(2, "Silent before")
     lines = ("What happened", "To whom", "When")
     with fresh_database() as url:
@@ -323,6 +342,44 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
     told = {story.headline: story.summary for story in shown.stories}
     opening = tuple(line for each in lines if isinstance(line := check_line(UntrustedText(each)), Ok))
     assert told == {"Said before": Summary(opening=tuple(each.value for each in opening)), "Silent before": None}
+
+
+async def test_other_reports_stored_as_links_are_read_with_their_publishers(tmp_path: Path) -> None:
+    """Revision 0004: each link becomes a report by its host, lower-case, without ``www.``; none stays none."""
+    before = tmp_path / "migrations"
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*"))
+    reported, alone = changed(1, "Reported widely"), changed(2, "Reported once")
+    others = ("https://www.example.org/b?x=1", "https://news.example.net/c", "https://wwwexample.com/d")
+    with fresh_database() as url:
+        upgrade_to_head(url, before)
+        with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
+            for story, links in ((reported, list(others)), (alone, [])):
+                connection.execute(
+                    "INSERT INTO view_stories (story_id, version, headline, lead, first_seen, follows, summary,"
+                    " folded_in, changed_at, created_at, created_by, updated_at, updated_by)"
+                    " VALUES (%s, 1, %s, %s, %s, NULL, NULL, %s, %s, now(), 'a test', now(), 'a test')",
+                    (
+                        story.story_id,
+                        story.headline,
+                        story.lead.model_dump_json(),
+                        story.first_seen,
+                        Jsonb(links),
+                        story.first_seen,
+                    ),
+                )
+        upgrade_to_head(url, MIGRATIONS)
+        database = connect(url)
+        shown = await page(SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope))
+        await database.dispose()
+    told = {story.headline: story.folded_in for story in shown.stories}
+    publishers = ("example.org", "news.example.net", "wwwexample.com")
+    assert told == {
+        "Reported widely": tuple(
+            FoldedIn(_member(0, link, Host(publisher)).link, Host(publisher))
+            for link, publisher in zip(others, publishers, strict=True)
+        ),
+        "Reported once": (),
+    }
 
 
 # --- HTTP
