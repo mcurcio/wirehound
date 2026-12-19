@@ -46,7 +46,8 @@ _WORDS_MOVED: Final = Stale("who gives the story its words has changed meanwhile
 class Judged:
     verdict: Verdict
     words: StoryWords | None
-    """Of the story it founds, or of the story whose lead can be read for the first time; ``None`` otherwise."""
+    """Of the story it founds, or of the story to which it gives its words (``story.gives_words``); ``None``
+    otherwise."""
 
 
 @final
@@ -121,7 +122,7 @@ class Placing:
         """In order: the report's vector (``vectors``); the finder's candidates (a short read transaction); the readings
         of the stories offered (the finder's and ``held_story``) and of the subjects; the examples
         (``sameness.examples.pick_examples`` over ``version.examples``); ``judge.place``; then the words of a story it
-        founds, or of a story whose lead it is and can be read for the first time. A failed embedding is
+        founds, or of a story to which it gives its words (``story.gives_words``). A failed embedding is
         ``JudgeFailed(ModelFailed(...))``. Never holds a transaction across a model call."""
         placement_id = PlacementId(self._clock.new_id())
         report = item.reading()

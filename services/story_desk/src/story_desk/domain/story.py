@@ -112,9 +112,10 @@ def told_by(story: Story, telling: Telling, *, now: datetime) -> Story:
 
 
 def gives_words(story: Story, item: Member) -> bool:
-    """Whether ``item`` gives ``story`` its words: it is the story's lead, read for the first time."""
-    told = story.telling
-    return item.readable and not told.lead.readable and item.item_id == told.lead_item_id
+    """Whether ``item``, placed in ``story`` as its newest revision, gives the story its words: it can be read and the
+    story's lead could not. The first article in a story that can be read becomes its lead, whether it joins, is a
+    member read again, or is the lead itself; once a lead can be read, it stays."""
+    return item.readable and not story.telling.lead.readable
 
 
 def sighted(story: Story, seen: datetime, *, now: datetime) -> Story:
