@@ -28,7 +28,7 @@ from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import FoldedIn, ViewStory
 from consumer_api.ports import FeedPage
 from contracts.ids import ConsumerName, Host, StoryId
-from contracts.published import Lead, Summary
+from contracts.published import KeyPoint, Lead, Summary
 from primitives.result import Ok
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
@@ -125,7 +125,7 @@ def test_an_entry_holds_the_whole_report_in_order_and_the_opening_alone_as_its_s
         lead=Lead(url=links("https://example.com/1")[0], publisher=Host("example.com"), readable=True, image=picture),
         summary=Summary(
             opening=(line("It is < 5 & free"), line("From May")),
-            key_points=(line("One"), line("Two & more"), line("Three"), line("Four")),
+            key_points=tuple(KeyPoint(line=line(each)) for each in ("One", "Two & more", "Three", "Four")),
         ),
         earlier=line("A plan & a date"),
         folded_in=reports("https://www.example.org/b?x=1&y='2'", "https://example.net/c"),
