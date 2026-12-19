@@ -1,6 +1,7 @@
 """What a reader is told of a story, and where it was read: the words, the lead with its picture, and the lead's
-reading, all from one revision of one item. Built only by :meth:`Telling.of`, so a picture never comes from another
-reading than the words, and a page's preview refusals are honoured in one place."""
+reading, all from one revision of one item. Made only by :meth:`Telling.of`, so a picture never comes from another
+reading than the words, and a page's preview refusals are honoured in one place; read back from storage only by
+:meth:`Telling.restored`."""
 
 from dataclasses import dataclass, replace
 from typing import final
@@ -17,7 +18,10 @@ from story_desk.domain.headline import StoryWords
 class Telling:
     """Invariants (held by :meth:`of`): ``lead`` is ``lead_item_id``'s, at the revision ``reading`` and ``words`` were
     made from; ``lead.image`` is that revision's picture, or ``None``; ``words.summary`` is ``None`` when that revision
-    refuses a summary. Replaced whole, never field by field."""
+    refuses a summary. Replaced whole, never field by field.
+
+    Built by two constructors only: :meth:`of`, the one that makes a telling, and :meth:`restored`, the one that reads
+    a stored one back. Nothing else calls ``Telling(...)``."""
 
     lead_item_id: ItemId
     lead: Lead
@@ -43,3 +47,11 @@ class Telling:
         )
         told = replace(words, summary=None) if "summary" in evidence.refuses else words
         return cls(lead_item_id=item.item_id, lead=lead, reading=reading, words=told)
+
+    @classmethod
+    def restored(cls, *, lead_item_id: ItemId, lead: Lead, reading: ReportReading, words: StoryWords) -> "Telling":
+        """A telling read back from storage, as :meth:`of` made it when it was saved.
+
+        It cannot check the invariants again: what it was made of (the evidence of the lead's revision) is not kept,
+        since a held item keeps only its newest evidence. A stored telling is the one :meth:`of` made, saved whole."""
+        return cls(lead_item_id=lead_item_id, lead=lead, reading=reading, words=words)

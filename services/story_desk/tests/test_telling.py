@@ -102,6 +102,14 @@ def test_a_telling_never_mixes_two_readings(other: str) -> None:
         Telling.of(item, mixed, READING, WORDS)
 
 
+@pytest.mark.parametrize("refuses", [(), ("summary", "picture")])
+def test_a_stored_telling_reads_back_as_it_was_made(refuses: tuple[PreviewRefusal, ...]) -> None:
+    item = _member()
+    made = Telling.of(item, _evidence(item, refuses=refuses), READING, WORDS)
+    restored = Telling.restored(lead_item_id=made.lead_item_id, lead=made.lead, reading=made.reading, words=made.words)
+    assert restored == made
+
+
 def _story(lead: Member, *, picture: str | None = "a") -> Story:
     telling = Telling.of(lead, _evidence(lead, picture=picture), READING, WORDS)
     return found(lead, telling, DESCRIPTION, (), NOW, None, held=False, now=NOW)
