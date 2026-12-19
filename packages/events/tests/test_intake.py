@@ -176,6 +176,31 @@ async def test_a_refusal_never_reaches_the_handler(
     assert _handled(event_type, label) == counted + 1
 
 
+@pytest.mark.parametrize("body", [BODY, b"not even json", b"{}"], ids=["any-payload", "not-json", "empty"])
+async def test_a_retired_types_event_is_answered_with_nothing_at_any_route(body: bytes) -> None:
+    """``news.story.changed.v1`` was replaced by v2: what is left of it on a topic drains, at a route that never took it
+    too, and nothing decodes it."""
+    app = App()
+    counted = _handled("news.story.changed.v1", "retired")
+    status, answer = await app.receive(body, ce_type="news.story.changed.v1")
+    assert (status, answer) == (200, b'{"status":200,"emit":[]}')
+    assert app.handler.prepared == []
+    assert await app.held() == ([], None), "no reply is stored"
+    assert _handled("news.story.changed.v1", "retired") == counted + 1
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"),
+    [({"authorization": None}, 401), ({"x_hop_protocol": "v0"}, 503)],
+    ids=["unauthorized", "hop-version"],
+)
+async def test_a_retired_type_is_refused_like_any_other_before_it_is_answered(
+    changes: dict[str, str | None], status: int
+) -> None:
+    got, _ = await App().receive(BODY, ce_type="news.story.changed.v1", **changes)
+    assert got == status
+
+
 @pytest.mark.parametrize(
     ("body", "changes", "where"),
     [

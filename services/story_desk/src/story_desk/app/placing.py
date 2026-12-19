@@ -7,7 +7,6 @@ from typing import Final, final
 
 from contracts.ids import StoryId
 from contracts.internal.events import Member
-from contracts.published import Lead
 from events.handler import Stale
 from models.port import Vector
 from persistence.ports import Actor, CommandCause, UnitOfWork
@@ -30,7 +29,8 @@ from story_desk.domain.placement import (
     PlacementId,
     PlacementRecord,
 )
-from story_desk.domain.story import Story, found, joined, reread, sighted, worth_telling
+from story_desk.domain.story import Story, found, gives_words, joined, reread, sighted, told_by, worth_telling
+from story_desk.domain.telling import Telling
 from story_desk.ports import Candidates, ReadyItem, StoryDeskScope
 
 _READING: Final = Actor("story-desk", CommandCause("place"))
@@ -38,6 +38,7 @@ _READING: Final = Actor("story-desk", CommandCause("place"))
 
 _MOVED: Final = Stale("what the item was judged by has changed meanwhile")
 _STORY_MOVED: Final = Stale("the story was written meanwhile")
+_WORDS_MOVED: Final = Stale("who gives the story its words has changed meanwhile")
 
 
 @final
@@ -45,7 +46,8 @@ _STORY_MOVED: Final = Stale("the story was written meanwhile")
 class Judged:
     verdict: Verdict
     words: StoryWords | None
-    """Of the story it founds, or of the story whose lead can be read for the first time; ``None`` otherwise."""
+    """Of the story it founds, or of the story to which it gives its words (``story.gives_words``); ``None``
+    otherwise."""
 
 
 @final
@@ -120,7 +122,7 @@ class Placing:
         """In order: the report's vector (``vectors``); the finder's candidates (a short read transaction); the readings
         of the stories offered (the finder's and ``held_story``) and of the subjects; the examples
         (``sameness.examples.pick_examples`` over ``version.examples``); ``judge.place``; then the words of a story it
-        founds, or of a story whose lead it is and can be read for the first time. A failed embedding is
+        founds, or of a story to which it gives its words (``story.gives_words``). A failed embedding is
         ``JudgeFailed(ModelFailed(...))``. Never holds a transaction across a model call."""
         placement_id = PlacementId(self._clock.new_id())
         report = item.reading()
@@ -172,20 +174,22 @@ class Placing:
             case Err(error=refused):
                 return JudgeFailed(refused)
             case Ok(value=verdict):
-                return await self._told(item, task.report, verdict)
+                return await self._told(item, verdict)
 
-    async def _told(self, item: ReadyItem, report: ReportReading, verdict: Verdict) -> Outcome:
+    async def _told(self, item: ReadyItem, verdict: Verdict) -> Outcome:
         """The verdict with the words a reader gets: of a story it founds (after the headline of the story it follows),
-        or of a story it joins whose lead it is and can be read for the first time."""
+        or of a story it joins or reads again to which it gives its words (``story.gives_words``)."""
         match verdict:
             case New(follows=follows):
                 earlier = None if follows is None else await self._units.run(_READING, lambda s: s.stories.get(follows))
-                asked = await self._words.words(report, earlier=None if earlier is None else earlier.headline)
+                asked = await self._words.words(
+                    item.words_reading(), earlier=None if earlier is None else earlier.telling.words.headline
+                )
             case Same(story_id=story_id):
                 story = await self._units.run(_READING, lambda scope: scope.stories.get(story_id))
-                if story is None or not _first_read(item, story):
+                if story is None or not gives_words(story, _member(item)):
                     return Judged(verdict, None)
-                asked = await self._words.words(report, earlier=None)
+                asked = await self._words.words(item.words_reading(), earlier=None)
         match asked:
             case Ok(value=words):
                 return Judged(verdict, words)
@@ -197,7 +201,9 @@ class Placing:
 
         First ``placements.one_at_a_time``; then ``Stale`` when the item is no longer ready at the decided revision, a
         story other than ``held_story`` now holds it, or ``finder.still_holds`` is false. ``Judged``: subjects applied,
-        the story founded or joined (``Stale`` when it ``moved``), the placement record appended, the finder's
+        the story founded or joined, and told anew when the decision brought it words (``Stale`` when it ``moved``, or
+        when whether the item gives the story its words is no longer what was decided), the placement record appended,
+        the finder's
         projection kept current, the waiting work done, ``answers.note``. ``JudgeFailed`` and ``WordsFailed``: handed
         to ``story_desk.app.failures.put_back``; ``WordsFailed`` past its bound is carried out with the title's
         words."""
@@ -234,37 +240,37 @@ class Placing:
             new_id=lambda: SubjectId(self._clock.new_id()),
         )
         now = self._clock.now()
+        member = _member(item)
         before: Story | None
         match verdict:
             case Same(story_id=story_id):
                 before = await scope.stories.get(story_id)
                 if before is None:
                     return _STORY_MOVED
-                member = _member(item)
+                if (words is not None) != gives_words(before, member):
+                    return _WORDS_MOVED
                 if any(each.item_id == item.item_id for each in before.members):
-                    after = reread(before, member, named, decision.report, words, now=now)
+                    after = reread(before, member, named, now=now)
                 else:
                     after = joined(before, member, named, item.sighting.sighted_at, now=now)
+                if words is not None:
+                    after = told_by(after, Telling.of(member, item.evidence, decision.report, words), now=now)
                 outcome: Joined | Founded = Joined(story_id)
-                recorded = words is not None and item.item_id == after.lead_item_id
             case New(description=description, follows=follows):
                 before = None
-                first = item.sighting
+                words = words or words_of(None, item.title, readable=False)
                 after = found(
-                    _member(item),
-                    Lead(url=first.link, publisher=first.publisher, readable=item.evidence.readable),
-                    decision.report,
+                    member,
+                    Telling.of(member, item.evidence, decision.report, words),
                     description,
                     named,
-                    words or words_of(None, item.title, readable=False),
                     # What an address says now was not there when it was first seen: another story tells that.
-                    first.sighted_at if decision.held_story is None else item.last_sighted_at,
+                    item.sighting.sighted_at if decision.held_story is None else item.last_sighted_at,
                     follows,
                     held=decision.held_story is not None,
                     now=now,
                 )
                 outcome = Founded(after.story_id, follows)
-                recorded = True
         after = sighted(after, item.last_sighted_at, now=now)
         if await scope.stories.save(after, over=None if before is None else before.version) == "moved":
             return _STORY_MOVED
@@ -286,7 +292,7 @@ class Placing:
         )
         if await scope.placements.append(record) == "held":
             return Stale("the placement is recorded already")
-        if recorded and decision.vector is not None:
+        if words is not None and decision.vector is not None:  # the lead's vector, with the lead's words
             await scope.finder.recorded(after.story_id, decision.vector)
         await scope.waiting.done(item.revision.subject)
         await scope.answers.note()
@@ -309,15 +315,6 @@ async def _offered(
     stories = {story.story_id: story for story_id in shown if (story := await scope.stories.get(story_id)) is not None}
     descriptions = tuple(stories[reading.story_id].description.fingerprint for reading in offered)
     return candidates, offered, descriptions, await scope.subjects.readings(candidates.subjects)
-
-
-def _first_read(item: ReadyItem, story: Story) -> bool:
-    """Whether ``item`` leads ``story`` and can be read for the first time, so that it gives the story its words."""
-    return (
-        item.evidence.readable
-        and item.item_id == story.lead_item_id
-        and not any(member.item_id == item.item_id and member.readable for member in story.members)
-    )
 
 
 def _member(item: ReadyItem) -> Member:

@@ -1,6 +1,6 @@
 """Inside event payloads (interfaces §7). Each names its type and topic once; ``subject()`` is its Kafka key."""
 
-from typing import ClassVar, Final, Literal, Self, final
+from typing import ClassVar, Literal, Self, final
 
 from pydantic import Field, model_validator
 
@@ -9,9 +9,9 @@ from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText
 from contracts._wire import WireModel
 from contracts.ids import Host, Instant, ItemId, ReadId, SourceId, StoryId, Url
-from contracts.internal.fetch import GitHubRepo
+from contracts.internal.fetch import GitHubRepo, PreviewRefusal
 from contracts.protocol import EventPayload, EventType, LogicalTopic
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 
 
 @final
@@ -128,6 +128,12 @@ class ItemEvidence(EventPayload):
     """Capped (placeholder 256 KiB) below the broker's message limit; empty when the page could never be read."""
     readable: bool
     """Whether ``text`` was read. With :attr:`Member.readable` it tells the first text of an address from another."""
+    image: CheckedLink | None = None
+    """The preview picture the page declared at the reading that brought ``text`` (``PageResult.image``, through
+    ``check_link``); ``None`` when it declared none or the link was refused. Not part of what makes a revision: a
+    picture whose address alone changed (a CDN's size variant) is no new revision, and travels with the next one."""
+    refuses: tuple[PreviewRefusal, ...] = ()
+    """``PageResult.refuses`` of that same reading. Story desk honours it; nobody else reads it."""
 
     @model_validator(mode="after")
     def _holds_together(self) -> Self:
@@ -139,9 +145,6 @@ class ItemEvidence(EventPayload):
 
     def subject(self) -> str:
         return self.item_id
-
-
-MAX_SUMMARY_LINES: Final = 3
 
 
 @final
@@ -162,11 +165,12 @@ class Member(WireModel):
 
 @final
 class StoryChanged(EventPayload):
-    """State: a story's current version. No outside text but the checked headline. Key: ``storyId``.
+    """State: a story's current version. No outside text but checked lines and checked links. Key: ``storyId``.
 
-    M2 adds ``significance`` and ``momentum`` (a co-change of every consumer of this model)."""
+    v2 (v1 retired): ``summary`` became a :class:`~contracts.published.Summary`, with no count, and ``lead`` carries its
+    picture. M2 adds ``significance`` and ``momentum`` (a co-change of every consumer of this model)."""
 
-    event_type: ClassVar[EventType] = "news.story.changed.v1"
+    event_type: ClassVar[EventType] = "news.story.changed.v2"
     event_topic: ClassVar[LogicalTopic] = "stories"
     story_id: StoryId
     version: int
@@ -175,9 +179,9 @@ class StoryChanged(EventPayload):
     follows: StoryId | None = None
     """The story this one moves on from."""
     headline: CheckedLine
-    summary: tuple[CheckedLine, ...] = Field(default=(), max_length=MAX_SUMMARY_LINES)
-    """What the original says, in one to three lines; empty when its page could not be read or none was
-    written."""
+    summary: Summary | None = None
+    """What the lead's page says, as long as the story needs; ``None`` when its page could not be read, asks for no
+    summary, or none was written. Made from the same reading as ``lead``'s picture."""
     lead: Lead
     lead_item_id: ItemId
     members: tuple[Member, ...]

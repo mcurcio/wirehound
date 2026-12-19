@@ -1,5 +1,5 @@
 """Consumer API's tables (``consumer_api/migrations``), with audit columns: ``view_stories`` (story_id pk, version,
-headline, summary, lead, folded-in links, the story it follows, first seen, changed at) · the shared tables."""
+headline, summary, lead, the other reports, the story it follows, first seen, changed at) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
@@ -33,6 +33,8 @@ class ViewStoryRow(ConsumerApiBase, AuditMixin, VersionedMixin):
     first_seen: Mapped[datetime] = mapped_column(index=True)
     follows: Mapped[UUID | None]
     """No foreign key: the story it names can arrive later."""
-    summary: Mapped[list[str]] = mapped_column(JSONB)
-    folded_in: Mapped[list[str]] = mapped_column(JSONB)
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    """``contracts.published.Summary`` as it is sent; ``NULL`` for none."""
+    folded_in: Mapped[list[dict[str, str]]] = mapped_column(JSONB)
+    """Each other report: ``{"link", "publisher"}``, in member order."""
     changed_at: Mapped[datetime]

@@ -12,12 +12,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from checked_line.line import CheckedLine
-from checked_line.link import CheckedLink
+from checked_line.link import CheckedLink, check_link
 from checked_line.pruning import readable
 from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, Member
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 from models.port import Vector
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.audit import restamped
@@ -25,6 +25,7 @@ from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 from primitives.fingerprint import Fingerprint
+from primitives.result import Err, Ok
 from sameness.readings import (
     KnownSubject,
     NewSubject,
@@ -53,12 +54,14 @@ from story_desk.adapters.tables import (
     SubjectRow,
     VersionInForceRow,
 )
+from story_desk.domain.headline import StoryWords
 from story_desk.domain.placement import Founded, PlacementRecord
 from story_desk.domain.story import Story, reading_of
+from story_desk.domain.telling import Telling
 from story_desk.ports import ReadyItem
 
 _LINE: Final = TypeAdapter(CheckedLine)
-"""A stored headline or summary line is checked again on every read."""
+"""A stored headline is checked again on every read, as a stored summary's sentences are (``Summary``'s own)."""
 _LINK: Final = TypeAdapter(CheckedLink)
 
 
@@ -99,6 +102,8 @@ class SqlHeldItems:
                 title_since=evidence.title_since,
                 text=storable(evidence.text.untrusted_str()),
                 readable=evidence.readable,
+                image=evidence.image,
+                refuses=list(evidence.refuses),
             ),
         )
         return "newer" if written == "applied" else "stale"
@@ -163,8 +168,22 @@ def _evidence(row: HeldEvidenceRow) -> ItemEvidence:
             "title_since": row.title_since,
             "text": row.text,
             "readable": row.readable,
+            "image": _picture(row.image),
+            "refuses": row.refuses,
         }
     )
+
+
+def _picture(held: str | None) -> CheckedLink | None:
+    """A held picture's link checked again: one that no longer passes (a release can make the check stricter) is read
+    back as none, and the rest of the evidence still is."""
+    if held is None:
+        return None
+    match check_link(held):
+        case Ok(value=link):
+            return link
+        case Err():
+            return None
 
 
 class SqlStories:
@@ -202,16 +221,16 @@ class SqlStories:
         return tuple(reading_of(story, names) for story in stories)
 
     async def save(self, story: Story, *, over: int | None) -> Literal["saved", "moved"]:
-        row = StoryRow
+        row, told = StoryRow, story.telling
         values = {
             "version": story.version,
             "follows": story.follows,
             "description": story.description.model_dump(mode="json"),
-            "lead_reading": story.lead_reading.model_dump(mode="json"),
-            "headline": story.headline,
-            "summary": list(story.summary),
-            "lead": story.lead.model_dump(mode="json"),
-            "lead_item_id": story.lead_item_id,
+            "lead_reading": told.reading.model_dump(mode="json"),
+            "headline": told.words.headline,
+            "summary": None if told.words.summary is None else told.words.summary.model_dump(mode="json"),
+            "lead": told.lead.model_dump(mode="json"),
+            "lead_item_id": told.lead_item_id,
             "first_seen": story.first_seen,
             "last_seen": story.last_seen,
         }
@@ -262,11 +281,15 @@ def _story(row: StoryRow, subjects: tuple[SubjectId, ...]) -> Story:
         follows=None if row.follows is None else StoryId(row.follows),
         description=StoryDescription.model_validate(row.description),
         subjects=subjects,
-        lead_reading=ReportReading.model_validate(row.lead_reading),
-        headline=_LINE.validate_python(row.headline),
-        summary=tuple(_LINE.validate_python(line) for line in row.summary),
-        lead=Lead.model_validate(row.lead),
-        lead_item_id=ItemId(row.lead_item_id),
+        telling=Telling.restored(
+            lead_item_id=ItemId(row.lead_item_id),
+            lead=Lead.model_validate(row.lead),
+            reading=ReportReading.model_validate(row.lead_reading),
+            words=StoryWords(
+                headline=_LINE.validate_python(row.headline),
+                summary=None if row.summary is None else Summary.model_validate(row.summary),
+            ),
+        ),
         members=tuple(
             Member(
                 item_id=ItemId(member.item_id),

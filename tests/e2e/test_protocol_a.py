@@ -40,7 +40,7 @@ def test_a_reply_committed_but_never_written_comes_again_with_its_resumed_work(s
 
     # The README, where the first fetch had nothing but the source's title to tell.
     stack.tap.until(1, "items", "news.item.evidence.v1", seconds=120, itemId=item_id, readable=True)
-    story = stack.tap.until(1, "stories", "news.story.changed.v1", leadItemId=item_id)[0]
+    story = stack.tap.until(1, "stories", "news.story.changed.v2", leadItemId=item_id)[0]
     assert story.data["lead"]["url"] == f"https://github.com{page}"
     assert stack.metric("sourcing", repeated) > before
     written = [*stack.tap.on("items", readId=second), *stack.tap.on("reads", "news.fetch.due.v1", itemId=item_id)]

@@ -6,12 +6,21 @@ from typing import Final, final
 
 from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
-from contracts.ids import StoryId
+from contracts.ids import Host, StoryId
 from contracts.internal.events import StoryChanged
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 
 FEED_LIMIT: Final = 200
 """Entries per feed document (placeholder)."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class FoldedIn:
+    """Another original that reports the story: its link and its publisher."""
+
+    link: CheckedLink
+    publisher: Host
 
 
 @final
@@ -23,9 +32,9 @@ class ViewStory:
     lead: Lead
     first_seen: datetime
     follows: StoryId | None
-    summary: tuple[CheckedLine, ...]
-    folded_in: tuple[CheckedLink, ...]
-    """The other links that report it, without the lead's."""
+    summary: Summary | None
+    folded_in: tuple[FoldedIn, ...]
+    """The other originals that report it, in member order, without the lead's."""
     changed_at: datetime
     """When it last changed for a reader."""
     earlier: CheckedLine | None = None
@@ -43,7 +52,7 @@ def viewed(story: StoryChanged, changed_at: datetime) -> ViewStory:
         follows=story.follows,
         summary=story.summary,
         folded_in=tuple(
-            member.link
+            FoldedIn(member.link, member.publisher)
             for member in story.members
             if member.item_id != story.lead_item_id and member.link != story.lead.url
         ),

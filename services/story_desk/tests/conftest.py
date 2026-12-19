@@ -16,10 +16,11 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 import story_desk
-from checked_line.link import check_link
+from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import EventId, Host, ItemId, ReadId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, SourceTitle, StoryChanged
+from contracts.internal.fetch import PreviewRefusal
 from events.emitter import Emitter
 from events.handler import Route
 from events.intake import Intake
@@ -125,7 +126,8 @@ class Models:
         else:
             self.told.append(dict(task.data))
             title = cast("UntrustedText", task.data["title_1"]).untrusted_str().split(" | ")[0]
-            answer = HeadlineAnswer(headline=UntrustedText(title), summary=(UntrustedText(f"About {title}"),))
+            said = () if "text" not in task.data else (UntrustedText(f"About {title}"),)
+            answer = HeadlineAnswer(headline=UntrustedText(title), opening=said, key_points=())
         return Ok(cast("A", answer))
 
 
@@ -242,9 +244,23 @@ def seen(name: str = "a", *, read: int = 0, source: str = "a-source", title: str
     )
 
 
+def picture(name: str) -> CheckedLink:
+    link = check_link(f"https://example.com/pictures/{name}.jpg")
+    assert isinstance(link, Ok)
+    return link.value
+
+
 def evidence(
-    name: str = "a", title: str = "A title | Site", *, revision: int = 1, text: str = "text", readable: bool = True
+    name: str = "a",
+    title: str = "A title | Site",
+    *,
+    revision: int = 1,
+    text: str = "text",
+    readable: bool = True,
+    image: str | None = None,
+    refuses: tuple[PreviewRefusal, ...] = (),
 ) -> ItemEvidence:
+    """``image``: the name of its picture."""
     return ItemEvidence(
         item_id=seen(name).item_id,
         revision=revision,
@@ -253,6 +269,8 @@ def evidence(
         title_since=revision,
         text=UntrustedText(text if readable else ""),
         readable=readable,
+        image=None if image is None else picture(image),
+        refuses=refuses,
     )
 
 
@@ -268,6 +286,7 @@ class Kit:
     Desk = Desk
     seen = staticmethod(seen)
     evidence = staticmethod(evidence)
+    picture = staticmethod(picture)
     founds = staticmethod(founds)
     plain = staticmethod(plain)
     scopes = staticmethod(scopes)

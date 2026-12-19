@@ -61,5 +61,5 @@ def test_an_invalid_payload_is_dead_lettered_and_the_partition_moves_on(stack: "
         assert event.data == invalid
         assert event.headers["hop_reason"] == "link: Value error, not a checked link: not-https"
         assert (event.headers["kafka_key"], event.headers["hop_from_topic"]) == (item_id, "items")
-    story = stack.tap.until(1, "stories", "news.story.changed.v1", leadItemId=item_id)[0]
+    story = stack.tap.until(1, "stories", "news.story.changed.v2", leadItemId=item_id)[0]
     assert story.data["lead"]["url"] == valid.link

@@ -14,11 +14,12 @@ from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, ReadId, SourceId
 from contracts.internal.events import ItemSeen, SourceTitle
+from contracts.internal.fetch import PreviewRefusal
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
 from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
-from sourcing.domain.items import Called, Evidence, PageSaid, revision_of
+from sourcing.domain.items import Called, Evidence, PageSaid, checked_picture, revision_of
 from sourcing.domain.sources import next_read_of
 from sourcing.ports import ReadFailed, ReadSucceeded, StoredItem
 
@@ -27,6 +28,7 @@ _LINK: TypeAdapter[CheckedLink] = TypeAdapter(CheckedLink)
 _READS: Final = Counter("sourcing_reads", "Reads recorded, by source and by ok or why it failed", ["source", "outcome"])
 _REFUSED: Final = Counter("sourcing_entries_refused", "Entries that became no item", ["source", "reason"])
 _TITLES: TypeAdapter[tuple[SourceTitle, ...]] = TypeAdapter(tuple[SourceTitle, ...])
+_REFUSALS: TypeAdapter[tuple[PreviewRefusal, ...]] = TypeAdapter(tuple[PreviewRefusal, ...])
 
 
 class SqlReadRepository:
@@ -184,6 +186,8 @@ class SqlItemRepository:
         row.title = new.page.title.untrusted_str()
         row.text = new.page.text.untrusted_str()
         row.readable = new.page.readable
+        row.image = new.page.image
+        row.refuses = list(new.page.refuses)
         row.title_since = new.title_since
         row.source_titles = _TITLES.dump_python(new.source_titles, mode="json")
         await self._session.flush()
@@ -207,7 +211,13 @@ class SqlItemRepository:
 def _evidence(row: EvidenceRow) -> Evidence:
     return Evidence(
         revision=row.revision,
-        page=PageSaid(UntrustedText(row.title), UntrustedText(row.text), row.readable),
+        page=PageSaid(
+            UntrustedText(row.title),
+            UntrustedText(row.text),
+            row.readable,
+            image=checked_picture(row.image),
+            refuses=_REFUSALS.validate_python(row.refuses),
+        ),
         title_since=row.title_since,
         source_titles=_TITLES.validate_python(row.source_titles),
     )

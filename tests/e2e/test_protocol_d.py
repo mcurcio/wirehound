@@ -55,7 +55,7 @@ def _stories(stack: "Stack", item: ItemSeen, count: int = 1) -> list[Any]:
     def holding() -> list[Any] | None:
         found = [
             event
-            for event in stack.tap.on("stories", "news.story.changed.v1")
+            for event in stack.tap.on("stories", "news.story.changed.v2")
             if item.item_id in {member["itemId"] for member in event.data["members"]}
         ]
         return found if len(found) >= count else None
@@ -108,11 +108,11 @@ def test_the_same_news_at_once_is_one_story_and_what_follows_another(stack: "Sta
         if entry is None:
             return None
         (folded_in,) = links - {entry.link}
-        return entry if f">{folded_in}</a>" in entry.get("summary", "") else None
+        return entry if f'<a href="{folded_in}">github.com</a>' in entry.content[0].value else None
 
-    entry = stack.eventually(both, "the feed's entry with both links")
+    entry = stack.eventually(both, "the feed's entry with both links, the other by its publisher")
     assert entry.link in links
-    assert entry.link not in entry.summary, "the lead's own link is the entry's"
+    assert entry.link not in entry.content[0].value, "the lead's own link is the entry's"
 
     later = _item("protocol-d", "reopens", "Basalt opens its harbour bridge after two years")
     for event in later:
@@ -121,5 +121,5 @@ def test_the_same_news_at_once_is_one_story_and_what_follows_another(stack: "Sta
     assert founded.data["follows"] == story_id
 
     entry = stack.eventually(lambda: _entry(stack, founded.data["storyId"]), "the development's entry")
-    assert f"Update to: {first.data['headline']}" in unescape(entry.summary)
+    assert f"Update to: {first.data['headline']}" in unescape(entry.content[0].value)
     assert stack.metric("story-desk", 'model_calls_total{call="judge",outcome="ok"}') > 0

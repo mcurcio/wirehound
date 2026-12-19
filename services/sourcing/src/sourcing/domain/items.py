@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
 from typing import Final, Literal, final
@@ -13,7 +13,7 @@ from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, SourceId, Url
 from contracts.internal.events import ArticleTarget, ReadmeTarget, SourceTitle
-from contracts.internal.fetch import Entry, GitHubRepo, PageResult
+from contracts.internal.fetch import Entry, GitHubRepo, PageResult, PreviewRefusal
 from primitives.result import Err, Ok, Result
 from sourcing.domain.sources import SourceConfig
 
@@ -167,19 +167,40 @@ def kept_text(text: UntrustedText, *, max_bytes: int) -> UntrustedText:
 @final
 @dataclass(frozen=True, slots=True)
 class PageSaid:
-    """What a fetch found at an item's address, as evidence holds it."""
+    """What a fetch found at an item's address, as evidence holds it. Two are the same when their title, text and
+    ``readable`` are: the picture and the refusals ride with the reading that brought the text, and make no revision of
+    their own (a picture whose address alone changed is a CDN's size variant)."""
 
     title: UntrustedText
     text: UntrustedText
     readable: bool
+    image: CheckedLink | None = field(default=None, compare=False)
+    """The preview picture the page declared (``PageResult.image``), checked as every link is."""
+    refuses: tuple[PreviewRefusal, ...] = field(default=(), compare=False)
 
     @classmethod
     def of(cls, page: PageResult) -> "PageSaid":
+        """The picture is taken whatever ``readable`` is: the Fetcher gives one only when it is known to be the
+        page's."""
         return cls(
             title=kept_text(page.title, max_bytes=MAX_TITLE_BYTES),
             text=kept_text(page.text, max_bytes=MAX_TEXT_BYTES) if page.readable else UntrustedText(""),
             readable=page.readable,
+            image=checked_picture(page.image),
+            refuses=page.refuses,
         )
+
+
+def checked_picture(declared: str | None) -> CheckedLink | None:
+    """A picture's address as evidence holds it: ``check_link``'s link, ``None`` when there is none or it is refused.
+    Also for one read back: a release can make the check stricter than it was when the address was stored."""
+    if declared is None:
+        return None
+    match check_link(declared):
+        case Ok(value=link):
+            return link
+        case Err():
+            return None
 
 
 NO_PAGE: Final = PageSaid(title=UntrustedText(""), text=UntrustedText(""), readable=False)

@@ -68,3 +68,22 @@ D1's: a slice that makes a line of it untrue says so on its pull request.
 `uv run mypy`, `uv run lint-imports`, `uv run pytest -n 4 <its test paths>`; a slice touching `pipelines/` also runs
 `bento lint` and `bento test` (image pinned by digest in `pipelines/BENTO_IMAGE`). CI runs every check on every pull
 request.
+
+## After M1: a richer entry
+
+An entry used to be a headline, at most three short lines and bare links. These slices give it the original's preview
+picture, a summary as long as the story needs (an opening, then key points, every sentence a checked line), whether the
+original was read, and every other report by its publisher; and they let a story whose first article cannot be read
+take its words from the first one that can.
+
+| Slice | What it delivers | Packages | After | Runs beside |
+|---|---|---|---|---|
+| [RS1](RS1-picture-evidence.md) | The page's declared picture and its preview refusals travel with the item's evidence | `fetcher`, `sourcing`, two fields of `contracts` | the interfaces commit | — |
+| [RS2](RS2-story-words.md) | The headline judge writes an opening and key points from a longer read; the lead carries its picture; `news.story.changed.v2`, v1 retired | `contracts`, `events`, `story_desk`, the Consumer API's view | RS1 | — |
+| [RS3](RS3-first-readable.md) | The lead becomes the first article in the story that can be read | `story_desk` | RS2 | RS4 |
+| [RS4](RS4-entry.md) | The Atom entry: picture, opening, key points, where it was read, who else reports it; the docs | `consumer_api`, docs | RS2 | RS3 |
+
+**Defaults these slices set** (each a placeholder, open to change): the headline judge reads 60,000 characters of a
+page (`WORDS_CHARACTERS`; the sameness judge keeps 12,000); a summary keeps at most 30 sentences, as a bound against a
+model that runs on (`MAX_SUMMARY_SENTENCES`), never a length asked for; each sentence stays a checked line (18 words);
+the prompt is `headline.v2.md`; the feed's format is 4.

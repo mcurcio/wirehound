@@ -14,10 +14,11 @@ from urllib.parse import urljoin, urlsplit
 import feedparser
 from feedparser.encodings import convert_to_utf8
 from feedparser.mixin import _FeedParserMixin
-from selectolax.lexbor import LexborHTMLParser
+from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 from checked_line.untrusted import UntrustedText
-from contracts.internal.fetch import Entry, Unparseable
+from contracts.internal.fetch import Entry, PreviewRefusal, Unparseable
+from fetcher.domain.preview import refusals_of
 from fetcher.ports import Page, PageText
 from primitives.result import Err, Ok, Result
 
@@ -221,20 +222,27 @@ class GitHubTrendingListing:
         return Ok(tuple(entries))
 
 
-_UNREADABLE: Final = PageText(title=UntrustedText(""), text=UntrustedText(""), readable=False)
-"""Without the title the page gives: that is often its sign-in wall's."""
-
-
 class TrafilaturaArticles:
     """An article's main text via trafilatura. Any page without one, whatever it is (a picture, a PDF), is read and not
-    ``readable``: asking for it again would change nothing."""
+    ``readable``: asking for it again would change nothing. Such a page gives neither the title nor the picture it
+    declares: those are often its sign-in wall's."""
 
     def extract(self, page: Page) -> Result[PageText, Unparseable]:
-        found = bare_extraction(_written(page), include_comments=False, with_metadata=True)
+        written = _written(page)
+        refuses = _refusals(page, LexborHTMLParser(written))
+        found = bare_extraction(written, include_comments=False, with_metadata=True)
         text = (found.text or "").strip() if isinstance(found, Document) else ""
         if not isinstance(found, Document) or not text:
-            return Ok(_UNREADABLE)
-        return Ok(PageText(title=UntrustedText(_one_line(found.title or "")), text=UntrustedText(text), readable=True))
+            return Ok(PageText(UntrustedText(""), UntrustedText(""), readable=False, image=None, refuses=refuses))
+        return Ok(
+            PageText(
+                title=UntrustedText(_one_line(found.title or "")),
+                text=UntrustedText(text),
+                readable=True,
+                image=_picture(page, found.image),
+                refuses=refuses,
+            )
+        )
 
 
 def _written(page: Page) -> str | bytes:
@@ -256,18 +264,47 @@ _SITE: Final = "GitHub - "
 
 class GitHubReadme:
     """A public repository page's rendered README via selectolax. The title is GitHub's own for the page,
-    ``<owner>/<name>: <description>``, without the site's name. A repository with no README has no readable text; a
-    page that is no repository's is ``Unparseable``."""
+    ``<owner>/<name>: <description>``, without the site's name. A repository with no README has no readable text, and
+    still its title and the picture GitHub declares for it: its own title says the page is the repository's. A page
+    that is no repository's is ``Unparseable``."""
 
     def extract(self, page: Page) -> Result[PageText, Unparseable]:
         document = _document(page)
-        named = document.css_first('meta[property="og:title"]')
-        title = _one_line((None if named is None else named.attributes.get("content")) or "")
+        title = _one_line(_content(document.css_first('meta[property="og:title"]')) or "")
         if not title.startswith(_SITE):
             return Err(Unparseable())
         # A rendered README (Markdown and its kin), or a plain-text one.
         readme = document.css_first("article.markdown-body, div.plain > pre")
         text = "" if readme is None else readme.text().strip()
         return Ok(
-            PageText(title=UntrustedText(title.removeprefix(_SITE)), text=UntrustedText(text), readable=bool(text))
+            PageText(
+                title=UntrustedText(title.removeprefix(_SITE)),
+                text=UntrustedText(text),
+                readable=bool(text),
+                image=_picture(page, _content(document.css_first('meta[property="og:image"]'))),
+                refuses=_refusals(page, document),
+            )
         )
+
+
+def _content(meta: LexborNode | None) -> str | None:
+    return None if meta is None else meta.attributes.get("content")
+
+
+def _picture(page: Page, declared: str | None) -> str | None:
+    """The preview picture a page declares, absolute against its final address; ``None`` when it declares none."""
+    declared = (declared or "").strip()
+    return _absolute(page.final_url, declared) if declared else None
+
+
+def _refusals(page: Page, document: LexborHTMLParser) -> tuple[PreviewRefusal, ...]:
+    """What the page and its response ask not to be shown of it. Only the robots ``<meta>`` addressed to every crawler
+    is read: one named for a crawler (``<meta name="googlebot">``) is that crawler's."""
+    return refusals_of(
+        [*page.robots, *_contents(document, "robots")],
+        [*page.tdm_reservation, *_contents(document, "tdm-reservation")],
+    )
+
+
+def _contents(document: LexborHTMLParser, name: str) -> list[str]:
+    return [content for meta in document.css(f'meta[name="{name}" i]') if (content := _content(meta)) is not None]

@@ -10,21 +10,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from checked_line.line import CheckedLine
-from checked_line.link import CheckedLink
 from consumer_api.adapters.tables import SHARED, ViewStoryRow
-from consumer_api.domain.view import ViewStory, in_feed, viewed
+from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
 from consumer_api.ports import FeedPage
 from contracts.ids import StoryId
 from contracts.internal.events import StoryChanged
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 from persistence.ports import StoredReplies, UpsertResult
 from persistence.sqlalchemy.repositories import SqlStoredReplies
 from persistence.sqlalchemy.stored import rechecked
 from persistence.sqlalchemy.upsert import upsert_if_newer
 
 _LINE: Final = TypeAdapter(CheckedLine)
-_LINES: Final = TypeAdapter(tuple[CheckedLine, ...])
-_LINKS: Final = TypeAdapter(tuple[CheckedLink, ...])
+_FOLDED_IN: Final = TypeAdapter(tuple[FoldedIn, ...])
 
 
 class SqlView:
@@ -42,8 +40,8 @@ class SqlView:
                 lead=kept.lead.model_dump(mode="json"),
                 first_seen=kept.first_seen,
                 follows=kept.follows,
-                summary=list(kept.summary),
-                folded_in=list(kept.folded_in),
+                summary=None if kept.summary is None else kept.summary.model_dump(mode="json"),
+                folded_in=[{"link": other.link, "publisher": other.publisher} for other in kept.folded_in],
                 changed_at=kept.changed_at,
             ),
         )
@@ -82,8 +80,8 @@ def _story(row: ViewStoryRow, earlier: str | None) -> ViewStory | None:
             lead=Lead.model_validate(row.lead),
             first_seen=row.first_seen,
             follows=None if row.follows is None else StoryId(row.follows),
-            summary=_LINES.validate_python(row.summary),
-            folded_in=_LINKS.validate_python(row.folded_in),
+            summary=None if row.summary is None else Summary.model_validate(row.summary),
+            folded_in=_FOLDED_IN.validate_python(row.folded_in),
             changed_at=row.changed_at,
         ),
     )

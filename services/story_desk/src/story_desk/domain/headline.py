@@ -1,4 +1,5 @@
-"""The words of a story: one checked headline, which there always is, and a summary of a few checked lines."""
+"""The words of a story: one checked headline, which there always is, and a summary of checked sentences, as long as
+the story needs (an opening, then key points), when its lead's page could be read."""
 
 import html
 import re
@@ -9,41 +10,90 @@ from typing import Final, final
 
 from pydantic import BaseModel, ConfigDict
 
+from checked_line import pruning
 from checked_line.line import MAX_CHARACTERS, MAX_WORDS, CheckedLine, LineRefusal, check_line
 from checked_line.pruning import pruned
 from checked_line.untrusted import UntrustedText
-from contracts.internal.events import MAX_SUMMARY_LINES
+from contracts.published import Summary
 from persistence.ports import Trigger
 from primitives.result import Err, Ok
+from sameness.readings import ReportReading
+
+WORDS_CHARACTERS: Final = 60_000
+"""How much of a page's text the headline judge reads (placeholder): enough of nearly any article to sum all of it up,
+where the sameness judge needs only its start (``sameness.readings.JUDGED_CHARACTERS``). The two vary apart."""
+
+MAX_SUMMARY_SENTENCES: Final = 30
+"""A safety bound on one summary's sentences, opening first (placeholder): against a model that runs on, never a
+length a story is asked to have. No consumer relies on it; it is no part of the wire contract."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class WordsReading:
+    """What the headline judge reads of one item revision: the sameness reading's titles, readability and time
+    (``report``), with the page's own text cut at :data:`WORDS_CHARACTERS` in place of the sameness judge's cut.
+    Built only by :meth:`of`."""
+
+    report: ReportReading
+    text: UntrustedText | None
+    """The page's text when ``report.readable``, pruned of what a reader cannot see
+    (``checked_line.pruning.readable``) and cut at :data:`WORDS_CHARACTERS`; else ``report.text`` (a source's
+    excerpt, or ``None``). ``None`` when nothing readable remains."""
+
+    @classmethod
+    def of(cls, report: ReportReading, page_text: UntrustedText) -> "WordsReading":
+        """``page_text``: the item's evidence text (``ItemEvidence.text``); read only when ``report.readable``."""
+        if not report.readable:
+            return cls(report=report, text=report.text)
+        shown = pruning.readable(page_text)[:WORDS_CHARACTERS].strip()
+        return cls(report=report, text=UntrustedText(shown) if shown else None)
 
 
 class HeadlineAnswer(BaseModel):
-    """The headline judge's structured output: untrusted until ``check_line`` passes it."""
+    """The headline judge's structured output: untrusted until ``check_line`` passes it. ``opening``: what happened, to
+    whom or what, and when; ``key_points``: one sentence for each fact a reader needs to retell the story without the
+    original. No count is asked: as many as the story needs."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     headline: UntrustedText
-    summary: tuple[UntrustedText, ...]
+    opening: tuple[UntrustedText, ...]
+    key_points: tuple[UntrustedText, ...]
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class StoryWords:
-    """What a reader gets to read of a story."""
+    """What a reader gets to read of a story: its headline, and its summary when there is one."""
 
     headline: CheckedLine
-    summary: tuple[CheckedLine, ...]
+    summary: Summary | None
 
 
 def words_of(answer: HeadlineAnswer | None, title: UntrustedText, *, readable: bool) -> StoryWords:
     """A story's words from the judge's answer (``None``: there is none) and the title of the item that founds it.
-    A summary line that fails its check is left out. ``readable``: whether the judge had a text to sum up; without one
-    there is no summary, whatever it wrote."""
+    ``readable``: whether the judge had a text to sum up; without one there is no summary, whatever it wrote.
+
+    Every sentence goes through ``check_line``; one that fails is left out. With no opening sentence left, the first
+    key point left opens. At most :data:`MAX_SUMMARY_SENTENCES` are kept, the opening's first. No summary (``None``)
+    when no sentence is left: never an empty one."""
     if answer is None:
-        return StoryWords(headline=headline_of(None, title), summary=())
-    lines = [checked.value for line in answer.summary if isinstance(checked := check_line(pruned(line)), Ok)]
-    return StoryWords(
-        headline=headline_of(answer.headline, title), summary=tuple(lines[:MAX_SUMMARY_LINES]) if readable else ()
-    )
+        return StoryWords(headline=headline_of(None, title), summary=None)
+    return StoryWords(headline=headline_of(answer.headline, title), summary=_summary(answer) if readable else None)
+
+
+def _summary(answer: HeadlineAnswer) -> Summary | None:
+    opening, key_points = _checked(answer.opening), _checked(answer.key_points)
+    if not opening:
+        opening, key_points = key_points[:1], key_points[1:]
+    if not opening:
+        return None
+    opening = opening[:MAX_SUMMARY_SENTENCES]
+    return Summary(opening=opening, key_points=key_points[: MAX_SUMMARY_SENTENCES - len(opening)])
+
+
+def _checked(sentences: tuple[UntrustedText, ...]) -> tuple[CheckedLine, ...]:
+    return tuple(checked.value for each in sentences if isinstance(checked := check_line(pruned(each)), Ok))
 
 
 def headline_of(written: UntrustedText | None, title: UntrustedText) -> CheckedLine:
