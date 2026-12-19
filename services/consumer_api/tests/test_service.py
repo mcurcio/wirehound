@@ -20,6 +20,7 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from fastapi import FastAPI
+from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 from sqlalchemy import create_engine, select, update
 
@@ -40,7 +41,7 @@ from consumer_api.ports import ConsumerApiScope, FeedPage
 from contracts.ids import ConsumerName, EventId, Host, ItemId, SourceId, StoryId
 from contracts.internal.events import Member, StoryChanged
 from contracts.protocol import Envelope
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 from events.handler import Applied
 from persistence.ports import Actor, EventCause, StoredReplies, UnitOfWork, UpsertResult
 from persistence.sqlalchemy.database import connect
@@ -196,12 +197,13 @@ async def test_an_entry_shows_the_headline_its_earlier_story_has_now(units: Unit
 
 async def test_a_storys_other_links_and_its_last_change_are_kept(units: UnitOfWork[ConsumerApiScope]) -> None:
     story, joined = changed(1), changed(2).members[0]
-    grown = story.model_copy(update={"version": 2, "members": (*story.members, joined), "summary": (story.headline,)})
+    said = Summary(opening=(story.headline,), key_points=(story.headline,))
+    grown = story.model_copy(update={"version": 2, "members": (*story.members, joined), "summary": said})
     later = NOW + timedelta(hours=5)
     await handle(units, story)
     await handle(units, grown, at=later)
     (shown,) = (await page(units)).stories
-    assert (shown.folded_in, shown.summary, shown.changed_at) == ((joined.link,), (story.headline,), later)
+    assert (shown.folded_in, shown.summary, shown.changed_at) == ((joined.link,), said, later)
     assert shown.first_seen == story.first_seen
 
 
@@ -273,7 +275,7 @@ def test_the_revisions_make_the_mapped_tables() -> None:
 
 async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path: Path) -> None:
     first = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*"))
+    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*"))
     held = changed(1, "Told before")
     with fresh_database() as url:
         upgrade_to_head(url, first)
@@ -288,6 +290,39 @@ async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path:
         shown = await page(SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope))
         await database.dispose()
     assert shown.stories == (viewed(held, changed_at=held.first_seen),)
+
+
+async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path) -> None:
+    """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
+    back)."""
+    before = tmp_path / "migrations"
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*"))
+    said, silent = changed(1, "Said before"), changed(2, "Silent before")
+    lines = ("What happened", "To whom", "When")
+    with fresh_database() as url:
+        upgrade_to_head(url, before)
+        with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
+            for story, summary in ((said, list(lines)), (silent, [])):
+                connection.execute(
+                    "INSERT INTO view_stories (story_id, version, headline, lead, first_seen, follows, summary,"
+                    " folded_in, changed_at, created_at, created_by, updated_at, updated_by)"
+                    " VALUES (%s, 1, %s, %s, %s, NULL, %s, '[]', %s, now(), 'a test', now(), 'a test')",
+                    (
+                        story.story_id,
+                        story.headline,
+                        story.lead.model_dump_json(),
+                        story.first_seen,
+                        Jsonb(summary),
+                        story.first_seen,
+                    ),
+                )
+        upgrade_to_head(url, MIGRATIONS)
+        database = connect(url)
+        shown = await page(SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope))
+        await database.dispose()
+    told = {story.headline: story.summary for story in shown.stories}
+    opening = tuple(line for each in lines if isinstance(line := check_line(UntrustedText(each)), Ok))
+    assert told == {"Said before": Summary(opening=tuple(each.value for each in opening)), "Silent before": None}
 
 
 # --- HTTP

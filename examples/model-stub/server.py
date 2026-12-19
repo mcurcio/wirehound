@@ -3,7 +3,8 @@
 It reads no meaning, it compares the words of titles. ``POST /v1/embeddings``: a vector of the first line's words.
 ``POST /v1/chat/completions``: where a report goes (``PlaceAnswer``): the same story when one of its titles and one of
 a candidate lead's share nearly all their words, a new story that follows it when they share about half, otherwise a
-new story (what happened: its first title); and as the headline the first title. An empty title (the page of an
+new story (what happened: its first title); as the headline the first title, and as the summary's opening the text's
+first 18 words. An empty title (the page of an
 article that could not be read) says nothing and is left out. A word with a slash (``owner/name``) weighs most, so two
 repositories with one description stay apart. Good enough to see the parts work together, and for nothing else:
 point ``MODEL_BASE_URL`` at a real endpoint to have news judged."""
@@ -62,7 +63,7 @@ def place(data: dict[str, Any]) -> dict[str, Any]:
 
 def headline(data: dict[str, Any]) -> dict[str, Any]:
     start = " ".join(data.get("text", "").split()[:18])
-    return {"headline": data.get("title_1", ""), "summary": [start] if start else []}
+    return {"headline": data.get("title_1", ""), "opening": [start] if start else [], "key_points": []}
 
 
 ANSWERS = {"PlaceAnswer": place, "HeadlineAnswer": headline}

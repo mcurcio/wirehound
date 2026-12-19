@@ -1,9 +1,15 @@
 """The composed app over HTTP and a migrated Postgres, its settings, and the revisions against the mapped tables."""
 
+import json
+import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_urlsafe
+from typing import Final
+from uuid import UUID
 
 import httpx
+import psycopg
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
@@ -11,18 +17,41 @@ from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 
 import story_desk
+from checked_line.line import check_line
+from checked_line.link import check_link
+from checked_line.untrusted import UntrustedText
+from contracts.ids import Host, ItemId, ReadId, SourceId, StoryId
+from contracts.internal.events import ItemSeen
+from contracts.published import Lead, Summary
+from persistence.ports import Actor, CommandCause
+from persistence.sqlalchemy.database import connect
 from persistence.sqlalchemy.migrations import upgrade_to_head
+from persistence.sqlalchemy.uow import SqlUnitOfWork
 from persistence.testing.postgres import fresh_database
 from primitives.errors import UnusableFile
+from primitives.result import Ok, Result
 from sameness import files
 from sameness.bundle import write_bundle
+from sameness.readings import ReportReading, StoryDescription
 from sameness.version import ExampleSet, Guide, JudgeVersion, VersionFingerprint
+from story_desk.adapters.finder import FinderSettings
+from story_desk.adapters.repositories import SqlStoryDeskScope
 from story_desk.adapters.tables import JudgeVersionRow, StoryDeskBase, VersionInForceRow
+from story_desk.domain.story import Story
 from story_desk.main import StoryDeskSettings, bundle_fingerprint, create_app
+from story_desk.ports import ReadyItem
 
 pytestmark = pytest.mark.anyio
 
 MIGRATIONS = Path(story_desk.__file__).parent / "migrations"
+NOW: Final = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+FINDER: Final = FinderSettings(embed_model="embed-1", limit=5, max_distance=0.35)
+VERSION_GUIDE: Final = Guide("Same event, same news.").fingerprint
+
+
+def _checked[T](result: Result[T, object]) -> T:
+    assert isinstance(result, Ok)
+    return result.value
 
 
 def test_the_revisions_make_the_mapped_tables() -> None:
@@ -138,3 +167,64 @@ async def test_each_start_archives_the_version_and_puts_it_in_force(tmp_path: Pa
     assert archived == {files.DEFAULT_VERSION, version.fingerprint}
     assert in_force == [files.DEFAULT_VERSION, version.fingerprint, files.DEFAULT_VERSION]
     assert started_by == {"story-desk/command:start"}
+
+
+_STORY_HELD = (
+    "INSERT INTO stories (story_id, version, description, lead_reading, headline, summary, lead, lead_item_id,"
+    " first_seen, last_seen, created_at, created_by, updated_at, updated_by)"
+    " VALUES (%s, 1, %s, %s, 'A headline', %s, %s, %s, now(), now(), now(), 'a test', now(), 'a test')"
+)
+
+
+async def test_what_a_story_and_held_evidence_said_before_is_read_in_the_new_shape(tmp_path: Path) -> None:
+    """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
+    back), and evidence held before has no picture and refuses nothing."""
+    before = tmp_path / "migrations"
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*"))
+    item = ItemId("ab" * 32)
+    lead = Lead(url=_checked(check_link("https://example.com/a")), publisher=Host("example.com"), readable=True)
+    reading = ReportReading(titles=(UntrustedText("A title"),), text=None, readable=False, seen=NOW)
+    description = StoryDescription(subjects=(), happening=UntrustedText("It happened"), written_under=VERSION_GUIDE)
+    said, silent = StoryId(UUID(int=1)), StoryId(UUID(int=2))
+    lines = ["What happened", "To whom", "When"]
+    with fresh_database() as url:
+        upgrade_to_head(url, before)
+        with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
+            for story_id, summary in ((said, lines), (silent, [])):
+                fields = (description.model_dump_json(), reading.model_dump_json(), json.dumps(summary))
+                connection.execute(_STORY_HELD, (story_id, *fields, lead.model_dump_json(), item))
+            connection.execute(
+                "INSERT INTO held_evidence (item_id, source_titles, title, title_since, text, readable, version,"
+                " created_at, created_by, updated_at, updated_by)"
+                " VALUES (%s, '[]', 'A title', 1, 'A text', true, 1, now(), 'a test', now(), 'a test')",
+                (item,),
+            )
+        upgrade_to_head(url, MIGRATIONS)
+        database = connect(url)
+        units = SqlUnitOfWork[SqlStoryDeskScope](
+            database, lambda session: SqlStoryDeskScope(session, waiting_max_attempts=2, finder=FINDER)
+        )
+
+        async def read(scope: SqlStoryDeskScope) -> tuple[Story | None, Story | None, ReadyItem | None]:
+            sighting = ItemSeen(
+                item_id=item,
+                read_id=ReadId("a-source@2026-01-02T03:04Z"),
+                link=lead.url,
+                source_id=SourceId("a-source"),
+                publisher=Host("example.com"),
+                title=UntrustedText("A title"),
+                sighted_at=NOW,
+            )
+            ready = await scope.held.ready(item, arriving=sighting)
+            return await scope.stories.get(said), await scope.stories.get(silent), ready
+
+        told, untold, ready = await units.run(Actor("story-desk", CommandCause("look")), read)
+        await database.dispose()
+    assert told is not None
+    assert untold is not None
+    assert told.telling.words.summary == Summary(
+        opening=tuple(_checked(check_line(UntrustedText(each))) for each in lines)
+    )
+    assert untold.telling.words.summary is None
+    assert ready is not None
+    assert (ready.evidence.image, ready.evidence.refuses) == (None, ())

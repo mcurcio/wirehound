@@ -151,12 +151,12 @@ _START: Final = Actor("story-desk", CommandCause("start"))
 
 def _headline_prompt() -> PromptRef:
     """Story desk's own question (the words a reader gets); read at the start, so a missing file stops it."""
-    path = _HERE / "prompts" / "headline.v1.md"
+    path = _HERE / "prompts" / "headline.v2.md"
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise UnusableFile(f"{path}: cannot be read: {error}") from None
-    return PromptRef(name="headline", version="1", text=text)
+    return PromptRef(name="headline", version="2", text=text)
 
 
 def _units(

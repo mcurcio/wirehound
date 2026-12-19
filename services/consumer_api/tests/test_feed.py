@@ -26,7 +26,7 @@ from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import ViewStory
 from consumer_api.ports import FeedPage
 from contracts.ids import ConsumerName, Host, StoryId
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 from primitives.result import Ok
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
@@ -50,7 +50,7 @@ def story(number: int, headline: str = "A headline", **changes: object) -> ViewS
         lead=Lead(url=link.value, publisher=Host("example.com"), readable=True),
         first_seen=NOW + timedelta(hours=number),
         follows=None,
-        summary=(),
+        summary=None,
         folded_in=(),
         changed_at=NOW + timedelta(hours=number),
     )
@@ -106,7 +106,7 @@ def links(*urls: str) -> tuple[CheckedLink, ...]:
 def test_an_entry_says_what_changed_and_who_else_reports_it() -> None:
     changed = story(
         1,
-        summary=(line("It is < 5 & free"), line("From May")),
+        summary=Summary(opening=(line("It is < 5 & free"), line("From May")), key_points=(line("Free for all"),)),
         earlier=line("A plan & a date"),
         folded_in=links("https://example.org/b?x=1&y='2'", "https://example.net/c"),
         changed_at=NOW + timedelta(days=3),
@@ -122,7 +122,7 @@ def test_an_entry_says_what_changed_and_who_else_reports_it() -> None:
     assert summary.attrib == {"type": "html"}
     (second,) = links("https://example.org/b?x=1&y='2'")
     assert summary.text == (
-        "<p>It is &lt; 5 &amp; free</p><p>From May</p><p>Update to: A plan &amp; a date</p>"
+        "<p>It is &lt; 5 &amp; free</p><p>From May</p><p>Free for all</p><p>Update to: A plan &amp; a date</p>"
         f'<p>Also reported here:</p><ul><li><a href="{escape(second)}">{escape(second)}</a></li>'
         '<li><a href="https://example.net/c">https://example.net/c</a></li></ul>'
     )
@@ -131,7 +131,7 @@ def test_an_entry_says_what_changed_and_who_else_reports_it() -> None:
 @pytest.mark.parametrize(
     ("shown", "html"),
     [
-        ({"summary": (line("Only this"),)}, "<p>Only this</p>"),
+        ({"summary": Summary(opening=(line("Only this"),))}, "<p>Only this</p>"),
         ({"earlier": line("Before")}, "<p>Update to: Before</p>"),
         (
             {"folded_in": links("https://example.org/b")},

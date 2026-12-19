@@ -8,7 +8,7 @@ from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
 from contracts.ids import StoryId
 from contracts.internal.events import StoryChanged
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 
 FEED_LIMIT: Final = 200
 """Entries per feed document (placeholder)."""
@@ -23,7 +23,7 @@ class ViewStory:
     lead: Lead
     first_seen: datetime
     follows: StoryId | None
-    summary: tuple[CheckedLine, ...]
+    summary: Summary | None
     folded_in: tuple[CheckedLink, ...]
     """The other links that report it, without the lead's."""
     changed_at: datetime

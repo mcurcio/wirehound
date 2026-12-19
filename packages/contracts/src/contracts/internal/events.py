@@ -1,6 +1,6 @@
 """Inside event payloads (interfaces §7). Each names its type and topic once; ``subject()`` is its Kafka key."""
 
-from typing import ClassVar, Final, Literal, Self, final
+from typing import ClassVar, Literal, Self, final
 
 from pydantic import Field, model_validator
 
@@ -11,7 +11,7 @@ from contracts._wire import WireModel
 from contracts.ids import Host, Instant, ItemId, ReadId, SourceId, StoryId, Url
 from contracts.internal.fetch import GitHubRepo, PreviewRefusal
 from contracts.protocol import EventPayload, EventType, LogicalTopic
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 
 
 @final
@@ -147,9 +147,6 @@ class ItemEvidence(EventPayload):
         return self.item_id
 
 
-MAX_SUMMARY_LINES: Final = 3
-
-
 @final
 class Member(WireModel):
     """One item in a story. ``(item_id, revision)`` names what of it is there: an address that changed for good is in
@@ -168,11 +165,12 @@ class Member(WireModel):
 
 @final
 class StoryChanged(EventPayload):
-    """State: a story's current version. No outside text but the checked headline. Key: ``storyId``.
+    """State: a story's current version. No outside text but checked lines and checked links. Key: ``storyId``.
 
-    M2 adds ``significance`` and ``momentum`` (a co-change of every consumer of this model)."""
+    v2 (v1 retired): ``summary`` became a :class:`~contracts.published.Summary`, with no count, and ``lead`` carries its
+    picture. M2 adds ``significance`` and ``momentum`` (a co-change of every consumer of this model)."""
 
-    event_type: ClassVar[EventType] = "news.story.changed.v1"
+    event_type: ClassVar[EventType] = "news.story.changed.v2"
     event_topic: ClassVar[LogicalTopic] = "stories"
     story_id: StoryId
     version: int
@@ -181,9 +179,9 @@ class StoryChanged(EventPayload):
     follows: StoryId | None = None
     """The story this one moves on from."""
     headline: CheckedLine
-    summary: tuple[CheckedLine, ...] = Field(default=(), max_length=MAX_SUMMARY_LINES)
-    """What the original says, in one to three lines; empty when its page could not be read or none was
-    written."""
+    summary: Summary | None = None
+    """What the lead's page says, as long as the story needs; ``None`` when its page could not be read, asks for no
+    summary, or none was written. Made from the same reading as ``lead``'s picture."""
     lead: Lead
     lead_item_id: ItemId
     members: tuple[Member, ...]

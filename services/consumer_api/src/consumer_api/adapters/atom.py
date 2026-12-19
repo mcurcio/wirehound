@@ -53,8 +53,10 @@ class FeedgenAtom:
 
 
 def _summary(story: ViewStory) -> str:
-    """As HTML, every value escaped: its own lines, what it moves on from, and who else reports it."""
-    parts = [_paragraph(line) for line in story.summary]
+    """As HTML, every value escaped: its summary's sentences, one paragraph each (the opening's, then the key
+    points'), what it moves on from, and who else reports it."""
+    said = () if story.summary is None else (*story.summary.opening, *story.summary.key_points)
+    parts = [_paragraph(line) for line in said]
     if story.earlier is not None:
         parts.append(_paragraph(f"Update to: {story.earlier}"))
     if story.folded_in:

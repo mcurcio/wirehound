@@ -1,39 +1,34 @@
-"""The story aggregate: one event, its description as the judge wrote it, its subjects, and the item revisions placed
-in it."""
+"""The story aggregate: one event, its description as the judge wrote it, its subjects, the item revisions placed in
+it, and what a reader is told of it (its :class:`~story_desk.domain.telling.Telling`)."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Final, final
 
-from checked_line.line import CheckedLine
-from contracts.ids import ItemId, StoryId
+from contracts.ids import StoryId
 from contracts.internal.events import Member, StoryChanged
-from contracts.published import Lead
-from sameness.readings import ReportReading, StoryDescription, StoryReading, SubjectId, SubjectName
-from story_desk.domain.headline import StoryWords
+from sameness.readings import StoryDescription, StoryReading, SubjectId, SubjectName
 from story_desk.domain.identity import story_id_of
+from story_desk.domain.telling import Telling
 
 
 @final
 @dataclass(frozen=True, slots=True)
 class Story:
     """Invariants: ``description`` was written by the judge (no story is founded without it); ``members`` is non-empty
-    and holds ``lead_item_id``, one member per item at the newest revision placed in this story; ``subjects`` holds
-    every subject the judge named for it, each once; ``first_seen <= last_seen``; every change returns a new value
-    with the :func:`next_version`."""
+    and holds ``telling.lead_item_id``, one member per item at the newest revision placed in this story; ``subjects``
+    holds every subject the judge named for it, each once; ``first_seen <= last_seen``; every change returns a new
+    value with the :func:`next_version`; ``telling`` changes only whole (:func:`told_by`)."""
 
     story_id: StoryId
     version: int
     follows: StoryId | None
     description: StoryDescription
     subjects: tuple[SubjectId, ...]
-    lead_reading: ReportReading
-    """What the judge reads of its lead: the reading it was founded with, or the lead's first readable one."""
-    headline: CheckedLine
-    summary: tuple[CheckedLine, ...]
-    lead: Lead
-    lead_item_id: ItemId
+    telling: Telling
+    """The headline, summary, lead with its picture, and the lead's reading: the reading it was founded with, or its
+    lead's first readable one."""
     members: tuple[Member, ...]
     first_seen: datetime
     last_seen: datetime
@@ -54,30 +49,27 @@ def next_version(held: int | None, now: datetime) -> int:
 
 def found(
     item: Member,
-    lead: Lead,
-    reading: ReportReading,
+    telling: Telling,
     description: StoryDescription,
     subjects: tuple[SubjectId, ...],
-    words: StoryWords,
     seen: datetime,
     follows: StoryId | None,
     *,
     held: bool,
     now: datetime,
 ) -> Story:
-    """A new story with one member, its lead. ``held``: another story holds that item already, which decides the id
-    (``identity.story_id_of``). ``follows`` is the judge's only: no address or title makes one."""
+    """A new story with one member, its lead, told by ``telling``. ``held``: another story holds that item already,
+    which decides the id (``identity.story_id_of``). ``follows`` is the judge's only: no address or title makes one.
+    ``ValueError`` when ``telling`` is not of ``item``."""
+    if telling.lead_item_id != item.item_id:
+        raise ValueError("a story is founded with the telling of its own lead")
     return Story(
         story_id=story_id_of(item.item_id, item.revision, held=held),
         version=next_version(None, now),
         follows=follows,
         description=description,
         subjects=_each_once(subjects),
-        lead_reading=reading,
-        headline=words.headline,
-        summary=words.summary,
-        lead=lead,
-        lead_item_id=item.item_id,
+        telling=telling,
         members=(item,),
         first_seen=seen,
         last_seen=seen,
@@ -89,8 +81,7 @@ def _each_once(subjects: tuple[SubjectId, ...]) -> tuple[SubjectId, ...]:
 
 
 def joined(story: Story, item: Member, subjects: tuple[SubjectId, ...], seen: datetime, *, now: datetime) -> Story:
-    """A new member, seen at ``seen``; ``subjects`` the judge named for it are added. Description, words and lead
-    stay."""
+    """A new member, seen at ``seen``; ``subjects`` the judge named for it are added. Description and telling stay."""
     return replace(
         story,
         version=next_version(story.version, now),
@@ -101,29 +92,29 @@ def joined(story: Story, item: Member, subjects: tuple[SubjectId, ...], seen: da
     )
 
 
-def reread(
-    story: Story,
-    item: Member,
-    subjects: tuple[SubjectId, ...],
-    reading: ReportReading,
-    words: StoryWords | None,
-    *,
-    now: datetime,
-) -> Story:
+def reread(story: Story, item: Member, subjects: tuple[SubjectId, ...], *, now: datetime) -> Story:
     """A held member's newer revision, judged the same news. Its member moves to that revision; ``subjects`` are
-    added. ``words`` (and ``reading`` as the lead's reading) when ``item`` is the lead and can be read for the first
-    time; ``None`` leaves words and lead reading as they are."""
-    leads = item.item_id == story.lead_item_id
-    changed = replace(
+    added. The telling stays, the lead's picture with it: it changes only by :func:`told_by`."""
+    return replace(
         story,
         version=next_version(story.version, now),
         members=tuple(item if each.item_id == item.item_id else each for each in story.members),
         subjects=_each_once((*story.subjects, *subjects)),
-        lead=story.lead.model_copy(update={"readable": True}) if leads and item.readable else story.lead,
     )
-    if words is None:
-        return changed
-    return replace(changed, headline=words.headline, summary=words.summary, lead_reading=reading)
+
+
+def told_by(story: Story, telling: Telling, *, now: datetime) -> Story:
+    """The story told anew: its telling replaced whole, a new version. ``ValueError`` when ``telling`` is not of one of
+    its members."""
+    if not any(member.item_id == telling.lead_item_id for member in story.members):
+        raise ValueError("a story is told by one of its own members")
+    return replace(story, version=next_version(story.version, now), telling=telling)
+
+
+def gives_words(story: Story, item: Member) -> bool:
+    """Whether ``item`` gives ``story`` its words: it is the story's lead, read for the first time."""
+    told = story.telling
+    return item.readable and not told.lead.readable and item.item_id == told.lead_item_id
 
 
 def sighted(story: Story, seen: datetime, *, now: datetime) -> Story:
@@ -136,26 +127,27 @@ def sighted(story: Story, seen: datetime, *, now: datetime) -> Story:
 
 
 def worth_telling(before: Story | None, after: Story) -> bool:
-    """Whether a reader would see a difference: in which items a story has, its headline, its summary or its lead. Not
-    in when it was seen, nor in which revision of an item it holds, nor in its description or subjects, which no reader
-    is shown."""
+    """Whether a reader would see a difference: in which items a story has, its words or its lead. Not in when it was
+    seen, nor in which revision of an item it holds, nor in its description, subjects or the lead's reading, which no
+    reader is shown."""
     return before is None or _told(before) != _told(after)
 
 
 def _told(story: Story) -> tuple[object, ...]:
-    return {member.item_id for member in story.members}, story.headline, story.summary, story.lead
+    return {member.item_id for member in story.members}, story.telling.words, story.telling.lead
 
 
 def as_event(story: Story) -> StoryChanged:
     """The published ``StoryChanged``, unchanged: description and subjects stay inside Story desk."""
+    told = story.telling
     return StoryChanged(
         story_id=story.story_id,
         version=story.version,
         follows=story.follows,
-        headline=story.headline,
-        summary=story.summary,
-        lead=story.lead,
-        lead_item_id=story.lead_item_id,
+        headline=told.words.headline,
+        summary=told.words.summary,
+        lead=told.lead,
+        lead_item_id=told.lead_item_id,
         members=story.members,
         first_seen=story.first_seen,
         last_seen=story.last_seen,
@@ -164,12 +156,12 @@ def as_event(story: Story) -> StoryChanged:
 
 def reading_of(story: Story, names: Mapping[SubjectId, SubjectName]) -> StoryReading:
     """The story as the judge reads it: its description's happening, occurrence and date, its subjects by the names
-    in ``names`` (each subject's own name; a subject missing from ``names`` is left out), and its lead reading."""
+    in ``names`` (each subject's own name; a subject missing from ``names`` is left out), and its lead's reading."""
     return StoryReading(
         story_id=story.story_id,
         subjects=tuple(names[subject] for subject in story.subjects if subject in names),
         happening=story.description.happening,
         occurrence=story.description.occurrence,
         happened_at=story.description.happened_at,
-        lead=story.lead_reading,
+        lead=story.telling.reading,
     )

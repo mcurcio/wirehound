@@ -3,6 +3,7 @@ outlives the pages that cost the most."""
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
 from typing import TYPE_CHECKING, Any
 
 import feedparser
@@ -42,8 +43,10 @@ def test_an_article_that_cannot_be_read_is_an_entry_and_stays_that_one_once_it_c
     stack.until_caught_up("story-desk")
     stack.until_caught_up("consumer-api")  # whatever the text led to is in the feed by now
     assert _entry(stack, failing).id == before.id
-    told = stack.tap.on("stories", "news.story.changed.v1", leadItemId=items[failing])
+    told = stack.tap.on("stories", "news.story.changed.v2", leadItemId=items[failing])
     assert len({event.data["storyId"] for event in told}) == 1
+    [opening] = told[-1].data["summary"]["opening"]  # the stub's: the text's first words
+    assert opening in unescape(_entry(stack, failing).summary), "the feed shows the summary"
     assert _entry(stack, walled).id == other.id
 
 

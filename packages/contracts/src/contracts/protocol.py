@@ -29,10 +29,14 @@ type EventType = Literal[
     "news.fetch.due.v1",
     "news.item.seen.v1",
     "news.item.evidence.v1",
-    "news.story.changed.v1",
+    "news.story.changed.v2",
 ]
-"""Every M1 event type; a breaking change is a new type (rule 8), and a field added later is not one
+"""Every event type in use; a breaking change is a new type (rule 8), and a field added later is not one
 (:class:`~contracts._wire.WireModel`). ``contracts.catalog`` maps each to its model."""
+
+type RetiredEventType = Literal["news.story.changed.v1"]
+"""Types a breaking change replaced. Their events may still be on a topic; nothing sends them and no route decodes them:
+every event route answers one 200 with nothing emitted and nothing stored (``events.intake``)."""
 
 
 class EventPayload(WireModel):

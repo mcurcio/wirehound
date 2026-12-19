@@ -15,6 +15,7 @@ from persistence.ports import TransactionScope, WaitingWork
 from primitives.fingerprint import Fingerprint
 from sameness.readings import ReportReading, StoryReading, SubjectChoice, SubjectId, SubjectReading
 from sameness.version import JudgeVersion, VersionFingerprint
+from story_desk.domain.headline import WordsReading
 from story_desk.domain.placement import IndexMark, ItemRevisionRef, PlacementRecord
 from story_desk.domain.story import Story
 from story_desk.domain.titles import newest_title, titles_since
@@ -59,6 +60,11 @@ class ReadyItem:
             readable=self.evidence.readable,
             seen=self.last_sighted_at,
         )
+
+    def words_reading(self) -> WordsReading:
+        """What the headline judge reads of it: :meth:`reading`, with the page's text cut at the headline judge's own
+        length."""
+        return WordsReading.of(self.reading(), self.evidence.text)
 
     @classmethod
     def of(cls, sightings: Sequence[ItemSeen], evidence: Sequence[ItemEvidence]) -> "ReadyItem | None":
