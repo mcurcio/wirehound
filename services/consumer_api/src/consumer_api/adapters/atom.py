@@ -64,7 +64,7 @@ def _content(story: ViewStory) -> str:
     if story.summary is not None:
         parts.append(_paragraph(_opening(story.summary)))
         if story.summary.key_points:
-            points = (f"<li>{_escaped(point)}</li>" for point in story.summary.key_points)
+            points = (f"<li>{_escaped(point.line)}</li>" for point in story.summary.key_points)
             parts.append(f"<ul>{''.join(points)}</ul>")
     parts.append(_paragraph(_read(story)))
     if story.earlier is not None:

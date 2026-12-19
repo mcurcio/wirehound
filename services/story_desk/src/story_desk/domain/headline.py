@@ -14,7 +14,7 @@ from checked_line import pruning
 from checked_line.line import MAX_CHARACTERS, MAX_WORDS, CheckedLine, LineRefusal, check_line
 from checked_line.pruning import pruned
 from checked_line.untrusted import UntrustedText
-from contracts.published import Summary
+from contracts.published import KeyPoint, Summary
 from persistence.ports import Trigger
 from primitives.result import Err, Ok
 from sameness.readings import ReportReading
@@ -89,7 +89,8 @@ def _summary(answer: HeadlineAnswer) -> Summary | None:
     if not opening:
         return None
     opening = opening[:MAX_SUMMARY_SENTENCES]
-    return Summary(opening=opening, key_points=key_points[: MAX_SUMMARY_SENTENCES - len(opening)])
+    kept = key_points[: MAX_SUMMARY_SENTENCES - len(opening)]
+    return Summary(opening=opening, key_points=tuple(KeyPoint(line=each) for each in kept))
 
 
 def _checked(sentences: tuple[UntrustedText, ...]) -> tuple[CheckedLine, ...]:

@@ -41,7 +41,7 @@ from consumer_api.ports import ConsumerApiScope, FeedPage
 from contracts.ids import ConsumerName, EventId, Host, ItemId, SourceId, StoryId
 from contracts.internal.events import Member, StoryChanged
 from contracts.protocol import Envelope
-from contracts.published import Lead, Summary
+from contracts.published import KeyPoint, Lead, Summary
 from events.handler import Applied
 from persistence.ports import Actor, EventCause, StoredReplies, UnitOfWork, UpsertResult
 from persistence.sqlalchemy.database import connect
@@ -214,7 +214,7 @@ async def test_a_storys_other_reports_and_its_last_change_are_kept(units: UnitOf
     story, joined = changed(1), changed(2).members[0]
     elsewhere = _member(3, "https://www.example.org/3", Host("example.org"))
     at_the_lead = _member(4, story.lead.url, story.lead.publisher)
-    said = Summary(opening=(story.headline,), key_points=(story.headline,))
+    said = Summary(opening=(story.headline,), key_points=(KeyPoint(line=story.headline),))
     members = (*story.members, joined, at_the_lead, elsewhere)
     grown = story.model_copy(update={"version": 2, "members": members, "summary": said})
     later = NOW + timedelta(hours=5)

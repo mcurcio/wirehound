@@ -25,7 +25,7 @@ import story_desk
 from consumer_api.adapters.routes import router as consumer_router
 from contracts.catalog import EVENT_PAYLOADS
 from contracts.internal.fetch import FetchRequest, FetchResponse
-from contracts.protocol import EventType, Handled, Never, NotNow, Unauthorized
+from contracts.protocol import EventType, Handled, LogicalTopic, Never, NotNow, Unauthorized
 from events.intake import router as intake_router
 from fetcher.adapters.routes import router as fetch_router
 from observability.http import router as observability_router
@@ -66,7 +66,7 @@ def test_every_event_type_has_exactly_one_payload_model() -> None:
 
 def test_every_payload_names_a_topic() -> None:
     for payload in EVENT_PAYLOADS:
-        assert payload.event_topic in {"reads", "items", "stories"}, payload
+        assert payload.event_topic in get_args(LogicalTopic.__value__), payload
 
 
 @pytest.mark.parametrize("payload", EVENT_PAYLOADS, ids=lambda p: p.event_type)

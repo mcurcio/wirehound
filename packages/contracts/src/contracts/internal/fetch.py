@@ -11,6 +11,7 @@ from pydantic import Field
 from checked_line.untrusted import UntrustedText
 from contracts._wire import WireModel
 from contracts.ids import ExtractorName, Instant, Url
+from contracts.published import Fingerprint, Passage, PreviewRules
 
 
 @final
@@ -90,6 +91,26 @@ reservation (``tdm-reservation: 1``). ``picture``: robots ``max-image-preview:no
 
 
 @final
+class PagePicture(WireModel):
+    """A picture as the Reader found it in the rendered page: its address unchecked (Sourcing runs ``check_link`` and
+    makes it a :class:`~contracts.published.Picture`, or drops it)."""
+
+    kind: Literal["picture"] = "picture"
+    src: str
+    """The best ``srcset`` candidate, else ``src``, made absolute against ``final_url``."""
+    alt: UntrustedText = UntrustedText("")
+    caption: UntrustedText = UntrustedText("")
+    credit: UntrustedText = UntrustedText("")
+    width: int | None = Field(default=None, ge=1)
+    height: int | None = Field(default=None, ge=1)
+    fingerprint: Fingerprint | None = None
+    preview: bool = False
+
+
+type PageBodyPart = Annotated[Passage | PagePicture, Field(discriminator="kind")]
+
+
+@final
 class PageResult(WireModel):
     """An article's or a README's text. ``text`` is empty and ``readable`` false when extraction found no body. A
     ``title`` is then given only when it is known to be the page's, never when it could be a sign-in wall's."""
@@ -105,7 +126,14 @@ class PageResult(WireModel):
     ``title``: only when it is known to be the page's, so ``None`` for an article that is not ``readable``; a
     repository's page is known by its own title, README or not. ``None`` when it declares none."""
     refuses: tuple[PreviewRefusal, ...] = ()
-    """What the page asks not to be shown of it, each once; empty when it asks nothing."""
+    """What the page asks not to be shown of it, each once; empty when it asks nothing. Kept until RS7; ``rules``
+    carries all of it."""
+    body: tuple[PageBodyPart, ...] = ()
+    """The article in reading order, as the Reader's browser rendered it (RS6): passages and pictures, hidden text
+    dropped by computed style. ``text`` stays the passages joined, so the judges read what they read before."""
+    rules: PreviewRules = PreviewRules()
+    """Every preview rule the page states (RS6)."""
+    reader: Literal["browser", "http"] = "http"
 
 
 type FetchResult = Annotated[EntriesResult | PageResult, Field(discriminator="kind")]
