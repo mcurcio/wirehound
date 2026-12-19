@@ -281,8 +281,7 @@ def _story(row: StoryRow, subjects: tuple[SubjectId, ...]) -> Story:
         follows=None if row.follows is None else StoryId(row.follows),
         description=StoryDescription.model_validate(row.description),
         subjects=subjects,
-        # As ``Telling.of`` made it when it was saved: what it was made of is not kept.
-        telling=Telling(
+        telling=Telling.restored(
             lead_item_id=ItemId(row.lead_item_id),
             lead=Lead.model_validate(row.lead),
             reading=ReportReading.model_validate(row.lead_reading),
