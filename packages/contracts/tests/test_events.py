@@ -213,11 +213,20 @@ def test_every_event_type_has_its_first_form_recorded() -> None:
     assert [event_type for event_type, _ in FIRST_RELEASE] == list(get_args(EventType.__value__))
 
 
+def _as_said(told: Any, said: Any) -> Any:
+    """``told`` with only what ``said`` says, in every record of it: a field added later, nested ones included, has a
+    default of its own (``contracts._wire.WireModel``)."""
+    if isinstance(said, dict):
+        return {name: _as_said(told[name], each) for name, each in said.items()}
+    if isinstance(said, list):
+        return [_as_said(was, each) for was, each in zip(told, said, strict=True)]
+    return told
+
+
 @each_old_event
 def test_an_older_senders_event_is_understood(event_type: EventType, data: dict[str, Any]) -> None:
     payload = payload_model(event_type).model_validate_json(json.dumps(data))
-    told = payload.model_dump(mode="json")
-    assert {name: told[name] for name in data} == data
+    assert _as_said(payload.model_dump(mode="json"), data) == data
 
 
 def _with_more(value: Any) -> Any:

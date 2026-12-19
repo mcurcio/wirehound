@@ -11,7 +11,7 @@ from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, SourceId
 from contracts.internal.events import Member
-from contracts.published import Lead
+from contracts.published import Lead, Summary
 from models.port import JudgeTask, ModelPort, PromptRef
 from primitives.result import Err, Ok
 from story_desk.domain.headline import HeadlineAnswer, StoryWords
@@ -44,10 +44,17 @@ def rule_untrusted_text_is_not_a_string(raw: UntrustedText) -> None:
     _ = as_str, headline
 
 
-def rule_unchecked_text_never_reaches_a_published_field(raw: UntrustedText, text: str) -> None:
+def rule_unchecked_text_never_reaches_a_published_field(
+    raw: UntrustedText, text: str, link: CheckedLink, line: CheckedLine
+) -> None:
     """Contract fields typed CheckedLine/CheckedLink refuse plain and untrusted strings at construction."""
     Lead(url=text, publisher=Host("example.com"), readable=True)  # type: ignore[arg-type]
     Lead(url=raw, publisher=Host("example.com"), readable=True)  # type: ignore[arg-type]
+    Lead(url=link, publisher=Host("example.com"), readable=True, image=text)  # type: ignore[arg-type]
+    Lead(url=link, publisher=Host("example.com"), readable=True, image=link)
+    Summary(opening=(raw,))  # type: ignore[arg-type]
+    Summary(opening=(line,), key_points=(text,))  # type: ignore[arg-type]
+    Summary(opening=(line,), key_points=(line,))
     HeadlineAnswer(headline=text, summary=())  # type: ignore[arg-type]
     HeadlineAnswer(headline=raw, summary=(raw,))
     StoryWords(headline=raw, summary=())  # type: ignore[arg-type]
