@@ -33,6 +33,7 @@ class ViewStoryRow(ConsumerApiBase, AuditMixin, VersionedMixin):
     first_seen: Mapped[datetime] = mapped_column(index=True)
     follows: Mapped[UUID | None]
     """No foreign key: the story it names can arrive later."""
-    summary: Mapped[list[str]] = mapped_column(JSONB)
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    """``contracts.published.Summary`` as it is sent; ``NULL`` for none."""
     folded_in: Mapped[list[str]] = mapped_column(JSONB)
     changed_at: Mapped[datetime]

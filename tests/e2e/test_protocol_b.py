@@ -24,7 +24,7 @@ def test_a_read_whose_app_died_before_commit_is_applied_once(stack: "Stack") -> 
     assert len(items) == 3
     # The last thing the read leads to: by now a second set of events would be on its topic.
     for item_id in items:
-        stack.tap.until(1, "stories", "news.story.changed.v1", leadItemId=item_id)
+        stack.tap.until(1, "stories", "news.story.changed.v2", leadItemId=item_id)
     assert len(stack.tap.on("items", "news.item.seen.v1", readId=read_id)) == 3
     assert {event.id for event in seen} <= {event["envelope"]["id"] for event in reply["emit"]}
     for item_id in items:

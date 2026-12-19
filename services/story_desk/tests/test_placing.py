@@ -1,5 +1,6 @@
 """The tracer: real item revisions through Story desk on the sameness judge, its records on Postgres, one at a time."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
@@ -9,12 +10,15 @@ from psycopg.errors import LockNotAvailable
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
+from checked_line.line import CheckedLine, check_line
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen
+from contracts.published import Summary
 from events.handler import Stale
 from models.port import JudgeDatum
 from persistence.sqlalchemy.database import Database
+from primitives.result import Ok
 from sameness import files
 from sameness.place import NewAnswer, SameAnswer
 from sameness.readings import (
@@ -29,7 +33,7 @@ from sameness.readings import (
 from sameness.rendering import example_datum
 from sameness.version import ExampleSet, Guide, JudgeVersion
 from story_desk.adapters.repositories import SqlPlacementLog
-from story_desk.adapters.tables import PlacementRow, SubjectAliasRow
+from story_desk.adapters.tables import PlacementRow, StoryVectorRow, SubjectAliasRow
 from story_desk.app.placing import Decision, Judged
 from story_desk.app.versions import take_up
 from story_desk.domain.headline import ANY_ITEM_EVENT
@@ -41,6 +45,12 @@ if TYPE_CHECKING:
     from services.story_desk.tests.conftest import Desk, Kit, Units
 
 pytestmark = pytest.mark.anyio
+
+
+def _line(text: str) -> CheckedLine:
+    checked = check_line(UntrustedText(text))
+    assert isinstance(checked, Ok)
+    return checked.value
 
 
 async def placements(database: Database) -> list[PlacementRow]:
@@ -82,7 +92,7 @@ async def test_an_item_is_founded_and_joined_and_each_placement_is_recorded_whol
     assert founded.story_id == story.story_id == story_id_of(first.item_id, 1, held=False)
     assert story.description.happening == UntrustedText("Something happened")
     assert story.description.written_under == version.guide.fingerprint
-    assert founded.headline == story.headline
+    assert founded.headline == story.telling.words.headline
     (subject,) = story.subjects
 
     (asked,) = desk.models.placed
@@ -283,3 +293,78 @@ async def test_while_one_placement_commits_no_other_can(database: Database) -> N
     async with database.sessions() as after, after.begin():
         await after.execute(text("SET LOCAL lock_timeout = '50ms'"))
         await SqlPlacementLog(after).one_at_a_time()
+
+
+def _the_only_story(kit: "Kit") -> Callable[[dict[str, JudgeDatum]], SameAnswer | NewAnswer]:
+    def same(asked: dict[str, JudgeDatum]) -> SameAnswer | NewAnswer:
+        (story,) = cast("list[dict[str, Any]]", kit.plain(asked["candidates"]))
+        return SameAnswer(verdict="same", story_id=story["id"], subjects=())
+
+    return same
+
+
+async def test_a_founded_storys_words_and_picture_stay_when_its_lead_is_read_again(desk: "Desk", kit: "Kit") -> None:
+    item = kit.seen("one")
+    (founded,) = await desk.told(item, kit.evidence("one", "Tarnfield CLI 1.8 released", text="It is out.", image="1"))
+    assert founded.lead.image == kit.picture("1")
+    assert founded.summary == Summary(opening=(_line("About Tarnfield CLI 1.8 released"),))
+    assert founded.lead.readable
+
+    desk.models.verdict = _the_only_story(kit)
+    again = kit.evidence("one", "Tarnfield CLI 1.8 released", revision=2, text="It is out, with notes.", image="2")
+    assert await desk.take(again) == [], "nothing a reader sees has changed"
+    story = await desk.story_of(item.item_id)
+    assert story is not None
+    assert [member.revision for member in story.members] == [2]
+    assert (story.telling.words.headline, story.telling.words.summary) == (founded.headline, founded.summary)
+    assert story.telling.lead == founded.lead
+
+
+async def _lead_vector(database: Database, story_id: StoryId) -> list[float]:
+    async with database.sessions() as session:
+        held = await session.scalar(select(StoryVectorRow.vector).where(StoryVectorRow.story_id == story_id))
+    assert held is not None
+    return list(held)
+
+
+async def test_a_lead_read_for_the_first_time_tells_its_story_anew_with_its_picture(
+    desk: "Desk", kit: "Kit", database: Database
+) -> None:
+    item = kit.seen("one")
+    (founded,) = await desk.told(item, kit.evidence("one", "Harbor DB 3.1 released", readable=False))
+    assert (founded.summary, founded.lead.readable, founded.lead.image) == (None, False, None)
+    before = await _lead_vector(database, founded.story_id)
+
+    desk.models.verdict = _the_only_story(kit)
+    read = kit.evidence("one", "Quay ships Harbor DB 3.1", revision=2, text="Quay text", image="harbor")
+    (told,) = await desk.take(read)
+    assert told.story_id == founded.story_id
+    assert told.headline == "Quay ships Harbor DB 3.1"
+    assert told.summary == Summary(opening=(_line("About Quay ships Harbor DB 3.1"),))
+    assert (told.lead.readable, told.lead.image) == (True, kit.picture("harbor"))
+    story = await desk.story_of(item.item_id)
+    assert story is not None
+    assert (story.telling.reading.titles[0], story.telling.reading.readable) == (read.title, True)
+    assert await _lead_vector(database, founded.story_id) != before, "the finder holds the lead's new vector"
+
+
+async def test_a_decision_with_words_is_stale_once_its_story_got_its_words_elsewhere(desk: "Desk", kit: "Kit") -> None:
+    (founded,) = await desk.told(kit.seen("one"), kit.evidence("one", "Harbor DB 3.1 released", readable=False))
+    await _hold(desk, kit.evidence("one", "Harbor DB 3.1 released", revision=2, text="The text"))
+    decision = await desk.placing.decide(*await _ready(desk, kit, "one"))
+    assert isinstance(decision.outcome, Judged)
+    assert decision.outcome.words is not None
+
+    async def told_elsewhere(scope: Any) -> None:  # as another revision giving it its words would
+        story = await scope.stories.get(founded.story_id)
+        telling = replace(story.telling, lead=story.telling.lead.model_copy(update={"readable": True}))
+        moved = replace(story, telling=telling, version=next_version(story.version, kit.now))
+        assert await scope.stories.save(moved, over=story.version) == "saved"
+
+    await desk.look(told_elsewhere)
+    stale = await _commit(desk, kit, decision)
+    assert isinstance(stale, Stale)
+    assert "words" in stale.reason
+    story = await desk.story_of(kit.seen("one").item_id)
+    assert story is not None
+    assert story.telling.words.summary is None

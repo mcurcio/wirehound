@@ -2,13 +2,15 @@
 
 1. token (``Authorization: Bearer``) wrong or missing: 401;
 2. ``x-hop-protocol`` is not ``PROTOCOL_VERSION``: 503 ``hop-version``;
-3. ``ce_type`` has no route here: 503 ``unknown-type`` (a deploy is rolling; there is no retired type to skip yet);
-4. headers (a missing ``ce_type`` included) or body fail the envelope's or the payload's schema: 422 with the
+3. ``ce_type`` is retired (``contracts.catalog.RETIRED``): 200 with nothing emitted, nothing stored and nothing
+   decoded (outcome ``retired``), at every route, so that what is left of it on a topic drains;
+4. ``ce_type`` has no route here: 503 ``unknown-type`` (a deploy is rolling);
+5. headers (a missing ``ce_type`` included) or body fail the envelope's or the payload's schema: 422 with the
    validation summary, which is logged too;
-5. a reply is stored for ``ce_id``: that reply, byte for byte;
-6. the route's handler: ``prepare``; then, in one unit of work locked on ``ce_subject``, ``apply`` plus the stored
+6. a reply is stored for ``ce_id``: that reply, byte for byte;
+7. the route's handler: ``prepare``; then, in one unit of work locked on ``ce_subject``, ``apply`` plus the stored
    reply; ``Stale`` loops up to ``MAX_ATTEMPTS``; ``ReplyAlreadyStored`` returns the first reply;
-7. ``primitives.errors.Unavailable`` anywhere: 503 ``unavailable``.
+8. ``primitives.errors.Unavailable`` anywhere: 503 ``unavailable``.
 
 Metrics (``observability``): handled count per type and outcome; last-handled time per topic (the hop's liveness
 signal)."""
@@ -23,6 +25,7 @@ from prometheus_client import Counter, Gauge
 from pydantic import AfterValidator, SecretStr, ValidationError
 from pydantic_core import ErrorDetails
 
+from contracts.catalog import RETIRED
 from contracts.protocol import (
     PROTOCOL_VERSION,
     EventType,
@@ -31,6 +34,7 @@ from contracts.protocol import (
     Never,
     NotNow,
     RenderedReply,
+    RetiredEventType,
     ServiceName,
     Unauthorized,
     render_reply,
@@ -45,6 +49,7 @@ _LOG: Final = logging.getLogger(__name__)
 type _Outcome = Literal[
     "handled",
     "repeated",
+    "retired",
     "unauthorized",
     "hop-version",
     "unknown-type",
@@ -63,6 +68,9 @@ _UNROUTED: Final = "unrouted"
 """The ``type`` label of an event with no route here: a label never takes a value from outside."""
 
 _SUMMARISED_ERRORS: Final = 5
+
+_NOTHING: Final = render_reply(Handled(emit=()))
+"""The answer to a retired type's event: handled, with nothing to emit. Never stored: nothing was done."""
 
 
 def _not_empty(token: SecretStr) -> SecretStr:
@@ -104,24 +112,30 @@ class Intake[S: TransactionScope]:
 
     async def receive(self, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         """The whole route as a function: status and response body. The route below only adapts HTTP to it."""
-        route = self._routes.get(headers.get(HopHeader.TYPE, ""))
+        given = headers.get(HopHeader.TYPE, "")
+        route = self._routes.get(given)
+        retired = next((each for each in RETIRED if each == given), None)
         try:
-            outcome, reply = await self._answer(route, headers, body)
+            outcome, reply = await self._answer(route, retired, headers, body)
         except Exception:
             self._count(route, "failed", headers)
             raise
-        self._count(route, outcome, headers, refusal=reply.reason if isinstance(reply, Never) else None)
+        self._count(
+            route, outcome, headers, refusal=reply.reason if isinstance(reply, Never) else None, retired=retired
+        )
         if isinstance(reply, bytes):
             return 200, reply
         return reply.status, reply.model_dump_json().encode()
 
     async def _answer(
-        self, route: Route[S] | None, headers: dict[str, str], body: bytes
+        self, route: Route[S] | None, retired: RetiredEventType | None, headers: dict[str, str], body: bytes
     ) -> tuple[_Outcome, RenderedReply | Unauthorized | NotNow | Never]:
         if not self.authorized(headers):
             return "unauthorized", Unauthorized()
         if headers.get(HopHeader.PROTOCOL) != PROTOCOL_VERSION:
             return "hop-version", NotNow(reason="hop-version")
+        if retired is not None:
+            return "retired", _NOTHING
         if route is None:
             if HopHeader.TYPE not in headers:
                 return "invalid", Never(reason=f"{HopHeader.TYPE}: missing")
@@ -164,11 +178,23 @@ class Intake[S: TransactionScope]:
         return "kept-stale", NotNow(reason="unavailable")
 
     def _count(
-        self, route: Route[S] | None, outcome: _Outcome, headers: dict[str, str], *, refusal: str | None = None
+        self,
+        route: Route[S] | None,
+        outcome: _Outcome,
+        headers: dict[str, str],
+        *,
+        refusal: str | None = None,
+        retired: RetiredEventType | None = None,
     ) -> None:
-        """``refusal``: why the event can never be handled. It goes into the log, so it never holds outside text."""
-        event_type: EventType | str = _UNROUTED if route is None else route.event_type
+        """``refusal``: why the event can never be handled. It goes into the log, so it never holds outside text.
+        ``retired``: the event's type, when it is one of ours that is retired; a label never takes a value from
+        outside."""
+        event_type: EventType | RetiredEventType | str = (
+            retired if retired is not None else _UNROUTED if route is None else route.event_type
+        )
         _HANDLED.labels(type=event_type, outcome=outcome).inc()
+        if outcome == "retired":
+            return
         if route is not None and outcome in ("handled", "repeated"):
             _LAST_HANDLED.labels(topic=route.topic).set(self._clock.now().timestamp())
             return

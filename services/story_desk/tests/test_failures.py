@@ -20,6 +20,7 @@ from sameness.place import NewAnswer, PlaceAnswer, SameAnswer
 from sameness.tasks import JudgeError, ModelFailed, NotOffered
 from story_desk.adapters.tables import SHARED, PlacementRow
 from story_desk.domain.attempts import Stage, is_attempt, reason_of
+from story_desk.domain.headline import StoryWords
 from story_desk.domain.placement import ItemRevisionRef
 
 if TYPE_CHECKING:
@@ -170,8 +171,8 @@ async def test_past_the_bound_a_words_failure_places_the_item_on_the_verdict_wit
     story = await desk.story_of(item.item_id)
     assert story is not None
     assert founded.story_id == story.story_id
-    assert story.headline == "Harbor DB 3.1 released"
-    assert story.summary == ()
+    assert story.telling.words == StoryWords(headline=founded.headline, summary=None)
+    assert founded.headline == "Harbor DB 3.1 released"
     assert await placements(database) == 1
     assert await waiting(database, first(item.item_id)) is None
 

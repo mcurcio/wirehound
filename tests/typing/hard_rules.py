@@ -55,9 +55,10 @@ def rule_unchecked_text_never_reaches_a_published_field(
     Summary(opening=(raw,))  # type: ignore[arg-type]
     Summary(opening=(line,), key_points=(text,))  # type: ignore[arg-type]
     Summary(opening=(line,), key_points=(line,))
-    HeadlineAnswer(headline=text, summary=())  # type: ignore[arg-type]
-    HeadlineAnswer(headline=raw, summary=(raw,))
-    StoryWords(headline=raw, summary=())  # type: ignore[arg-type]
+    HeadlineAnswer(headline=text, opening=(), key_points=())  # type: ignore[arg-type]
+    HeadlineAnswer(headline=raw, opening=(raw,), key_points=(raw,))
+    StoryWords(headline=raw, summary=None)  # type: ignore[arg-type]
+    StoryWords(headline=line, summary=Summary(opening=(line,)))
 
 
 async def rule_judge_has_no_tools(port: ModelPort, data: UntrustedText) -> None:

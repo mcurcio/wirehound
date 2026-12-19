@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from checked_line.line import CheckedLine, check_line
 from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
-from contracts.catalog import EVENT_PAYLOADS, payload_model
+from contracts.catalog import EVENT_PAYLOADS, RETIRED, payload_model
 from contracts.ids import EventId, Host, ItemId, ReadId, SourceId, StoryId
 from contracts.internal.events import (
     FetchDue,
@@ -25,8 +25,8 @@ from contracts.internal.events import (
     Tick,
 )
 from contracts.internal.fetch import GitHubRepo
-from contracts.protocol import Envelope, EventPayload, EventType, Handled, OutgoingEvent, render_reply
-from contracts.published import Lead
+from contracts.protocol import Envelope, EventPayload, EventType, Handled, OutgoingEvent, RetiredEventType, render_reply
+from contracts.published import Lead, Summary
 from primitives.result import Ok
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
@@ -88,8 +88,8 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
             story_id=STORY,
             version=1,
             headline=_line("A headline"),
-            summary=(_line("What happened"), _line("Why it matters")),
-            lead=Lead(url=LINK, publisher=PUBLISHER, readable=True),
+            summary=Summary(opening=(_line("What happened"),), key_points=(_line("Why it matters"),)),
+            lead=Lead(url=LINK, publisher=PUBLISHER, readable=True, image=_link("https://example.com/pictures/a.jpg")),
             lead_item_id=ITEM,
             members=(
                 Member(item_id=ITEM, revision=1, readable=True, source_id=SOURCE, publisher=PUBLISHER, link=LINK),
@@ -194,6 +194,28 @@ FIRST_RELEASE: tuple[tuple[EventType, dict[str, Any]], ...] = (
         | {"title": "", "titleSince": 1, "text": "", "readable": False},
     ),
     (
+        "news.story.changed.v2",
+        {
+            "storyId": str(STORY),
+            "version": 1,
+            "headline": "A headline",
+            "summary": {"opening": ["What happened"], "keyPoints": []},
+            "lead": {"url": LINK, "publisher": PUBLISHER, "readable": True},
+            "leadItemId": ITEM,
+            "members": [
+                {"itemId": ITEM, "revision": 1, "readable": True}
+                | {"sourceId": SOURCE, "publisher": PUBLISHER, "link": LINK}
+            ],
+            "firstSeen": AT,
+            "lastSeen": AT,
+        },
+    ),
+)
+"""The least each event said in the first release, as bytes may still say it on a topic. Never edit a row: an event that
+no longer decodes is a breaking change, which is a new event type; its row then moves to :data:`RETIRED_FORMS`."""
+
+RETIRED_FORMS: tuple[tuple[RetiredEventType, dict[str, Any]], ...] = (
+    (
         "news.story.changed.v1",
         {
             "storyId": str(STORY),
@@ -210,8 +232,8 @@ FIRST_RELEASE: tuple[tuple[EventType, dict[str, Any]], ...] = (
         },
     ),
 )
-"""The least each event said in the first release, as bytes may still say it on a topic. Never edit a row: an event that
-no longer decodes is a breaking change, which is a new event type."""
+"""The first form of each retired type, as it may still be on a topic: every event route answers it 200 with nothing
+done (``events.intake``), and no model decodes it."""
 
 each_old_event = pytest.mark.parametrize(
     ("event_type", "data"), FIRST_RELEASE, ids=[event_type for event_type, _ in FIRST_RELEASE]
@@ -220,6 +242,11 @@ each_old_event = pytest.mark.parametrize(
 
 def test_every_event_type_has_its_first_form_recorded() -> None:
     assert [event_type for event_type, _ in FIRST_RELEASE] == list(get_args(EventType.__value__))
+
+
+def test_every_retired_type_has_its_first_form_recorded_and_no_model() -> None:
+    assert {event_type for event_type, _ in RETIRED_FORMS} == RETIRED
+    assert RETIRED.isdisjoint(get_args(EventType.__value__))
 
 
 def _as_said(told: Any, said: Any) -> Any:

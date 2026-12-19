@@ -1,9 +1,10 @@
 """Story desk's tables (``story_desk/migrations``), all with audit columns. Revision 0002 (redone for sameness) empties
 ``members`` and ``stories`` (an S1 story has no description) and makes the rest:
 
-- ``held_sightings``, ``held_evidence``: Story desk's copy of ``items`` (S1, unchanged).
+- ``held_sightings``, ``held_evidence``: Story desk's copy of ``items`` (S1; revision 0003 adds the evidence's picture
+  and refusals).
 - ``stories``: + ``summary``, ``description`` (the judge's ``StoryDescription``), ``lead_reading`` (a
-  ``ReportReading``); no ``versions``.
+  ``ReportReading``); no ``versions``. Revision 0003 makes ``summary`` a ``Summary`` or ``NULL``.
 - ``members``: one row per item a story holds, at the newest revision placed in it (S1, unchanged): a projection of
   the placement log, written in the same transaction.
 - ``subjects``, ``subject_aliases``, ``story_subjects``: the subjects the judge named, their aliases, which stories
@@ -63,6 +64,10 @@ class HeldEvidenceRow(StoryDeskBase, AuditMixin, VersionedMixin):
     title_since: Mapped[int]
     text: Mapped[str]
     readable: Mapped[bool]
+    image: Mapped[str | None]
+    """The preview picture's checked link, from the reading that brought ``text``."""
+    refuses: Mapped[list[str]] = mapped_column(JSONB)
+    """``PreviewRefusal``s of that same reading."""
 
 
 class MemberRow(StoryDeskBase, AuditMixin):
@@ -92,8 +97,10 @@ class StoryRow(StoryDeskBase, AuditMixin):
     lead_reading: Mapped[dict[str, Any]] = mapped_column(JSONB)
     """``sameness.readings.ReportReading``."""
     headline: Mapped[str]
-    summary: Mapped[list[str]] = mapped_column(JSONB)
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    """``contracts.published.Summary`` as it is sent; ``NULL`` for none."""
     lead: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    """``contracts.published.Lead``, its picture with it."""
     lead_item_id: Mapped[str]
     first_seen: Mapped[datetime]
     last_seen: Mapped[datetime]

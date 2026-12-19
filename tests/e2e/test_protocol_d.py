@@ -55,7 +55,7 @@ def _stories(stack: "Stack", item: ItemSeen, count: int = 1) -> list[Any]:
     def holding() -> list[Any] | None:
         found = [
             event
-            for event in stack.tap.on("stories", "news.story.changed.v1")
+            for event in stack.tap.on("stories", "news.story.changed.v2")
             if item.item_id in {member["itemId"] for member in event.data["members"]}
         ]
         return found if len(found) >= count else None
