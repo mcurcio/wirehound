@@ -9,7 +9,7 @@ from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText
 from contracts._wire import WireModel
 from contracts.ids import Host, Instant, ItemId, ReadId, SourceId, StoryId, Url
-from contracts.internal.fetch import GitHubRepo
+from contracts.internal.fetch import GitHubRepo, PreviewRefusal
 from contracts.protocol import EventPayload, EventType, LogicalTopic
 from contracts.published import Lead
 
@@ -128,6 +128,12 @@ class ItemEvidence(EventPayload):
     """Capped (placeholder 256 KiB) below the broker's message limit; empty when the page could never be read."""
     readable: bool
     """Whether ``text`` was read. With :attr:`Member.readable` it tells the first text of an address from another."""
+    image: CheckedLink | None = None
+    """The preview picture the page declared at the reading that brought ``text`` (``PageResult.image``, through
+    ``check_link``); ``None`` when it declared none or the link was refused. Not part of what makes a revision: a
+    picture whose address alone changed (a CDN's size variant) is no new revision, and travels with the next one."""
+    refuses: tuple[PreviewRefusal, ...] = ()
+    """``PageResult.refuses`` of that same reading. Story desk honours it; nobody else reads it."""
 
     @model_validator(mode="after")
     def _holds_together(self) -> Self:

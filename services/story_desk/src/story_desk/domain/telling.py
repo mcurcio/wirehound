@@ -1,0 +1,36 @@
+"""What a reader is told of a story, and where it was read: the words, the lead with its picture, and the lead's
+reading, all from one revision of one item. Built only by :meth:`Telling.of`, so a picture never comes from another
+reading than the words, and a page's preview refusals are honoured in one place."""
+
+from dataclasses import dataclass
+from typing import final
+
+from contracts.ids import ItemId
+from contracts.internal.events import ItemEvidence, Member
+from contracts.published import Lead
+from sameness.readings import ReportReading
+from story_desk.domain.headline import StoryWords
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Telling:
+    """Invariants (held by :meth:`of`): ``lead`` is ``lead_item_id``'s, at the revision ``reading`` and ``words`` were
+    made from; ``lead.image`` is that revision's picture, or ``None``; ``words.summary`` is ``None`` when that revision
+    refuses a summary. Replaced whole, never field by field."""
+
+    lead_item_id: ItemId
+    lead: Lead
+    reading: ReportReading
+    """What the sameness judge reads of the lead (``Story.lead_reading`` before)."""
+    words: StoryWords
+
+    @classmethod
+    def of(cls, item: Member, evidence: ItemEvidence, reading: ReportReading, words: StoryWords) -> "Telling":
+        """The telling of ``item`` at ``evidence``: ``Lead(url=item.link, publisher=item.publisher,
+        readable=evidence.readable, image=evidence.image)``, with ``image`` ``None`` when ``"picture" in
+        evidence.refuses``, and ``words`` with no summary when ``"summary" in evidence.refuses``.
+
+        ``ValueError`` when ``evidence`` is not ``item``'s own at ``item.revision`` (another item, or another revision):
+        a caller can never mix two readings."""
+        raise NotImplementedError

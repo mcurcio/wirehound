@@ -83,6 +83,12 @@ class EntriesResult(WireModel):
     entries: tuple[Entry, ...]
 
 
+type PreviewRefusal = Literal["summary", "picture"]
+"""What a page asks not to be shown of it. ``summary``: robots ``nosnippet`` or ``max-snippet:0``, or a TDM
+reservation (``tdm-reservation: 1``). ``picture``: robots ``max-image-preview:none``. Read from the page's own
+``<meta>`` and its response headers, directives addressed to no named crawler only."""
+
+
 @final
 class PageResult(WireModel):
     """An article's or a README's text. ``text`` is empty and ``readable`` false when extraction found no body. A
@@ -93,6 +99,13 @@ class PageResult(WireModel):
     title: UntrustedText
     text: UntrustedText
     readable: bool
+    image: str | None = None
+    """The picture the page declares as its own preview (``og:image``), as written, made absolute against
+    ``final_url``; unchecked (Sourcing runs ``check_link``) and never downloaded. Given under the same rule as
+    ``title``: only when it is known to be the page's, so ``None`` for an article that is not ``readable``; a
+    repository's page is known by its own title, README or not. ``None`` when it declares none."""
+    refuses: tuple[PreviewRefusal, ...] = ()
+    """What the page asks not to be shown of it, each once; empty when it asks nothing."""
 
 
 type FetchResult = Annotated[EntriesResult | PageResult, Field(discriminator="kind")]

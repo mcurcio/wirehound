@@ -15,6 +15,34 @@ from checked_line.untrusted import UntrustedText
 from contracts.internal.events import MAX_SUMMARY_LINES
 from persistence.ports import Trigger
 from primitives.result import Err, Ok
+from sameness.readings import ReportReading
+
+WORDS_CHARACTERS: Final = 60_000
+"""How much of a page's text the headline judge reads (placeholder): enough of nearly any article to sum all of it up,
+where the sameness judge needs only its start (``sameness.readings.JUDGED_CHARACTERS``). The two vary apart."""
+
+MAX_SUMMARY_SENTENCES: Final = 30
+"""A safety bound on one summary's sentences, opening first (placeholder): against a model that runs on, never a
+length a story is asked to have. No consumer relies on it; it is no part of the wire contract."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class WordsReading:
+    """What the headline judge reads of one item revision: the sameness reading's titles, readability and time
+    (``report``), with the page's own text cut at :data:`WORDS_CHARACTERS` in place of the sameness judge's cut.
+    Built only by :meth:`of`."""
+
+    report: ReportReading
+    text: UntrustedText | None
+    """The page's text when ``report.readable``, pruned of what a reader cannot see
+    (``checked_line.pruning.readable``) and cut at :data:`WORDS_CHARACTERS`; else ``report.text`` (a source's
+    excerpt, or ``None``). ``None`` when nothing readable remains."""
+
+    @classmethod
+    def of(cls, report: ReportReading, page_text: UntrustedText) -> "WordsReading":
+        """``page_text``: the item's evidence text (``ItemEvidence.text``); read only when ``report.readable``."""
+        raise NotImplementedError
 
 
 class HeadlineAnswer(BaseModel):
