@@ -160,9 +160,18 @@ def test_a_story_is_told_by_one_of_its_own_members() -> None:
         (False, _member(revision=2), True),
         (False, _member(revision=2, readable=False), False),
         (True, _member(revision=2), False),
-        (False, _member("b"), False),
+        (False, _member("b"), True),
+        (False, _member("b", readable=False), False),
+        (True, _member("b"), False),
     ],
-    ids=["lead-read-first", "lead-not-readable", "lead-read-before", "not-the-lead"],
+    ids=[
+        "lead-read-first",
+        "lead-not-readable",
+        "lead-read-before",
+        "another-member-while-lead-unreadable",
+        "another-member-not-readable",
+        "another-member-after-lead-read",
+    ],
 )
 def test_who_gives_a_story_its_words(lead_readable: bool, item: Member, gives: bool) -> None:
     assert gives_words(_story(_member(readable=lead_readable)), item) is gives
