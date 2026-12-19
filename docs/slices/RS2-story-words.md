@@ -46,8 +46,9 @@ is the one place that honours the page's refusals: no picture for `picture`, no 
 on the same lead changes nothing.
 
 **Who gives a story its words** (`gives_words`): in this slice the rule of today, `item.readable and not
-story.telling.lead.readable and item.item_id == story.telling.lead_item_id`. RS3 drops the last condition. At commit, a decision that brought words is carried out only if
-`gives_words` still holds on the story as read in the commit's transaction; otherwise `Stale`.
+story.telling.lead.readable and item.item_id == story.telling.lead_item_id`. RS3 drops the last condition. At commit,
+a decision that brought words is carried out only if `gives_words` still holds on the story as read in the commit's
+transaction; otherwise `Stale`.
 
 ## Frozen signatures
 
@@ -130,7 +131,7 @@ async def words(self, reading: WordsReading, *, earlier: CheckedLine | None) -> 
 | 2 | `words_of`: 12 key points and 3 opening sentences all kept (no count); a refused opening sentence left out; all opening refused promotes the first passing key point; 40 sentences keep the first 30, opening first; `readable=False` gives `summary=None` | cap the summary at 3 again: the 12-point test fails |
 | 3 | `WordsReading.of` keeps a readable text's characters up to 60,000 (a 50,000-character text whole) where `ReportReading` keeps 12,000; an unreadable report keeps its excerpt | build it from `report.text`: the 50,000-character test fails |
 | 4 | `Telling.of`: image from the evidence; `None` with `picture` refused; `summary` refused gives words with no summary; evidence of another item or revision raises `ValueError` | drop the revision check: the mixed-reading test fails |
-| 5 | A founded story's event carries the lead's picture and the summary; a member read again that changed only its picture changes nothing a reader sees (`worth_telling` false) | compare `telling.reading` in `worth_telling`: the test fails |
+| 5 | A founded story's event carries the lead's picture and the summary; the readable lead read again (new text judged the same news, new picture) changes neither words nor picture, and sends no event | let `reread` take the new revision's picture into the lead: the test fails |
 | 6 | A lead read for the first time replaces headline, summary, lead (readable, picture) and lead reading at once, and the finder records its vector | apply only the words in `told_by`: the picture assertion fails |
 | 7 | A decision with words whose story meanwhile got its words from another revision is `Stale` at commit | skip the commit's `gives_words` re-check: the test fails |
 | 8 | Postgres: revision `0003` upgrades `stories` and `view_stories` holding 3-line and empty summaries (to an opening of those lines, and to `NULL`), and `held_evidence`; the mapped tables match the revisions | map `[]` to an empty opening: the migration test fails (an empty `Summary` cannot be read back) |
