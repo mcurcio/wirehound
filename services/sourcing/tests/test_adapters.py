@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import json
 import secrets
+import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Final
@@ -13,7 +14,7 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from pydantic import AnyHttpUrl, SecretStr
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 import sourcing
 from checked_line.untrusted import UntrustedText
@@ -227,6 +228,29 @@ def test_the_revisions_build_the_mapped_schema() -> None:
         engine = create_engine(url.get_secret_value())
         with engine.connect() as connection:
             assert compare_metadata(MigrationContext.configure(connection), SourcingBase.metadata) == []
+        engine.dispose()
+
+
+HELD_AT_0002: Final = """
+INSERT INTO items VALUES ('i', 'https://example.com/a', 's', 'example.com', now(), 'a', now(), 'a');
+INSERT INTO evidence VALUES ('i', 1, 'A title', 'A text', true, 1, '[]', now(), 'a', now(), 'a');
+"""
+
+
+def test_evidence_held_before_the_picture_has_none(tmp_path: Path) -> None:
+    before = tmp_path / "migrations"
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("r0003_*", "__pycache__"))
+    with fresh_database() as url:
+        upgrade_to_head(url, before)
+        engine = create_engine(url.get_secret_value())
+        with engine.begin() as connection:
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0002"
+            for statement in filter(str.strip, HELD_AT_0002.split(";")):
+                connection.execute(text(statement))
+        upgrade_to_head(url, MIGRATIONS)
+        with engine.connect() as connection:
+            held = connection.execute(text("SELECT title, image, refuses FROM evidence")).one()
+            assert tuple(held) == ("A title", None, [])
         engine.dispose()
 
 

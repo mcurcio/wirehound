@@ -8,7 +8,7 @@ import pytest
 
 from contracts.ids import Url
 from contracts.internal.fetch import Entry, Unparseable
-from fetcher.adapters.parsers import FeedparserFeeds, TrafilaturaArticles
+from fetcher.adapters.parsers import FeedparserFeeds, GitHubReadme, TrafilaturaArticles
 from fetcher.ports import Page, PageText
 from primitives.result import Err, Ok
 
@@ -357,3 +357,64 @@ def test_an_article_is_read_in_the_charset_it_was_sent_in(charset: str, sent_as:
     words = "Камень снова молчит."
     body = f"<html><body><article><h1>A title</h1><p>{words * 10}</p></article></body></html>".encode(charset)
     assert words in article(body, sent_as).text.untrusted_str()
+
+
+def test_a_readable_article_gives_its_picture_absolute() -> None:
+    page = article((FIXTURES / "article.html").read_bytes())
+    assert (page.readable, page.image) == (True, "https://pebble.example.org/pictures/last-quarry.jpg")
+
+
+def test_a_walled_page_gives_no_picture() -> None:
+    """Its picture is the wall's, as its title is."""
+    walled = (FIXTURES / "article_walled.html").read_bytes()
+    assert b'property="og:image"' in walled
+    page = article(walled, "text/html")
+    assert (page.readable, page.image) == (False, None)
+
+
+def test_an_article_without_a_picture_gives_none() -> None:
+    body = b"<html><body><article><h1>A title</h1><p>" + b"Words of an article. " * 20 + b"</p></article></body></html>"
+    assert article(body).image is None
+
+
+ROBOTS: Final = '<meta name="robots" content="max-image-preview:none"><meta name="TDM-Reservation" content="1">'
+WALL: Final = "<html><head>{}</head><body><form><input name=email></form></body></html>"
+
+
+@pytest.mark.parametrize(
+    ("head", "refused"),
+    [
+        (ROBOTS, ("summary", "picture")),
+        ('<meta name="googlebot" content="nosnippet"><meta name="robots" content="noindex">', ()),
+        ("", ()),
+    ],
+)
+def test_an_article_reports_what_it_refuses_read_or_not(head: str, refused: tuple[str, ...]) -> None:
+    for page in (
+        article((FIXTURES / "article.html").read_bytes().replace(b"</head>", head.encode() + b"</head>")),
+        article(WALL.format(head).encode()),
+    ):
+        assert page.refuses == refused
+
+
+def test_a_response_header_and_the_markup_both_count() -> None:
+    sent = Page(
+        final_url=Url(ARTICLE),
+        content_type="text/html",
+        body=WALL.format('<meta name="robots" content="max-image-preview:none">').encode(),
+        robots=("googlebot: max-image-preview:none", "nosnippet"),
+    )
+    read = TrafilaturaArticles().extract(sent)
+    assert isinstance(read, Ok)
+    assert read.value.refuses == ("summary", "picture")
+
+
+def test_a_repository_page_reports_what_it_refuses() -> None:
+    body = (FIXTURES / "github_no_readme.html").read_bytes()
+    sent = Page(final_url=Url("https://github.com/opalridge/ridgeline"), content_type="text/html", body=body)
+    read = GitHubReadme().extract(sent)
+    assert isinstance(read, Ok)
+    assert read.value.refuses == ()
+    read = GitHubReadme().extract(Page(sent.final_url, sent.content_type, body, tdm_reservation=("1",)))
+    assert isinstance(read, Ok)
+    assert read.value.refuses == ("summary",)

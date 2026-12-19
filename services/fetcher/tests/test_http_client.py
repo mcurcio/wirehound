@@ -6,13 +6,26 @@ import tracemalloc
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final
 
 import pytest
 
 from contracts.ids import Url
-from contracts.internal.fetch import FetchError, FetchTimeout, HttpStatus, RateLimited, TooLarge, Unparseable
+from contracts.internal.fetch import (
+    ArticleRequest,
+    FetchError,
+    FetchTimeout,
+    HttpStatus,
+    PageResult,
+    RateLimited,
+    TooLarge,
+    Unparseable,
+)
 from fetcher.adapters.http_client import HttpPageClient
+from fetcher.adapters.isolation import SeparateProcess
+from fetcher.adapters.parsers import FeedparserFeeds, GitHubReadme, GitHubTrendingListing, TrafilaturaArticles
+from fetcher.app.fetch import FetchUseCase
 from fetcher.domain.limits import FetchLimits
 from fetcher.ports import Page
 from primitives.result import Err, Ok, Result
@@ -77,6 +90,55 @@ async def test_a_page_comes_with_its_final_address_and_type() -> None:
         assert await get(f"{site.url}/old") == Ok(
             Page(final_url=Url(f"{site.url}/new"), content_type="text/html; charset=utf-8", body=b"<p>hello")
         )
+
+
+def with_headers(body: bytes, *headers: tuple[str, str]) -> Answer:
+    """A page sent with ``headers``, a name given more than once included."""
+
+    async def write(writer: asyncio.StreamWriter) -> None:
+        lines = ["HTTP/1.1 200 OK", *(f"{name}: {value}" for name, value in headers)]
+        writer.write("\r\n".join([*lines, f"content-length: {len(body)}", "", ""]).encode() + body)
+
+    return write
+
+
+async def test_a_page_comes_with_every_preview_directive_its_response_gave() -> None:
+    sent = with_headers(
+        b"<p>hello",
+        ("X-Robots-Tag", "noindex"),
+        ("x-robots-tag", "googlebot: nosnippet"),
+        ("TDM-Reservation", "1"),
+    )
+    async with serving(page=sent) as site:
+        got = await get(f"{site.url}/page")
+    assert isinstance(got, Ok)
+    assert (got.value.robots, got.value.tdm_reservation) == (("noindex", "googlebot: nosnippet"), ("1",))
+
+
+async def test_a_refusal_sent_only_as_a_header_reaches_the_answer() -> None:
+    article = (Path(__file__).parent / "fixtures" / "article.html").read_bytes()
+    limits = FetchLimits(parse_seconds=20)
+    client = HttpPageClient(limits=limits, user_agent="a-test (+https://example.com)")
+    isolation = SeparateProcess(limits=limits, at_once=1)
+    fetcher = FetchUseCase(
+        client=client,
+        feeds=FeedparserFeeds(),
+        listings={"github-trending": GitHubTrendingListing()},
+        articles=TrafilaturaArticles(),
+        readmes=GitHubReadme(),
+        isolation=isolation,
+        at_once=1,
+    )
+    sent = with_headers(article, ("content-type", "text/html; charset=utf-8"), ("x-robots-tag", "nosnippet"))
+    try:
+        async with serving(article=sent) as site:
+            got = await fetcher.fetch(ArticleRequest(url=Url(f"{site.url}/article")))
+    finally:
+        await client.aclose()
+        isolation.close()
+    assert isinstance(got, Ok)
+    assert isinstance(got.value, PageResult)
+    assert (got.value.readable, got.value.refuses) == (True, ("summary",))
 
 
 async def test_no_cookie_or_credential_is_ever_sent() -> None:

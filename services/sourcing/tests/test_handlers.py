@@ -45,6 +45,7 @@ from contracts.internal.fetch import (
     HttpStatus,
     ListingRequest,
     PageResult,
+    PreviewRefusal,
     ReadmeRequest,
 )
 from contracts.protocol import EventPayload
@@ -70,7 +71,7 @@ from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
 from sourcing.adapters.repositories import SqlSourcingScope
 from sourcing.adapters.source_file import FileSourceList
-from sourcing.adapters.tables import ItemRow, ReadRow, SightingRow
+from sourcing.adapters.tables import EvidenceRow, ItemRow, ReadRow, SightingRow
 from sourcing.app.handlers import FetchDueHandler, ReadDueHandler, TickHandler
 from sourcing.domain.items import MAX_TEXT_BYTES, Called, Evidence, PageSaid, revision_of
 from sourcing.domain.sources import SourceConfig, next_read_of, period_of, read_id_of
@@ -229,7 +230,14 @@ def entries(*links: str | None, title: str = "a title", dated: datetime | None =
     return Ok(EntriesResult(kind="listing", final_url=REPOS.url, entries=found))
 
 
-def page(text: str, *, title: str = "owner/a: A thing", readable: bool = True) -> Ok[FetchResult]:
+def page(
+    text: str,
+    *,
+    title: str = "owner/a: A thing",
+    readable: bool = True,
+    image: str | None = None,
+    refuses: tuple[PreviewRefusal, ...] = (),
+) -> Ok[FetchResult]:
     return Ok(
         PageResult(
             kind="readme",
@@ -237,6 +245,8 @@ def page(text: str, *, title: str = "owner/a: A thing", readable: bool = True) -
             title=UntrustedText(title),
             text=UntrustedText(text),
             readable=readable,
+            image=image,
+            refuses=refuses,
         )
     )
 
@@ -657,6 +667,35 @@ def without_a_page(item_id: ItemId) -> ItemEvidence:
     )
 
 
+PICTURE: Final = "https://cdn.example.com/a.jpg"
+
+
+async def test_evidence_carries_the_picture_and_what_its_page_refuses(app: App) -> None:
+    app.fetcher.listing = entries(A)
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    app.fetcher.page = page("about it", image=PICTURE, refuses=("summary", "picture"))
+    [evidence] = await app.deliver(fetch)
+    assert isinstance(evidence, ItemEvidence)
+    assert (evidence.image, evidence.refuses) == (PICTURE, ("summary", "picture"))
+    assert (evidence.title.untrusted_str(), evidence.text.untrusted_str()) == ("owner/a: A thing", "about it")
+
+
+async def test_a_stored_picture_goes_with_the_next_revision_of_a_page_no_longer_read(app: App) -> None:
+    app.fetcher.listing = entries(A, title="Tool 1.2.304")
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    (first,) = await refetched(
+        app,
+        fetch,
+        page("the article", image=PICTURE, refuses=("summary",)),
+        page("the article", image="https://cdn.example.com/a-640.jpg"),
+    )
+    app.fetcher.listing = entries(A, title="Tool 1.2.305")
+    await app.deliver(read_at(4))
+    (second,) = await refetched(app, fetch, page("", title="Sign in to read", readable=False))
+    assert second.revision == 2
+    assert (second.image, second.refuses) == (first.image, first.refuses) == (PICTURE, ("summary",))
+
+
 async def test_a_failed_fetch_is_told_and_waits_for_the_next_read_of_its_source(app: App) -> None:
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
@@ -881,6 +920,19 @@ async def test_the_records_behind_a_read(database: Database) -> None:
     assert (sighting.title, sighting.excerpt) == ("a title", "a line")
     assert good.created_by.startswith("sourcing/event:")
     assert sighting.created_by == good.created_by != failed.created_by
+
+
+async def test_a_stored_picture_that_no_longer_passes_its_check_is_read_back_as_none(database: Database) -> None:
+    app = on_postgres(database, ManualClock(NOW))
+    app.fetcher.listing = entries(A, title="Tool 1.2.304")
+    fetch = only_fetch(await app.deliver(read_at(3)))
+    await refetched(app, fetch, page("the article", image=PICTURE))
+    async with database.engine.begin() as connection:
+        await connection.execute(update(EvidenceRow).values(image="http://cdn.example.com/no-longer-allowed.jpg"))
+    app.fetcher.listing = entries(A, title="Tool 1.2.305")
+    await app.deliver(read_at(4))
+    (renamed,) = await refetched(app, fetch, page("", readable=False))
+    assert (renamed.revision, renamed.image, renamed.text.untrusted_str()) == (2, None, "the article")
 
 
 async def test_an_item_whose_stored_link_is_refused_stops_nothing(database: Database) -> None:

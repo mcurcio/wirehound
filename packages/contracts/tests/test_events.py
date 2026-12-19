@@ -78,6 +78,8 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
             title_since=1,
             text=UntrustedText("line one\nline two é"),
             readable=True,
+            image=_link("https://example.com/pictures/a.jpg"),
+            refuses=("summary",),
         ),
         ITEM,
     ),
@@ -142,6 +144,13 @@ def test_untrusted_text_travels_as_a_plain_string() -> None:
     evidence = next(payload for payload, _ in EXAMPLES if isinstance(payload, ItemEvidence))
     (event,) = json.loads(render_reply(Handled(emit=(_outgoing(evidence),))))["emit"]
     assert event["envelope"]["data"]["title"] == "A <b>title</b>"
+
+
+def test_a_received_picture_is_checked_again() -> None:
+    evidence = next(payload for payload, _ in EXAMPLES if isinstance(payload, ItemEvidence))
+    bad = evidence.model_dump_json().replace("https://example.com/pictures", "http://example.com/pictures")
+    with pytest.raises(ValidationError, match="not-https"):
+        ItemEvidence.model_validate_json(bad)
 
 
 def test_rendering_is_repeatable_and_an_empty_reply_is_whole() -> None:
