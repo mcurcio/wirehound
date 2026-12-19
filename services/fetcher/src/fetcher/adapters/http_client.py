@@ -94,8 +94,16 @@ class HttpPageClient:
                 return Err(TooLarge(limit_bytes=self._limits.max_bytes))
         if unpack is not None and received and not unpack.eof:
             return Err(Unparseable())  # cut short
-        content_type = response.headers.get("content-type", "")
-        return Ok(Page(final_url=Url(str(response.url)), content_type=content_type, body=bytes(body)))
+        headers = response.headers
+        return Ok(
+            Page(
+                final_url=Url(str(response.url)),
+                content_type=headers.get("content-type", ""),
+                body=bytes(body),
+                robots=tuple(headers.get_list("x-robots-tag")),
+                tdm_reservation=tuple(headers.get_list("tdm-reservation")),
+            )
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()

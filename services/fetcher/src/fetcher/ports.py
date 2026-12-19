@@ -6,7 +6,7 @@ from typing import Protocol, final
 
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Url
-from contracts.internal.fetch import Entry, FetchError, Unparseable
+from contracts.internal.fetch import Entry, FetchError, PreviewRefusal, Unparseable
 from primitives.result import Result
 
 
@@ -16,6 +16,10 @@ class Page:
     final_url: Url
     content_type: str
     body: bytes
+    robots: tuple[str, ...] = ()
+    """Each ``X-Robots-Tag`` header's value, as sent."""
+    tdm_reservation: tuple[str, ...] = ()
+    """Each ``tdm-reservation`` header's value, as sent."""
 
 
 class PageClient(Protocol):
@@ -36,6 +40,10 @@ class PageText:
     title: UntrustedText
     text: UntrustedText
     readable: bool
+    image: str | None
+    """``contracts.internal.fetch.PageResult.image``: every extractor decides it."""
+    refuses: tuple[PreviewRefusal, ...]
+    """``PageResult.refuses``, from the page and its response alike (``fetcher.domain.preview.refusals_of``)."""
 
 
 class TextExtractor(Protocol):

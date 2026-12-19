@@ -222,5 +222,7 @@ class FetchDueHandler:
             title_since=saved.title_since,
             text=saved.page.text,
             readable=saved.page.readable,
+            image=saved.page.image,
+            refuses=saved.page.refuses,
         )
         return Applied(emit=(self._emitter.emit(evidence, cause=event),))

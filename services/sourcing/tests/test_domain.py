@@ -12,7 +12,7 @@ from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import SourceId, Url
 from contracts.internal.events import ArticleTarget, ReadmeTarget, SourceTitle
-from contracts.internal.fetch import Entry, FeedRequest, GitHubRepo, ListingRequest
+from contracts.internal.fetch import Entry, FeedRequest, GitHubRepo, ListingRequest, PageResult, PreviewRefusal
 from primitives.result import Ok
 from sourcing.domain.items import (
     MAX_ENTRIES_PER_READ,
@@ -361,3 +361,60 @@ def test_the_first_revision_of_an_address_is_one_read_or_not() -> None:
     for page in (READ, UNREAD):
         told = (since(1, "Newest", ANOTHER), since(1, "As listed"))
         assert revision_of(page, titles, None) == Evidence(1, page, 1, told)
+
+
+PICTURE, ANOTHER_PICTURE = checked("https://cdn.example.com/a.jpg"), checked("https://cdn.example.com/a-640.jpg")
+
+
+def fetched(image: str | None, *, readable: bool = True, refuses: tuple[PreviewRefusal, ...] = ()) -> PageResult:
+    return PageResult(
+        kind="readme",
+        final_url=Url("https://github.com/owner/a"),
+        title=UntrustedText("owner/a: A thing"),
+        text=UntrustedText("about it" if readable else ""),
+        readable=readable,
+        image=image,
+        refuses=refuses,
+    )
+
+
+@pytest.mark.parametrize(
+    "image", [None, "http://cdn.example.com/a.jpg", "https://10.0.0.1/a.jpg", "https://cdn.lan/a.jpg", "/a.jpg"]
+)
+def test_a_picture_that_is_no_checked_link_is_dropped_and_the_text_kept(image: str | None) -> None:
+    said = PageSaid.of(fetched(image, refuses=("picture",)))
+    assert (said.image, said.refuses) == (None, ("picture",))
+    assert (said.title.untrusted_str(), said.text.untrusted_str(), said.readable) == (
+        "owner/a: A thing",
+        "about it",
+        True,
+    )
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["read", "repository-without-readme"])
+def test_a_picture_is_kept_as_its_checked_link(readable: bool) -> None:
+    said = PageSaid.of(fetched("https://CDN.example.com/a.jpg?utm_source=x", readable=readable))
+    assert (said.image, said.readable) == (PICTURE, readable)
+
+
+def test_a_picture_alone_makes_no_revision() -> None:
+    with_picture = replace(READ, image=PICTURE, refuses=("summary",))
+    assert revision_of(replace(READ, image=ANOTHER_PICTURE), [called("As listed")], held(with_picture)) is None
+    assert revision_of(READ, [called("As listed")], held(with_picture)) is None
+
+
+def test_a_picture_travels_with_the_next_revision() -> None:
+    now = replace(said("A title", "another"), image=ANOTHER_PICTURE, refuses=("picture",))
+    found = revision_of(now, [called("As listed")], held(replace(READ, image=PICTURE)))
+    assert found is not None
+    assert (found.revision, found.page.image, found.page.refuses) == (5, ANOTHER_PICTURE, ("picture",))
+    renamed = revision_of(replace(READ, image=ANOTHER_PICTURE), [called("Renamed")], held(replace(READ, image=PICTURE)))
+    assert renamed is not None
+    assert renamed.page.image == ANOTHER_PICTURE
+
+
+def test_a_page_no_longer_read_keeps_its_picture() -> None:
+    before = replace(READ, image=PICTURE, refuses=("summary",))
+    found = revision_of(said("Sign in", None), [called("Renamed")], held(before))
+    assert found is not None
+    assert (found.page.image, found.page.refuses) == (PICTURE, ("summary",))

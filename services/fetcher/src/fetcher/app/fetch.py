@@ -107,5 +107,7 @@ class FetchUseCase:
                                 title=found.title,
                                 text=found.text,
                                 readable=found.readable,
+                                image=found.image,
+                                refuses=found.refuses,
                             )
                         )

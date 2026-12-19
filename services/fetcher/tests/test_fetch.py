@@ -57,8 +57,9 @@ RESPONSE: Final[TypeAdapter[FetchOk | FetchFailed]] = TypeAdapter(FetchResponse)
 class RecordedPages:
     """``PageClient`` over a fixture per address; any other address gives no answer."""
 
-    def __init__(self, pages: dict[str, str]) -> None:
+    def __init__(self, pages: dict[str, str], *, robots: tuple[str, ...] = ()) -> None:
         self.pages = pages
+        self.robots = robots
         self.fetched: list[str] = []
 
     async def get(self, url: Url, *, accept: str) -> Result[Page, FetchError]:
@@ -66,7 +67,7 @@ class RecordedPages:
         if url not in self.pages:
             return Err(FetchTimeout())
         body = (FIXTURES / self.pages[url]).read_bytes()
-        return Ok(Page(final_url=url, content_type="text/html; charset=utf-8", body=body))
+        return Ok(Page(final_url=url, content_type="text/html; charset=utf-8", body=body, robots=self.robots))
 
 
 def apart(*, seconds: float = 20, at_once: int = 2) -> SeparateProcess:
@@ -160,6 +161,14 @@ async def test_a_readme_is_read_from_the_public_repository_page() -> None:
     assert pages.fetched == [REPO]
 
 
+async def test_what_a_page_refuses_is_told_with_its_text() -> None:
+    pages = RecordedPages({REPO: "github_readme.html"}, robots=("noindex, nosnippet",))
+    answer = await fetch(pages, readme())
+    assert isinstance(answer, FetchOk)
+    assert isinstance(answer.result, PageResult)
+    assert (answer.result.readable, answer.result.refuses) == (True, ("summary",))
+
+
 async def test_a_plain_text_readme_is_read_as_written() -> None:
     answer = await fetch(RecordedPages({REPO: "github_readme_plain.html"}), readme())
     assert isinstance(answer, FetchOk)
@@ -173,6 +182,7 @@ async def test_a_repository_without_a_readme_is_unreadable_but_named() -> None:
     assert isinstance(answer.result, PageResult)
     assert (answer.result.text.untrusted_str(), answer.result.readable) == ("", False)
     assert answer.result.title.untrusted_str() == "opalridge/ridgeline"
+    assert answer.result.image == "https://opengraph.githubassets.com/5c0ffee/opalridge/ridgeline"
 
 
 async def test_a_page_that_is_no_repository_is_unparseable() -> None:
