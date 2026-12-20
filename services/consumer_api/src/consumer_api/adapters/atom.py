@@ -11,12 +11,12 @@ from feedgen.feed import FeedGenerator
 
 from checked_line.untrusted import storable
 from consumer_api.domain.view import ViewStory
-from contracts.published import Summary
+from contracts.published import PictureCarrier, StoryPicture, Summary
 
 _NEVER: Final = datetime.fromtimestamp(0, UTC)
 """``updated`` of a feed with no entries: RFC 4287 requires one, and the same page has to render the same bytes."""
 
-_FORMAT: Final = 4
+_FORMAT: Final = 5
 """Add one when :meth:`FeedgenAtom.render` writes the same stories differently: readers' validators rest on it."""
 
 
@@ -38,7 +38,7 @@ class FeedgenAtom:
         feed.id(self._feed_id)
         feed.title(self._title)
         feed.link(href=self._self_url, rel="self", type="application/atom+xml")
-        feed.updated(max((story.changed_at for story in stories), default=_NEVER).astimezone(UTC))
+        feed.updated(max((story.told_at for story in stories), default=_NEVER).astimezone(UTC))
         for story in stories:
             entry = feed.add_entry(order="append")
             entry.id(f"urn:uuid:{story.story_id}")
@@ -46,7 +46,7 @@ class FeedgenAtom:
             entry.link(href=story.lead.url, rel="alternate")
             entry.author(name=story.lead.publisher)  # RFC 4287 asks every entry, or the feed, to name one
             entry.published(story.first_seen.astimezone(UTC))
-            entry.updated(story.changed_at.astimezone(UTC))
+            entry.updated(story.told_at.astimezone(UTC))
             if story.summary is not None:
                 entry.summary(storable(_opening(story.summary)), type="text")
             entry.content(_content(story), type="html")
@@ -55,14 +55,18 @@ class FeedgenAtom:
 
 
 def _content(story: ViewStory) -> str:
-    """The whole report as HTML, every value escaped: the story's pictures in order, the summary's opening and key
-    points, whether the original was read, what the story moves on from, and every other report by its publisher. No
-    size or description on a picture: the words beside it carry its meaning."""
-    parts = [f'<img src="{_escaped(picture.url)}" alt="" referrerpolicy="no-referrer">' for picture in story.pictures]
+    """The whole report as HTML, every value escaped: the story's pictures in order, each with what its carriers say of
+    it, the summary's opening and key points each with its support, whether the original was read, what the story
+    moves on from, and every other report by its publisher. No size or description on a picture: the words beside it
+    carry its meaning."""
+    parts = [_figure(picture) for picture in story.pictures]
     if story.summary is not None:
         parts.append(_paragraph(_opening(story.summary)))
         if story.summary.key_points:
-            points = (f"<li>{_escaped(point.line)}</li>" for point in story.summary.key_points)
+            points = (
+                f"<li>{_escaped(point.line)} <em>({_SUPPORT.get(point.support, _ONE_SOURCE)})</em></li>"
+                for point in story.summary.key_points
+            )
             parts.append(f"<ul>{''.join(points)}</ul>")
     parts.append(_paragraph(_read(story)))
     if story.earlier is not None:
@@ -71,6 +75,36 @@ def _content(story: ViewStory) -> str:
         others = (f'<a href="{_escaped(other.link)}">{_escaped(other.publisher)}</a>' for other in story.folded_in)
         parts.append(f"<p>Also reported by: {', '.join(others)}</p>")
     return "".join(parts)
+
+
+_ONE_SOURCE: Final = "one source"
+_SUPPORT: Final = {
+    "corroborated": "several sources",
+    "single-source": _ONE_SOURCE,
+    "disputed": "disputed",
+    "superseded": "superseded",
+}
+"""How a key point is held, as a reader is told it; an unknown support reads as ``single-source``."""
+
+
+def _figure(picture: StoryPicture) -> str:
+    """One picture, and under it what each carrier says of it (its caption and credit, the publisher's words), each
+    line led by that publisher. No caption when no carrier says anything."""
+    said = [
+        _escaped(f"{carrier.publisher}: {' '.join(_said(carrier))}")
+        for carrier in picture.carried_by
+        if any(_said(carrier))
+    ]
+    image = f'<img src="{_escaped(picture.url)}" alt="" referrerpolicy="no-referrer">'
+    caption = f"<figcaption>{'<br>'.join(said)}</figcaption>" if said else ""
+    return f"<figure>{image}{caption}</figure>"
+
+
+def _said(carrier: PictureCarrier) -> tuple[str, ...]:
+    """The carrier's caption and credit: the publisher's own words, shown as theirs (led by its name) and escaped,
+    which ``StoryChanged`` allows them alone of outside texts."""
+    caption, credit = (storable(text.untrusted_str()).strip() for text in (carrier.caption, carrier.credit))
+    return tuple(part for part in (caption, f"Credit: {credit}" if credit else "") if part)
 
 
 def _opening(summary: Summary) -> str:

@@ -3,14 +3,13 @@
 import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from typing import NewType, Protocol, final
 
 from pydantic import SecretStr
 
 from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import ViewStory
-from contracts.internal.events import StoryChanged
+from contracts.internal.events import StoryChanged, StoryGone
 from persistence.ports import TransactionScope, UpsertResult
 
 ETag = NewType("ETag", str)
@@ -37,9 +36,14 @@ class FeedPage:
 
 
 class ViewRepository(Protocol):
-    async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult:
-        """``upsert_if_newer`` by the story's revision: the highest is kept, whatever order records came in.
-        ``changed_at``: the event's time."""
+    async def apply_story(self, story: StoryChanged) -> UpsertResult:
+        """``upsert_if_newer`` by the story's revision: the highest is kept, whatever order records came in. ``"stale"``
+        also when the story is gone at that revision or a later one."""
+        ...
+
+    async def apply_gone(self, gone: StoryGone) -> UpsertResult:
+        """The story is no more: its entry leaves the feed, and a record of it with a lower revision is ``"stale"``
+        from now on. ``"stale"`` when a gone record at that revision or a later one is held."""
         ...
 
     async def feed(self, limit: int) -> FeedPage:
@@ -61,7 +65,7 @@ class FeedRenderer(Protocol):
 
     def render(self, stories: Sequence[ViewStory]) -> bytes:
         """An Atom (RFC 4287) document: one entry per story, entry id stable per story, title the checked headline,
-        link the lead, ``published`` the story's ``first_seen``, ``updated`` its ``changed_at``."""
+        link the lead, ``published`` the story's ``first_seen``, ``updated`` its ``told_at``."""
         ...
 
 

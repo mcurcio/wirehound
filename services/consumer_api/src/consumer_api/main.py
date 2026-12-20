@@ -13,9 +13,9 @@ from consumer_api.adapters.atom import FeedgenAtom
 from consumer_api.adapters.consumers import ConfiguredConsumers, load_consumers
 from consumer_api.adapters.repositories import SqlConsumerApiScope
 from consumer_api.app.feed import FeedQuery
-from consumer_api.app.handlers import StoryChangedHandler
+from consumer_api.app.handlers import StoryChangedHandler, StoryGoneHandler
 from consumer_api.ports import ConsumerApiScope
-from contracts.internal.events import StoryChanged
+from contracts.internal.events import StoryChanged, StoryGone
 from events.handler import Route
 from events.intake import HopToken, Intake, install
 from observability.http import router as observability_router
@@ -38,7 +38,7 @@ class ConsumerApiSettings(BaseSettings):
 
 
 def create_app(settings: ConsumerApiSettings) -> FastAPI:
-    """Intake route ``StoryChanged``, ``GET /feed.atom``, ``/metrics``, ``/healthz``."""
+    """Intake routes ``StoryChanged`` and ``StoryGone``, ``GET /feed.atom``, ``/metrics``, ``/healthz``."""
     directory = ConfiguredConsumers(load_consumers(settings.consumers_file))
     database = connect(settings.database_url)
     units = SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope)
@@ -51,7 +51,7 @@ def create_app(settings: ConsumerApiSettings) -> FastAPI:
     intake = Intake[ConsumerApiScope](
         service="consumer-api",
         token=settings.hop_token,
-        routes=[Route(StoryChanged, StoryChangedHandler())],
+        routes=[Route(StoryChanged, StoryChangedHandler()), Route(StoryGone, StoryGoneHandler())],
         unit_of_work=units,
         clock=clock,
     )

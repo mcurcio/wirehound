@@ -54,7 +54,7 @@ def story(number: int, headline: str = "A headline", **changes: object) -> ViewS
         follows=None,
         summary=None,
         folded_in=(),
-        changed_at=NOW + timedelta(hours=number),
+        told_at=NOW + timedelta(hours=number),
     )
     return replace(made, **changes)  # type: ignore[arg-type]
 
@@ -127,13 +127,21 @@ def test_an_entry_holds_the_whole_report_in_order_and_the_opening_alone_as_its_s
         summary=Summary(
             opening=(CitedLine(line=line("It is < 5 & free")), CitedLine(line=line("From May"))),
             key_points=tuple(
-                KeyPoint(id=f"k{place}", line=line(each))
-                for place, each in enumerate(("One", "Two & more", "Three", "Four"), start=1)
+                KeyPoint(id=f"k{place}", line=line(each), support=support)
+                for place, (each, support) in enumerate(
+                    (
+                        ("One", "corroborated"),
+                        ("Two & more", "single-source"),
+                        ("Three", "disputed"),
+                        ("Four", "a-support-to-come"),
+                    ),
+                    start=1,
+                )
             ),
         ),
         earlier=line("A plan & a date"),
         folded_in=reports("https://www.example.org/b?x=1&y='2'", "https://example.net/c"),
-        changed_at=NOW + timedelta(days=3),
+        told_at=NOW + timedelta(days=3),
     )
     feed = parsed(render(story(2), told))
     assert datetime.fromisoformat(_one(feed, "updated")) == NOW + timedelta(days=3), (
@@ -146,9 +154,10 @@ def test_an_entry_holds_the_whole_report_in_order_and_the_opening_alone_as_its_s
     assert (summary.attrib, summary.text) == ({"type": "text"}, "It is < 5 & free From May"), "the opening alone"
     (second,) = links("https://www.example.org/b?x=1&y='2'")
     assert _content(entry) == (
-        '<img src="https://example.com/pictures/a.jpg" alt="" referrerpolicy="no-referrer">'
+        '<figure><img src="https://example.com/pictures/a.jpg" alt="" referrerpolicy="no-referrer"></figure>'
         "<p>It is &lt; 5 &amp; free From May</p>"
-        "<ul><li>One</li><li>Two &amp; more</li><li>Three</li><li>Four</li></ul>"
+        "<ul><li>One <em>(several sources)</em></li><li>Two &amp; more <em>(one source)</em></li>"
+        "<li>Three <em>(disputed)</em></li><li>Four <em>(one source)</em></li></ul>"
         "<p>Summarised from the original at example.com.</p>"
         "<p>Update to: A plan &amp; a date</p>"
         f'<p>Also reported by: <a href="{escape(second)}">example.org</a>, '
@@ -159,8 +168,32 @@ def test_an_entry_holds_the_whole_report_in_order_and_the_opening_alone_as_its_s
 def test_a_picture_link_cannot_leave_its_quoted_attribute() -> None:
     (picture,) = links("https://example.com/a'b\"c.jpg")
     (entry,) = parsed(render(story(1, pictures=(_picture(picture),)))).findall(f"{ATOM}entry")
-    assert _content(entry).startswith(f'<img src="{escape(picture)}" alt=""')
+    assert _content(entry).startswith(f'<figure><img src="{escape(picture)}" alt=""')
     assert "&#x27;" in _content(entry), "the quote the link holds is escaped"
+
+
+def test_a_picture_shows_what_each_carrier_says_of_it_by_publisher_and_escaped() -> None:
+    """Captions and credits are the publishers' words: each led by its publisher, markup shown as text."""
+    (url,) = links("https://example.com/pictures/a.jpg")
+    carriers = (
+        PictureCarrier(
+            item_id=ItemId("ab" * 32),
+            publisher=Host("example.com"),
+            url=url,
+            caption=UntrustedText("<b>Crowds</b> & smoke"),
+            credit=UntrustedText("A. Photographer"),
+        ),
+        PictureCarrier(item_id=ItemId("cd" * 32), publisher=Host("example.net"), url=url),
+        PictureCarrier(
+            item_id=ItemId("ef" * 32), publisher=Host("example.org"), url=url, credit=UntrustedText("<script>")
+        ),
+    )
+    (entry,) = parsed(render(story(1, pictures=(StoryPicture(url=url, carried_by=carriers),)))).findall(f"{ATOM}entry")
+    assert _content(entry).startswith(
+        '<figure><img src="https://example.com/pictures/a.jpg" alt="" referrerpolicy="no-referrer">'
+        "<figcaption>example.com: &lt;b&gt;Crowds&lt;/b&gt; &amp; smoke Credit: A. Photographer"
+        "<br>example.org: Credit: &lt;script&gt;</figcaption></figure>"
+    ), "a carrier that says nothing has no line"
 
 
 @pytest.mark.parametrize(

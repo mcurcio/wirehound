@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
@@ -33,13 +34,13 @@ from consumer_api.adapters.consumers import ConfiguredConsumers, ConsumerCredent
 from consumer_api.adapters.repositories import SqlConsumerApiScope
 from consumer_api.adapters.tables import ConsumerApiBase, ViewStoryRow
 from consumer_api.app.feed import FeedDocument, FeedQuery, NotModified
-from consumer_api.app.handlers import StoryChangedHandler
+from consumer_api.app.handlers import StoryChangedHandler, StoryGoneHandler
 from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
 from consumer_api.main import ConsumerApiSettings, create_app
 from consumer_api.ports import ConsumerApiScope, FeedPage
 from contracts.ids import ConsumerName, EventId, Host, ItemId, SourceId, StoryId
-from contracts.internal.events import Member, StoryChanged
+from contracts.internal.events import Member, StoryChanged, StoryGone
 from contracts.protocol import Envelope
 from contracts.published import CitedLine, KeyPoint, Lead, Summary
 from events.handler import Applied
@@ -67,18 +68,31 @@ ACTOR = Actor("consumer-api", EventCause(EVENT))
 READER = Consumer(ConsumerName("a-reader"), "feed")
 
 VIEW: Final = Table[StoryId, ViewStory]("view_stories")
+GONE: Final = Table[StoryId, int]("gone_stories")
 
 
 class MemoryView:
     def __init__(self, transaction: MemoryTransaction) -> None:
         self._stories = transaction.rows(VIEW)
+        self._gone = transaction.rows(GONE)
 
-    async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult:
-        """``upsert_if_newer``, by the revision as the table orders by it."""
+    async def apply_story(self, story: StoryChanged) -> UpsertResult:
+        """``upsert_if_newer``, by the revision as the table orders by it; a story gone at that revision is stale."""
         held = self._stories.get(story.story_id)
-        if held is not None and held.revision >= story.revision:
+        gone = self._gone.get(story.story_id)
+        if (held is not None and held.revision >= story.revision) or (gone is not None and gone >= story.revision):
             return "stale"
-        self._stories.put(story.story_id, viewed(story, changed_at))
+        self._stories.put(story.story_id, viewed(story))
+        return "applied"
+
+    async def apply_gone(self, gone: StoryGone) -> UpsertResult:
+        held = self._gone.get(gone.story_id)
+        if held is not None and held >= gone.revision:
+            return "stale"
+        self._gone.put(gone.story_id, gone.revision)
+        story = self._stories.get(gone.story_id)
+        if story is not None and story.revision < gone.revision:
+            self._stories.delete(gone.story_id)
         return "applied"
 
     async def feed(self, limit: int) -> FeedPage:
@@ -161,18 +175,22 @@ def changed(number: int, headline: str = "A headline", *, version: int = 1, hour
     )
 
 
-async def handle(units: UnitOfWork[ConsumerApiScope], *stories: StoryChanged, at: datetime = NOW) -> None:
-    handler = StoryChangedHandler()
+async def handle(units: UnitOfWork[ConsumerApiScope], *stories: StoryChanged | StoryGone, at: datetime = NOW) -> None:
     for story in stories:
-        event = Envelope[StoryChanged](
+        await units.run(ACTOR, partial(_applied, story=story, at=at))
+
+
+async def _applied(scope: ConsumerApiScope, *, story: StoryChanged | StoryGone, at: datetime) -> None:
+    if isinstance(story, StoryGone):
+        gone = Envelope[StoryGone](
             id=EVENT, source="story-desk", type=story.event_type, subject=story.subject(), time=at, data=story
         )
-
-        async def apply(scope: ConsumerApiScope, event: Envelope[StoryChanged] = event) -> object:
-            return await handler.apply(event, None, scope)
-
-        await handler.prepare(event, 0)
-        assert await units.run(ACTOR, apply) == Applied(emit=())
+        assert await StoryGoneHandler().apply(gone, None, scope) == Applied(emit=())
+    else:
+        told = Envelope[StoryChanged](
+            id=EVENT, source="story-desk", type=story.event_type, subject=story.subject(), time=at, data=story
+        )
+        assert await StoryChangedHandler().apply(told, None, scope) == Applied(emit=())
 
 
 def _member(number: int, link: str, publisher: Host) -> Member:
@@ -195,7 +213,7 @@ async def page(units: UnitOfWork[ConsumerApiScope], limit: int = 200) -> FeedPag
 async def test_the_view_keeps_the_newest_version_of_each_story(units: UnitOfWork[ConsumerApiScope]) -> None:
     newest = changed(1, "Second", version=2, hours=1)
     await handle(units, changed(1, "First"), newest, changed(1, "First"), changed(2, "Other"))
-    assert (await page(units)).stories == (viewed(newest, NOW), viewed(changed(2, "Other"), NOW))
+    assert (await page(units)).stories == (viewed(newest), viewed(changed(2, "Other")))
 
 
 async def test_a_quiet_record_of_a_told_version_is_kept_and_changes_the_validator(
@@ -203,13 +221,37 @@ async def test_a_quiet_record_of_a_told_version_is_kept_and_changes_the_validato
 ) -> None:
     """A member that joins quietly is a new revision of the same told version: kept, whatever order the two come in."""
     told = changed(1, "Told")
-    quiet = told.model_copy(update={"revision": 2})
+    quiet = told.model_copy(update={"revision": 2, "member_count": 2})
     await handle(units, told)
     before = await page(units)
-    await handle(units, quiet, told)
+    await handle(units, quiet, told, at=NOW + timedelta(hours=3))
     after = await page(units)
-    assert [(each.revision, each.headline) for each in after.stories] == [(2, "Told")]
+    assert [(each.revision, each.headline, each.told_at) for each in after.stories] == [(2, "Told", told.told_at)]
     assert after.etag != before.etag
+
+
+async def test_a_story_gone_leaves_the_feed_and_an_older_record_does_not_bring_it_back(
+    units: UnitOfWork[ConsumerApiScope],
+) -> None:
+    merged, survivor = changed(1, "Merged", version=2), changed(2, "Survivor")
+    gone = StoryGone(story_id=merged.story_id, revision=3, into=survivor.story_id)
+    await handle(units, merged, survivor, gone, changed(1, "Merged", version=1), merged)
+    assert [story.headline for story in (await page(units)).stories] == ["Survivor"]
+
+
+async def test_a_story_gone_before_its_record_arrives_stays_gone(units: UnitOfWork[ConsumerApiScope]) -> None:
+    """Records of one story can arrive in any order: the gone one first, then the last told."""
+    story = changed(1, version=2)
+    await handle(units, StoryGone(story_id=story.story_id, revision=3), story)
+    assert (await page(units)).stories == ()
+
+
+async def test_a_record_after_the_story_went_is_kept(units: UnitOfWork[ConsumerApiScope]) -> None:
+    """The highest revision wins, whichever kind it is: Story desk wrote the story again after it went."""
+    story = changed(1, version=2)
+    again = changed(1, "Back", version=4)
+    await handle(units, story, StoryGone(story_id=story.story_id, revision=3), again)
+    assert [each.headline for each in (await page(units)).stories] == ["Back"]
 
 
 async def test_an_entry_shows_the_headline_its_earlier_story_has_now(units: UnitOfWork[ConsumerApiScope]) -> None:
@@ -229,7 +271,7 @@ async def test_an_entry_shows_the_headline_its_earlier_story_has_now(units: Unit
     assert after.etag != before.etag
 
 
-async def test_a_storys_other_reports_and_its_last_change_are_kept(units: UnitOfWork[ConsumerApiScope]) -> None:
+async def test_a_storys_other_reports_and_when_it_was_told_are_kept(units: UnitOfWork[ConsumerApiScope]) -> None:
     """Each other report by its publisher, in member order; the lead's own link is not among them, also when another
     item is at it."""
     story, joined = changed(1), changed(2).members[0]
@@ -237,15 +279,22 @@ async def test_a_storys_other_reports_and_its_last_change_are_kept(units: UnitOf
     at_the_lead = _member(4, story.lead.url, story.lead.publisher)
     said = Summary(opening=(CitedLine(line=story.headline),), key_points=(KeyPoint(id="k1", line=story.headline),))
     members = (*story.members, joined, at_the_lead, elsewhere)
-    grown = story.model_copy(
-        update={"version": 2, "revision": 2, "members": members, "member_count": len(members), "summary": said}
-    )
     later = NOW + timedelta(hours=5)
+    grown = story.model_copy(
+        update={
+            "version": 2,
+            "revision": 2,
+            "told_at": later,
+            "members": members,
+            "member_count": len(members),
+            "summary": said,
+        }
+    )
     await handle(units, story)
-    await handle(units, grown, at=later)
+    await handle(units, grown, at=later + timedelta(minutes=1))
     (shown,) = (await page(units)).stories
     reports = (FoldedIn(joined.link, Host("example.com")), FoldedIn(elsewhere.link, Host("example.org")))
-    assert (shown.folded_in, shown.summary, shown.changed_at) == (reports, said, later)
+    assert (shown.folded_in, shown.summary, shown.told_at) == (reports, said, later), "told_at, not the event's time"
     assert shown.first_seen == story.first_seen
 
 
@@ -317,7 +366,7 @@ def test_the_revisions_make_the_mapped_tables() -> None:
 
 async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path: Path) -> None:
     first = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*", "0005*"))
+    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*", "0005*", "0006*"))
     held = changed(1, "Told before")
     with fresh_database() as url:
         upgrade_to_head(url, first)
@@ -331,14 +380,14 @@ async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path:
         database = connect(url)
         shown = await page(SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope))
         await database.dispose()
-    assert shown.stories == (viewed(held, changed_at=held.first_seen),)
+    assert shown.stories == (viewed(held),)
 
 
 async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path) -> None:
     """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
     back)."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*", "0006*"))
     said, silent = changed(1, "Said before"), changed(2, "Silent before")
     lines = ("What happened", "To whom", "When")
     with fresh_database() as url:
@@ -371,7 +420,7 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
 async def test_other_reports_stored_as_links_are_read_with_their_publishers(tmp_path: Path) -> None:
     """Revision 0004: each link becomes a report by its host, lower-case, without ``www.``; none stays none."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*", "0005*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*", "0005*", "0006*"))
     reported, alone = changed(1, "Reported widely"), changed(2, "Reported once")
     others = ("https://www.example.org/b?x=1", "https://news.example.net/c", "https://wwwexample.com/d")
     with fresh_database() as url:
