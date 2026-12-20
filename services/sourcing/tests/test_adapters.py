@@ -239,7 +239,7 @@ INSERT INTO evidence VALUES ('i', 1, 'A title', 'A text', true, 1, '[]', now(), 
 
 def test_evidence_held_before_the_picture_has_none(tmp_path: Path) -> None:
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("r0003_*", "__pycache__"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("r0003_*", "r0004_*", "__pycache__"))
     with fresh_database() as url:
         upgrade_to_head(url, before)
         engine = create_engine(url.get_secret_value())

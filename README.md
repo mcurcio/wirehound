@@ -150,6 +150,15 @@ Each service's database is the record; a topic is a change stream with the horiz
 state records is read one event at a time (`HOP_CHECKPOINT_LIMIT: 1`), and every receiver keeps the highest counter of
 a key, so records that come late or twice change nothing.
 
+A consumer that starts later than a topic keeps its records gets them again from the service that owns the layer:
+
+```bash
+docker compose --env-file local/.env run --rm sourcing-migrate republish sourcing --layer articles --since 2026-12-01T00:00Z
+```
+
+It puts every article saved since then in Sourcing's outbox and exits; the running service's ticks send them, a batch
+a minute. A replayed record keeps its counter, so a receiver that has it already drops it.
+
 **The raw layer.** `articles` carries publishers' text and pictures as read: data, never instructions, honouring each
 page's rules (`noarchive`, `max-image-preview`, `data-nosnippet`). It stays inside the install; outside readers use the
 feed.

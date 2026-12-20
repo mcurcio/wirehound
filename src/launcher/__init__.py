@@ -3,6 +3,7 @@
 ``<cli> serve <service> [--host H] [--port P]``  run one service's app under uvicorn (settings from the environment)
 ``<cli> migrate <service>``                      apply the service's Alembic revisions, then exit
 ``<cli> prune-replies <service> --older-than-days D``  forget the replies stored longer ago than that, then exit
+``<cli> republish sourcing --layer articles --since <time>``  put a layer's records again in the outbox, then exit
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
 ``<cli> store-eval``                             run the seed cases through Story desk on a scratch store, then exit
 ``<cli> judge-version <directory>``              print the fingerprint of the judge version bundle there, then exit
@@ -15,7 +16,7 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 from typing import Final, Literal, get_args
@@ -56,6 +57,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _migrate(arguments.service)
         case "prune-replies":
             return _prune_replies(arguments.service, older_than=timedelta(days=arguments.older_than_days))
+        case "republish":
+            return _republish(arguments.service, layer=arguments.layer, since=arguments.since)
         case "store-eval":
             return _store_eval()
         case "judge-version":
@@ -86,6 +89,15 @@ def _parser() -> argparse.ArgumentParser:
         "retention.ms and segment.ms together, 14 days by Kafka's defaults",
     )
 
+    republish = commands.add_parser(
+        "republish",
+        help="put a layer's records, saved at or after a time, in the service's outbox, then exit: the running "
+        "service's ticks send them, for a consumer that starts later than the topic keeps its records",
+    )
+    republish.add_argument("service", choices=["sourcing"])
+    republish.add_argument("--layer", choices=["articles"], required=True)
+    republish.add_argument("--since", type=_instant, required=True, help="an ISO 8601 time with its offset")
+
     check = commands.add_parser("check-sources", help="check a source list, then exit")
     check.add_argument("file", type=Path)
 
@@ -107,6 +119,25 @@ def _days(text: str) -> int:
     if days < 1:
         raise ValueError("at least one day")
     return days
+
+
+def _instant(text: str) -> datetime:
+    instant = datetime.fromisoformat(text)
+    if instant.tzinfo is None:
+        raise ValueError("a time with its offset")
+    return instant
+
+
+def _republish(service: Literal["sourcing"], *, layer: str, since: datetime) -> int:
+    from sourcing.main import republish
+
+    try:
+        settings = _DatabaseSettings(_env_prefix=_env_prefix(service))
+    except ValidationError as error:
+        return _fail(_unusable(service, error, (_DatabaseSettings, _env_prefix(service))))
+    count = republish(settings.database_url, layer=layer, since=since)
+    print(f"{service}: {count} {layer} put in the outbox; the next ticks send them")
+    return 0
 
 
 def _fail(problem: str) -> int:

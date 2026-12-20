@@ -1,7 +1,9 @@
 """Sourcing's composition root: settings from the environment, the app, nothing computed here."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from sourcing.adapters.repositories import SqlSourcingScope
 from sourcing.adapters.source_file import load_source_list
 from sourcing.adapters.tables import SHARED
 from sourcing.app.handlers import FetchDueHandler, ReadDueHandler, TickHandler
+from sourcing.app.republish import republish_articles
 from sourcing.ports import SourcingScope
 
 
@@ -76,3 +79,20 @@ def create_app(settings: SourcingSettings) -> FastAPI:
     app.include_router(observability_router)
     refresh_on_scrape(app, WaitingWorkMetrics(database, SHARED).refresh)
     return app
+
+
+def republish(database_url: SecretStr, *, layer: str, since: datetime) -> int:
+    """``<cli> republish sourcing``: put the layer's records saved at or after ``since`` in the outbox; how many. The
+    running service's ticks send them. ``layer``: ``articles``, the one layer Sourcing keeps whole."""
+    if layer != "articles":
+        raise ValueError(f"sourcing keeps no layer {layer!r}")
+
+    async def run() -> int:
+        database = connect(database_url)
+        try:
+            units = SqlUnitOfWork[SourcingScope](database, partial(SqlSourcingScope, waiting_max_attempts=1))
+            return await republish_articles(units, Emitter("sourcing", SystemClock()), since=since)
+        finally:
+            await database.dispose()
+
+    return asyncio.run(run())

@@ -40,6 +40,19 @@ def add_shared_tables(metadata: MetaData) -> SharedTables:
     )
 
 
+def add_outbox_table(metadata: MetaData) -> Table:
+    """Declare the outbox (``persistence.ports.Outbox``) on a service's metadata, for a service that has one:
+    ``event_id`` (uuid, primary key: a UUIDv7, so in the order the events were made), ``body`` (bytea, the
+    ``OutgoingEvent`` as JSON), ``created_at``, ``created_by``."""
+    return Table(
+        "outbox",
+        metadata,
+        Column("event_id", Uuid, primary_key=True),
+        Column("body", LargeBinary, nullable=False),
+        *_stamps("created"),
+    )
+
+
 def _stamps(prefix: str, *, index: bool | None = None) -> tuple[Column[object], Column[object]]:
     """``<prefix>_at`` and ``<prefix>_by`` as ``audit.AuditMixin`` types them, for a table with no mapped class."""
     return (

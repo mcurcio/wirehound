@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal, NewType, Protocol, final
 
 from contracts.ids import ConsumerName, EventId
-from contracts.protocol import RenderedReply, ServiceName
+from contracts.protocol import OutgoingEvent, RenderedReply, ServiceName
 
 
 @final
@@ -115,6 +115,21 @@ class WaitingWork(Protocol):
 
     async def done(self, subject: str) -> None:
         """The work succeeded; remove it."""
+        ...
+
+
+class Outbox(Protocol):
+    """Events a service owes but may not send yet: nothing it emits may lack a consumed cause (the hop writes only an
+    answer to an event). Filled by work that is not an answer (an operator command) or not due yet; drained, oldest
+    first, by a handler of an event that comes on its own (a tick), into that event's reply (rule 2)."""
+
+    async def put(self, events: Sequence[OutgoingEvent]) -> None:
+        """Add ``events`` in order; one already held (by its envelope's id) is kept as it is."""
+        ...
+
+    async def take(self, limit: int) -> Sequence[OutgoingEvent]:
+        """Remove and answer at most ``limit`` events, oldest first. Two transactions at once take different events;
+        a transaction that rolls back puts its events back."""
         ...
 
 

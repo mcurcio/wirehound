@@ -2,17 +2,17 @@
 
 ``reads`` (read_id pk, source_id, outcome, accepted, refused counts) · ``items`` (item_id pk, link unique, source_id,
 publisher) · ``sightings`` ((item_id, read_id) pk, title, excerpt) · ``evidence`` (item_id pk, revision, title, text,
-readable, image, refuses, title_since, source_titles) · the shared tables."""
+readable, image, refuses, title_since, source_titles) · ``outbox`` · the shared tables."""
 
 from datetime import datetime
 from typing import Any, Final
 
-from sqlalchemy import DateTime, ForeignKey, Index, MetaData, Text
+from sqlalchemy import DateTime, ForeignKey, Index, MetaData, Table, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from persistence.sqlalchemy.audit import AuditMixin
-from persistence.sqlalchemy.tables import SharedTables, add_shared_tables
+from persistence.sqlalchemy.tables import SharedTables, add_outbox_table, add_shared_tables
 
 
 class SourcingBase(DeclarativeBase):
@@ -20,6 +20,7 @@ class SourcingBase(DeclarativeBase):
 
 
 SHARED: Final[SharedTables] = add_shared_tables(SourcingBase.metadata)
+OUTBOX: Final[Table] = add_outbox_table(SourcingBase.metadata)
 
 
 class ReadRow(SourcingBase, AuditMixin):
