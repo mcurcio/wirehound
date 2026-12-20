@@ -1,12 +1,15 @@
 """The ``ModelPort`` adapter for any OpenAI-compatible URL. Never sends a ``tools`` parameter."""
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
+from uuid import UUID
 
 from openai import AsyncOpenAI, OpenAIError
 from openai.types import CreateEmbeddingResponse
@@ -16,8 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr, Valid
 
 from checked_line.pruning import readable
 from checked_line.untrusted import UntrustedText
-from models.port import JudgeDatum, JudgeTask, ModelError, Vector
-from observability.tracing import LangfuseProject, trace_openai
+from models.port import TRACE_GROUP, TRACE_SESSION, JudgeDatum, JudgeTask, ModelError, Vector
+from observability.tracing import LangfuseProject, trace_attributes, trace_openai
 from primitives.result import Err, Ok, Result
 
 _LOG: Final = logging.getLogger(__name__)
@@ -103,6 +106,9 @@ class OpenAICompatibleModels:
         self._embed_model = embed_model
         self._flush = trace_openai(tracing) if tracing else None
         self._trace: dict[str, Any] = {"langfuse_public_key": tracing.public_key} if tracing else {}
+        self._attributes: Callable[..., AbstractContextManager[object]] = (
+            trace_attributes if tracing else lambda **_: nullcontext()
+        )
         self._client = _InTime(timeout_seconds, base_url=base_url, api_key=api_key.get_secret_value())
 
     async def aclose(self) -> None:
@@ -161,20 +167,22 @@ class OpenAICompatibleModels:
             **self._trace,
             "name": name,
             "metadata": {**task.about, "prompt_name": name, "prompt_version": version},
+            **_trace_id(task.about),
         }
-        reply = await self._ask(
-            "judge",
-            lambda: self._client.chat.completions.create(
-                model=self._judge_model,
-                messages=messages,
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {"name": task.answer.__name__, "schema": schema, "strict": True},
-                },
-                **trace,
-            ),
-            ChatCompletion,
-        )
+        with self._attributes(session_id=task.about.get(TRACE_SESSION), tags=(name,)):
+            reply = await self._ask(
+                "judge",
+                lambda: self._client.chat.completions.create(
+                    model=self._judge_model,
+                    messages=messages,
+                    response_format={
+                        "type": "json_schema",
+                        "json_schema": {"name": task.answer.__name__, "schema": schema, "strict": True},
+                    },
+                    **trace,
+                ),
+                ChatCompletion,
+            )
         match reply:
             case Ok(value=answer):
                 return _answer(answer, task.answer)
@@ -317,6 +325,15 @@ def _retry(unfit: _Unfit) -> str:
         f"{unfit.problem}\n"
         "Reply again with only that JSON object, matching the schema in the instructions: no prose, no code fence."
     )
+
+
+def _trace_id(about: Mapping[str, str]) -> dict[str, str]:
+    """The trace ``about`` names (``port.TRACE_GROUP``), as Langfuse takes it: 32 lowercase hex digits. A group that is
+    not a UUID is left out, and the call gets a trace of its own."""
+    if (group := about.get(TRACE_GROUP)) is not None:
+        with contextlib.suppress(ValueError):
+            return {"trace_id": UUID(group).hex}
+    return {}
 
 
 def _instructions(prompt: str, schema: dict[str, object]) -> str:

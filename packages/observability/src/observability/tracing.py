@@ -6,7 +6,8 @@ evaluations can grade what the judge saw and said (the README says so). The vari
 names and carry no service prefix: every service of an install traces to one project."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Literal, Self, final
 
@@ -67,6 +68,15 @@ def trace_openai(project: LangfuseProject) -> Callable[[], None]:
     return Langfuse(
         base_url=project.host, public_key=project.public_key, secret_key=project.secret_key.get_secret_value()
     ).shutdown
+
+
+def trace_attributes(*, session_id: str | None, tags: Sequence[str]) -> AbstractContextManager[object]:
+    """The session and tags of the traces of the calls made inside it (Langfuse's ``propagate_attributes``: the
+    drop-in passes a ``session_id`` or ``tags`` argument on to the endpoint, which refuses it). Only with tracing on:
+    the import replaces the OpenAI client's methods, like ``trace_openai``'s."""
+    from langfuse import propagate_attributes
+
+    return propagate_attributes(session_id=session_id, tags=list(tags))
 
 
 def _holds_no_reply(record: logging.LogRecord) -> bool:

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Literal
@@ -15,6 +15,7 @@ from uuid import UUID
 
 import pytest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from opentelemetry.proto.common.v1.common_pb2 import AnyValue
 from prometheus_client import REGISTRY
 from pydantic import BaseModel, ConfigDict, SecretStr
 
@@ -22,7 +23,7 @@ from checked_line.line import CheckedLine, check_line
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
 from models.openai_compatible import OpenAICompatibleModels
-from models.port import JudgeTask, ModelError, ModelPort, PromptRef
+from models.port import TRACE_GROUP, TRACE_SESSION, JudgeTask, ModelError, ModelPort, PromptRef
 from observability.tracing import LangfuseProject
 from primitives.result import Err, Ok
 
@@ -96,7 +97,11 @@ def stub() -> Iterator[Stub]:
             for resource in request.resource_spans:
                 for scope in resource.scope_spans:
                     state.spans.extend(
-                        {"name": span.name, **{each.key: each.value.string_value for each in span.attributes}}
+                        {
+                            "name": span.name,
+                            "trace_id": span.trace_id.hex(),
+                            **{each.key: _text(each.value) for each in span.attributes},
+                        }
                         for span in scope.spans
                     )
             self.send_response(200)
@@ -113,6 +118,13 @@ def stub() -> Iterator[Stub]:
     state.hang.set()
     server.shutdown()
     server.server_close()
+
+
+def _text(value: AnyValue) -> str:
+    """A span attribute as text: a list of strings (a trace's tags) as its JSON."""
+    if value.HasField("array_value"):
+        return json.dumps([each.string_value for each in value.array_value.values])
+    return value.string_value
 
 
 def adapter(url: str, *, traced: bool = False, timeout_seconds: float = 10) -> OpenAICompatibleModels:
@@ -422,6 +434,32 @@ async def test_a_trace_holds_the_prompt_the_ids_and_the_texts(models: OpenAIComp
     assert json.loads(data["content"])["title"] == TITLE
     assert json.loads(judged["langfuse.observation.output"])["content"] == GOOD
     assert "an embedded text" in embedded["langfuse.observation.input"]
+
+
+@pytest.mark.parametrize("models", ["langfuse"], indirect=True)
+async def test_one_decisions_calls_share_a_trace_and_an_items_a_session(
+    models: OpenAICompatibleModels, stub: Stub
+) -> None:
+    """``TRACE_GROUP`` names the trace (a placement and the words it asks for read as one), ``TRACE_SESSION`` the
+    session (every placement of one item), and each call is tagged with its prompt, for an evaluator's filter."""
+    group = UUID(int=7)
+    stub.body = reply(GOOD)
+    for prompt in ("place", "headline"):
+        task = replace(
+            TASK,
+            prompt=PromptRef(name=prompt, version="1", text="Which story is it?"),
+            about={TRACE_GROUP: str(group), TRACE_SESSION: "item-1"},
+        )
+        await models.judge(task)
+    await models.judge(replace(TASK, about={TRACE_GROUP: "not-a-uuid"}))
+    await models.aclose()
+
+    placed, told, alone = stub.spans
+    assert placed["trace_id"] == told["trace_id"] == group.hex
+    assert alone["trace_id"] != group.hex
+    assert placed["session.id"] == told["session.id"] == "item-1"
+    assert json.loads(placed["langfuse.trace.tags"]) == ["place"]
+    assert json.loads(told["langfuse.trace.tags"]) == ["headline"]
 
 
 def test_without_tracing_the_client_is_the_plain_one() -> None:

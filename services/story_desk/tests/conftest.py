@@ -104,6 +104,7 @@ class Models:
     embedded: list[str] = field(default_factory=list)
     placed: list[JudgeTask[BaseModel]] = field(default_factory=list)
     told: list[dict[str, JudgeDatum]] = field(default_factory=list)
+    told_about: list[dict[str, str]] = field(default_factory=list)
     _axes: dict[str, int] = field(default_factory=dict)
 
     async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]:
@@ -125,6 +126,7 @@ class Models:
             answer = PlaceAnswer(answer=self.verdict(dict(task.data)))
         else:
             self.told.append(dict(task.data))
+            self.told_about.append(dict(task.about))
             title = cast("UntrustedText", task.data["title_1"]).untrusted_str().split(" | ")[0]
             said = () if "text" not in task.data else (UntrustedText(f"About {title}"),)
             answer = HeadlineAnswer(headline=UntrustedText(title), opening=said, key_points=())
