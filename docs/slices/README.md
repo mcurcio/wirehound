@@ -92,22 +92,22 @@ the prompt is `headline.v2.md`; the feed's format is 4.
 ## After the richer entry: a synthetic story
 
 Each story becomes one account written from every article in it, with every distinct picture of all of them, and
-changes only when an article adds a fact, corrects one, or shows a new picture. Articles are read by a headless
-browser into a raw layer; each article gets a digest of its facts; the story is synthesized from the digests.
+changes only when an article adds, corrects, contradicts or retracts a fact, or shows a new picture; two stories found to
+be the same news merge at once. 2.0.0 (this pull request) freezes the contracts and keeps telling from the lead; each
+slice after it is a minor release behind a flag, so every release is deployable.
 
-| Slice | What it delivers | Packages | After | Runs beside |
+**The rule every slice keeps:** each layer reacts only to the events of the layer below it, in order, and holds its
+own record in its own database; Kafka topics are change streams with a stated horizon (owner, 2026-12-20).
+
+| Slice | What it delivers | Release | After | Runs beside |
 |---|---|---|---|---|
-| [RS5](RS5-tracer.md) | Tracer: three articles to one synthetic story, through `articles`, `digests` and `stories` | all (the tracer exception) | the interfaces commit | — |
-| [RS6](RS6-reader.md) | The browser Reader and the raw layer (`news.article.read.v1`) | `fetcher`, `sourcing` | RS5 | RS9 |
-| [RS7](RS7-digests.md) | Each article's checked facts (`news.article.digest.v1`); `ItemEvidence` retired | `story_desk`, `sourcing` (stops sending `ItemEvidence`) | RS6 | RS9 |
-| [RS8](RS8-synthesis.md) | Synthesis from every member, the change gate, pictures from all, `StoryGone` | `story_desk` | RS7 | RS9 |
-| [RS9](RS9-entry.md) | The entry: every picture with its carriers, backing, a quiet member changes nothing new; the docs | `consumer_api`, docs | RS5 | RS6, RS7, RS8 |
+| [RS5](RS5-evented-foundation.md) | Outbox, ordered state, `ticks` and `fetches`, the Digest desk as a service, raw layer at `reader="http"`, the flags; no visible change | 2.1.0 | 2.0.0 | — |
+| [RS6](RS6-pictures-and-entry.md) | Pictures from every member, quiet joins through `revision`, the entry with carriers | 2.2.0 | RS5 | RS7, RS9 |
+| [RS7](RS7-digests.md) | The Digest desk: verified facts, a model per role, evals in CI | 2.3.0 | RS5 | RS6, RS9 |
+| [RS8](RS8-synthesis-and-merges.md) | Ledger, gate, synthesis behind TELLING=synthetic, immediate merges | 2.4.0 | RS6, RS7 | RS9 |
+| [RS9](RS9-browser-reader.md) | The browser Reader, switched on per install once its fence is in place | any | RS5 | RS6, RS7, RS8 |
 
-**Order:** RS5 alone; then RS6 and RS9 side by side; RS7 after RS6 (it reads the raw layer RS6 fills, and Sourcing
-stops sending `ItemEvidence` only once Story desk no longer reads it); RS8 after RS7.
-
-RS1's single picture is superseded by RS6's body; RS2's words stay as the shape of the summary; RS3's first readable
-lead stays for the link only. The owner's answers behind this (2026-12-19): the story is synthetic and changes only
-when its inputs change enough; pictures come from all sources; the raw layer is read by a browser of wirehound's own; a
-member that repeats what is known joins quietly.
-
+The owner's answers behind this (2026-12-19 and 20): the story is synthetic and changes only when its inputs change
+enough; pictures come from all sources; articles are read by a browser of wirehound's own, honouring robots.txt; a
+member that repeats what is known joins quietly; each service's database is the record; duplicate stories merge as
+soon as they are found to be the same.
