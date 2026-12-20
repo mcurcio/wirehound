@@ -177,6 +177,39 @@ def test_prune_replies_needs_an_age(days: list[str]) -> None:
     assert stopped.value.code == 2
 
 
+def test_republish_puts_the_held_articles_in_the_outbox(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with fresh_database() as url:
+        monkeypatch.setenv("SOURCING_DATABASE_URL", url.get_secret_value())
+        assert launcher.main(["migrate", "sourcing"]) == 0
+        with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
+            for name, age in (("a", 1), ("b", 30)):
+                connection.execute(
+                    "INSERT INTO items (item_id, link, source_id, publisher, created_at, created_by, updated_at,"
+                    " updated_by) VALUES (%s, %s, 'feed', 'example.com', now(), 't', now(), 't')",
+                    (name * 64, f"https://example.com/{name}"),
+                )
+                connection.execute(
+                    "INSERT INTO evidence (item_id, revision, title, text, readable, image, refuses, title_since,"
+                    " source_titles, created_at, created_by, updated_at, updated_by)"
+                    " VALUES (%s, 2, 'A title', 'A line.', true, NULL, '[]', 1, '[]', now(), 't',"
+                    " now() - make_interval(days => %s), 't')",
+                    (name * 64, age),
+                )
+        assert launcher.main(["republish", "sourcing", "--layer", "articles", "--since", "2000-01-01T00:00Z"]) == 0
+        with psycopg.connect(url.get_secret_value().replace("+psycopg", "")) as connection:
+            assert connection.execute("SELECT count(*) FROM outbox").fetchone() == (2,)
+    assert capsys.readouterr().out == "sourcing: 2 articles put in the outbox; the next ticks send them\n"
+
+
+@pytest.mark.parametrize("since", [[], ["--since", "2026-12-20T09:00"], ["--since", "yesterday"]])
+def test_republish_needs_a_time_with_its_offset(since: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main(["republish", "sourcing", "--layer", "articles", *since])
+    assert stopped.value.code == 2
+
+
 def test_migrate_needs_its_database(capsys: pytest.CaptureFixture[str]) -> None:
     assert launcher.main(["migrate", "story-desk"]) == 1
     assert "STORY_DESK_DATABASE_URL: " in capsys.readouterr().err

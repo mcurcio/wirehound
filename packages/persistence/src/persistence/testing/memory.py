@@ -21,7 +21,7 @@ from typing import Final, Protocol, cast, final
 from uuid import UUID
 
 from contracts.ids import EventId
-from contracts.protocol import RenderedReply
+from contracts.protocol import OutgoingEvent, RenderedReply
 from persistence.ports import (
     Actor,
     Parked,
@@ -303,6 +303,27 @@ class InMemoryWaitingWork:
 
     async def done(self, subject: str) -> None:
         self._waiting.delete(subject)
+
+
+_OUTBOX: Final = Table[EventId, OutgoingEvent]("outbox")
+
+
+class InMemoryOutbox:
+    """Satisfies ``persistence.ports.Outbox``."""
+
+    def __init__(self, transaction: MemoryTransaction) -> None:
+        self._events = transaction.rows(_OUTBOX)
+
+    async def put(self, events: Sequence[OutgoingEvent]) -> None:
+        for event in events:
+            if self._events.get(event.envelope.id) is None:
+                self._events.put(event.envelope.id, event)
+
+    async def take(self, limit: int) -> Sequence[OutgoingEvent]:
+        oldest = sorted(self._events.items(), key=lambda each: each[0])[:limit]
+        for event_id, _ in oldest:
+            self._events.delete(event_id)
+        return tuple(held.row for _, held in oldest)
 
 
 class Versioned(Protocol):

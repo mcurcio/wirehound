@@ -37,9 +37,15 @@ from sourcing.ports import (
 _LOG: Final = logging.getLogger(__name__)
 
 
+OUTBOX_BATCH: Final = 200
+"""Owed events a tick sends at most (placeholder): a republish of thousands of articles goes out over minutes, so one
+reply stays well inside the hop's call timeout and the broker's request size."""
+
+
 class TickHandler:
-    """No outside call: one ``ReadDue`` per source with no read recorded for its current period. The period is the
-    clock's, not the tick's slot, so a backlog of ticks asks for one read and a missed tick skips none."""
+    """No outside call: one ``ReadDue`` per source with no read recorded for its current period, then up to
+    :data:`OUTBOX_BATCH` of the events the outbox holds, oldest first. The period is the clock's, not the tick's slot,
+    so a backlog of ticks asks for one read and a missed tick skips none."""
 
     def __init__(self, sources: SourceList, emitter: Emitter, clock: Clock) -> None:
         self._sources = sources
@@ -56,7 +62,8 @@ class TickHandler:
             for source in self._sources.all()
         ]
         due = [read for read in reads if await scope.reads.status(read.read_id) == "new"]
-        return Applied(emit=tuple(self._emitter.emit(read, cause=event) for read in due))
+        owed = await scope.outbox.take(OUTBOX_BATCH)
+        return Applied(emit=(*(self._emitter.emit(read, cause=event) for read in due), *owed))
 
 
 @final

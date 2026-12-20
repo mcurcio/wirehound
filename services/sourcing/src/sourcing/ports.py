@@ -2,13 +2,14 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal, Protocol, final
 
 from checked_line.link import CheckedLink
 from contracts.ids import Host, ItemId, ReadId, SourceId
 from contracts.internal.events import ItemSeen
 from contracts.internal.fetch import FetchError, FetchRequest, FetchResult
-from persistence.ports import TransactionScope, WaitingWork
+from persistence.ports import Outbox, TransactionScope, WaitingWork
 from primitives.result import Result
 from sourcing.domain.items import EntryRefusal, Evidence, PageSaid
 from sourcing.domain.sources import SourceConfig
@@ -64,6 +65,16 @@ class StoredItem:
     publisher: Host
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class HeldArticle:
+    """An item with the evidence held for it, and when that evidence was saved."""
+
+    item: StoredItem
+    evidence: Evidence
+    saved_at: datetime
+
+
 class ItemRepository(Protocol):
     async def find(self, item_id: ItemId) -> StoredItem | None:
         """``None`` for an item not held, or held with a link that no longer passes its check (logged, counted)."""
@@ -85,6 +96,11 @@ class ItemRepository(Protocol):
         item's sightings; ``None``: the address says nothing different."""
         ...
 
+    async def held_articles(self, *, since: datetime, after: ItemId | None, limit: int) -> Sequence[HeldArticle]:
+        """At most ``limit`` items whose evidence was saved at or after ``since``, in item id order, from the first
+        after ``after``. An item whose stored link no longer passes its check is left out (logged, counted)."""
+        ...
+
 
 class SourcingScope(TransactionScope, Protocol):
     @property
@@ -95,3 +111,6 @@ class SourcingScope(TransactionScope, Protocol):
 
     @property
     def waiting(self) -> WaitingWork: ...
+
+    @property
+    def outbox(self) -> Outbox: ...

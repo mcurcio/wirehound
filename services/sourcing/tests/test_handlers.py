@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -53,12 +53,13 @@ from contracts.protocol import EventPayload
 from events.emitter import Emitter
 from events.handler import Route
 from events.intake import Intake
-from persistence.ports import Actor, EventCause, StoredReplies, UnitOfWork, WaitingWork
+from persistence.ports import Actor, EventCause, Outbox, StoredReplies, UnitOfWork, WaitingWork
 from persistence.sqlalchemy.database import Database, connect
 from persistence.sqlalchemy.migrations import upgrade_to_head
 from persistence.sqlalchemy.uow import SqlUnitOfWork
 from persistence.testing.memory import (
     _WAITING,
+    InMemoryOutbox,
     InMemoryStoredReplies,
     InMemoryUnitOfWork,
     InMemoryWaitingWork,
@@ -73,10 +74,11 @@ from primitives.result import Err, Ok, Result
 from sourcing.adapters.repositories import SqlSourcingScope
 from sourcing.adapters.source_file import FileSourceList
 from sourcing.adapters.tables import EvidenceRow, ItemRow, ReadRow, SightingRow
-from sourcing.app.handlers import FetchDueHandler, ReadDueHandler, TickHandler
+from sourcing.app.handlers import OUTBOX_BATCH, FetchDueHandler, ReadDueHandler, TickHandler
+from sourcing.app.republish import republish_articles
 from sourcing.domain.items import MAX_TEXT_BYTES, Called, Evidence, PageSaid, revision_of
 from sourcing.domain.sources import SourceConfig, next_read_of, period_of, read_id_of
-from sourcing.ports import ReadFailed, ReadSucceeded, SourcingScope, StoredItem
+from sourcing.ports import HeldArticle, ReadFailed, ReadSucceeded, SourcingScope, StoredItem
 
 pytestmark = pytest.mark.anyio
 
@@ -183,6 +185,21 @@ class MemoryItems:
             self._evidence.put(item_id, new)
         return new
 
+    async def held_articles(self, *, since: datetime, after: ItemId | None, limit: int) -> Sequence[HeldArticle]:
+        held = sorted(
+            (
+                (item_id, stamped)
+                for item_id, stamped in self._evidence.items()
+                if stamped.updated_at >= since and (after is None or item_id > after)
+            ),
+            key=lambda each: each[0],
+        )
+        return [
+            HeldArticle(item=item, evidence=stamped.row, saved_at=stamped.updated_at)
+            for item_id, stamped in held[:limit]
+            if (item := self._items.get(item_id)) is not None
+        ]
+
 
 class MemoryScope:
     def __init__(self, transaction: MemoryTransaction) -> None:
@@ -190,6 +207,7 @@ class MemoryScope:
         self._reads = MemoryReads(transaction)
         self._items = MemoryItems(transaction)
         self._waiting = InMemoryWaitingWork(transaction, max_attempts=MAX_ATTEMPTS)
+        self._outbox = InMemoryOutbox(transaction)
 
     @property
     def replies(self) -> StoredReplies:
@@ -206,6 +224,10 @@ class MemoryScope:
     @property
     def waiting(self) -> WaitingWork:
         return self._waiting
+
+    @property
+    def outbox(self) -> Outbox:
+        return self._outbox
 
 
 class FakeFetcher:
@@ -1016,3 +1038,39 @@ async def test_two_reads_with_the_same_news_in_another_order_both_go_through(dat
     told = [await read for read in reads]
     assert [[each.link for each in payloads if isinstance(each, ItemSeen)] for payloads in told] == [[A, B], [B, A]]
     assert sum(isinstance(each, FetchDue) for payloads in told for each in payloads) == 2
+
+
+async def test_a_republish_goes_out_with_the_next_ticks_once_in_item_order(app: App) -> None:
+    """RS5b: the raw layer again from Sourcing's records, through the outbox; nothing is emitted by the command."""
+    app.fetcher.listing = entries(A, B)
+    fetches = [each for each in await app.deliver(read_at(3)) if isinstance(each, FetchDue)]
+    app.fetcher.page = page("the article")
+    sent = [each for fetch in fetches for each in await app.deliver(fetch) if isinstance(each, ArticleRendered)]
+
+    republished = await republish_articles(app.units, Emitter("sourcing", app.clock), since=NOW - timedelta(days=1))
+
+    app.use()  # no source is due: what the tick sends is the outbox alone
+    tick = Tick(slot=SLOT + timedelta(minutes=1))
+    replayed = await app.deliver(tick)
+    assert republished == len(replayed) == 2
+
+    def said(article: EventPayload) -> tuple[object, ...]:
+        """What a replay keeps: the page's own facts of that reading (where it ended, its language) are not stored."""
+        assert isinstance(article, ArticleRendered)
+        return (article.item_id, article.seq, article.revision, article.title, article.body, article.rules)
+
+    assert [said(each) for each in replayed] == [said(each) for each in sorted(sent, key=lambda each: each.item_id)]
+    assert await app.deliver(Tick(slot=SLOT + timedelta(minutes=2))) == [], "each goes out once"
+
+
+async def test_a_tick_sends_the_outbox_after_its_reads_and_at_most_a_batch(app: App) -> None:
+    emitter = Emitter("sourcing", app.clock)
+    owed = [emitter.emit_for_command(Tick(slot=SLOT + timedelta(minutes=n))) for n in range(OUTBOX_BATCH + 1)]
+    await app.units.run(ACTOR, lambda scope: scope.outbox.put(owed))
+    app.use(REPOS)
+    app.clock.advance(timedelta(minutes=20))
+    first = await app.deliver(Tick(slot=SLOT + timedelta(minutes=20)))
+    assert first[0] == read_at(3)
+    assert first[1:] == [each.envelope.data for each in owed[:OUTBOX_BATCH]]
+    assert await app.deliver(read_at(3)) is not None
+    assert await app.deliver(Tick(slot=SLOT + timedelta(minutes=21))) == [owed[-1].envelope.data]
