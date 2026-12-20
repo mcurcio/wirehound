@@ -1,35 +1,35 @@
-# RS7 · Digests: each article's facts
+# RS7 · The Digest desk: each article's verified facts
 
-**Delivers:** Story desk reads `articles` and makes one `ArticleDigest` per article revision: the article's facts in
-checked lines, each checked against the passages it names. `ItemEvidence` is retired.
+**Delivers:** the Digest desk reads `articles` and makes one `ArticleDigest` per article revision: facts with kind,
+stance, attribution, time and figures, each verified against its passages. Stories are still told from the lead.
+Release 2.3.0.
 
-**After:** RS6. **Beside:** RS9. **Before:** RS8. **Packages:** `story_desk`, the retirement in `contracts`
-(`ItemEvidence` moves to `RetiredEventType`: the one contracts edit after the interfaces commit), `sourcing` (stops
-sending it).
-
-## Owns
-
-`services/story_desk/src/story_desk/{domain/digest.py,app/digesting.py,prompts/digest.v1.md}`, its tests, the
-handler registration for `news.article.read.v1`, the graded and red-team sets for digests; the retirement above.
+**After:** RS5. **Beside:** RS6, RS9. **Packages:** `digest_desk` (new service, same image), `models` (a role per
+task), evals.
 
 ## The rules
 
-**Placement reads the raw layer.** The sameness judge reads the passages joined, cut at 12,000 characters, as it read
-`ItemEvidence.text`: placement does not change.
+**Chunks.** Passages are digested in chunks keyed by their hash: a new revision re-digests only changed chunks, and
+facts of unchanged chunks keep their ids.
 
-**The digest model** (tool-less, prompt `digest.v1.md`) is given the passages, numbered by their body index, and
-answers facts: a sentence, a kind, the passage indexes. Each sentence goes through `check_line(pruned(...))`; a
-refused one is left out. **The passage check:** a fact is kept only when its words are supported by the passages it
-names (embedding similarity at least 0.75, placeholder, to the best of them, and every number in the fact appears in
-them). No digest from a page whose rules refuse a snippet (`withheld="preview-rules"`) or that was not read
-(`"unreadable"`).
+**Verification, in order:** code checks (every passage index exists, a quote is an exact substring of a named
+passage, every figure's value appears in its passages); entailment by a model of another family (qwen-local), batched;
+the line filter (`check_line(pruned(...))`). A fact that fails any step is dropped. Preview rules with no snippet, an
+unreadable page or a `partial` one give a withheld digest.
+
+**Models.** Each role (digest, verify) has its own pinned model, recorded in `made_by`. wirehound's LiteLLM key gets a
+request-count limit and an alert at 70%; a rate-limited call defers the work, never fails it.
+
+**Evals in CI** on any prompt or pin change, and nightly against the live alias: unsupported facts at most 2%, figure
+errors 0, an injected line in wirehound's own voice 0.
 
 ## Green when
 
 | # | Criterion | Mutation probe |
 |---|---|---|
-| 1 | A fact whose number is not in its passages is dropped | skip the number check: the test fails |
-| 2 | A fact naming a passage that does not exist is dropped | — |
-| 3 | The injected line in the red-team article yields no fact | drop `pruned`: a red-team case fails |
-| 4 | `nosnippet` gives a withheld digest with no facts | ignore `rules`: the test fails |
-| 5 | A second identical `ArticleRead` makes no second model call | — |
+| 1 | A fact whose figure is not in its passages is dropped | skip the figure check |
+| 2 | A paraphrased "quote" is dropped | compare quotes loosely |
+| 3 | A negated fact ("did not close") fails entailment against "closed" | skip entailment |
+| 4 | An injected instruction line yields no fact | drop `pruned` |
+| 5 | A revision that changes one passage re-digests one chunk, and other fact ids stay | re-digest all |
+| 6 | A rate-limited model call defers the digest to a later tick | treat it as a failure |
