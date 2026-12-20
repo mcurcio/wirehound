@@ -91,6 +91,10 @@ class StoryRow(StoryDeskBase, AuditMixin):
 
     story_id: Mapped[UUID] = mapped_column(primary_key=True)
     version: Mapped[int] = mapped_column(BigInteger)
+    """What is told (``StoryChanged.version``)."""
+    revision: Mapped[int] = mapped_column(BigInteger)
+    """Every record (``StoryChanged.revision``): what a save is made over."""
+    told_at: Mapped[datetime]
     follows: Mapped[UUID | None]
     description: Mapped[dict[str, Any]] = mapped_column(JSONB)
     """``sameness.readings.StoryDescription``, as the judge wrote it."""
@@ -102,7 +106,7 @@ class StoryRow(StoryDeskBase, AuditMixin):
     lead: Mapped[dict[str, Any]] = mapped_column(JSONB)
     """``contracts.published.Lead``."""
     pictures: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
-    """``contracts.published.StoryPicture`` each, as sent, in order."""
+    """``contracts.published.StoryPicture`` each, as sent, in order: every member's, folded by address."""
     lead_item_id: Mapped[str]
     first_seen: Mapped[datetime]
     last_seen: Mapped[datetime]

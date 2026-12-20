@@ -31,3 +31,15 @@ all escaped; each key point followed by its support. The README gains "Layers an
 | 3 | A quiet member never reorders pictures | re-sort on each record: the order test fails |
 | 4 | A caption with markup is shown escaped | drop the escape: the test fails |
 | 5 | `StoryGone` removes the entry | — |
+
+## As built
+
+- Until RS9, Story desk sees one picture per member: the preview picture its `ItemEvidence` names, with no size,
+  caption or credit (the http reader finds none). The fold, the order and the carriers work on any number; RS9 feeds
+  them each body picture with its size and fingerprint (`story_desk.domain.pictures.Offer`).
+- The shown instance is the largest carrier known so far; with no sizes, the first carrier's.
+- A member read again replaces what it showed: a picture it alone carried leaves the story (a told change).
+- Consumer API keeps each `StoryGone` (`gone_stories`), so an older `StoryChanged` that arrives late does not bring
+  the story back; a later one does (the highest revision wins).
+- Key points show their support as "several sources", "one source", "disputed" or "superseded".
+

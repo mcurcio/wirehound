@@ -270,8 +270,8 @@ async def test_the_record_names_the_descriptions_the_judge_was_shown(
     async def rewrite(scope: Any) -> None:  # as a later guide may rewrite a description
         story = await scope.stories.get(founded.story_id)
         description = story.description.model_copy(update={"happening": UntrustedText("Something else happened")})
-        moved = replace(story, description=description, version=next_version(story.version, kit.now))
-        assert await scope.stories.save(moved, over=story.version) == "saved"
+        moved = replace(story, description=description, revision=next_version(story.revision, kit.now))
+        assert await scope.stories.save(moved, over=story.revision) == "saved"
 
     await desk.look(rewrite)
     joined = await _commit(desk, kit, decision)
@@ -303,7 +303,9 @@ def _the_only_story(kit: "Kit") -> Callable[[dict[str, JudgeDatum]], SameAnswer 
     return same
 
 
-async def test_a_founded_storys_words_and_picture_stay_when_its_lead_is_read_again(desk: "Desk", kit: "Kit") -> None:
+async def test_a_founded_storys_words_and_picture_stay_when_its_lead_is_read_again_and_its_record_is_quiet(
+    desk: "Desk", kit: "Kit"
+) -> None:
     item = kit.seen("one")
     (founded,) = await desk.told(item, kit.evidence("one", "Tarnfield CLI 1.8 released", text="It is out.", image="1"))
     assert _image(founded) == kit.picture("1")
@@ -311,8 +313,10 @@ async def test_a_founded_storys_words_and_picture_stay_when_its_lead_is_read_aga
     assert founded.lead.readable
 
     desk.models.verdict = _the_only_story(kit)
-    again = kit.evidence("one", "Tarnfield CLI 1.8 released", revision=2, text="It is out, with notes.", image="2")
-    assert await desk.take(again) == [], "nothing a reader sees has changed"
+    again = kit.evidence("one", "Tarnfield CLI 1.8 released", revision=2, text="It is out, with notes.", image="1")
+    (quiet,) = await desk.take(again)
+    assert (quiet.version, quiet.told_at, quiet.pictures) == (founded.version, founded.told_at, founded.pictures)
+    assert quiet.revision > founded.revision, "a new record: the member is at its new revision"
     story = await desk.story_of(item.item_id)
     assert story is not None
     assert [member.revision for member in story.members] == [2]
@@ -358,8 +362,8 @@ async def test_a_decision_with_words_is_stale_once_its_story_got_its_words_elsew
     async def told_elsewhere(scope: Any) -> None:  # as another revision giving it its words would
         story = await scope.stories.get(founded.story_id)
         telling = replace(story.telling, lead=story.telling.lead.model_copy(update={"readable": True}))
-        moved = replace(story, telling=telling, version=next_version(story.version, kit.now))
-        assert await scope.stories.save(moved, over=story.version) == "saved"
+        moved = replace(story, telling=telling, revision=next_version(story.revision, kit.now))
+        assert await scope.stories.save(moved, over=story.revision) == "saved"
 
     await desk.look(told_elsewhere)
     stale = await _commit(desk, kit, decision)
@@ -411,6 +415,21 @@ async def test_a_story_whose_lead_cannot_be_read_takes_its_words_from_the_first_
     assert told.summary == Summary(opening=(CitedLine(line=_line("About Quay ships Harbor DB 3.1")),))
     assert [member.item_id for member in told.members] == [founded.lead_item_id, joiner.item_id], "still a report"
     assert await _lead_vector(database, founded.story_id) != before, "the finder holds the new lead's vector"
+
+
+async def test_a_member_showing_a_known_picture_joins_quietly(desk: "Desk", kit: "Kit") -> None:
+    """RS6 criterion 1 through the desk: one more member and carrier, the same told version."""
+    founded = await _founded_unreadable(desk, kit)
+    (told,) = await desk.told(
+        kit.seen("two"), kit.evidence("two", "Quay ships Harbor DB 3.1", text="Quay text", image="quay")
+    )
+    (quiet,) = await desk.told(_elsewhere("three", kit), kit.evidence("three", "Harbor 3.1 is out", image="quay"))
+    assert quiet.story_id == founded.story_id
+    assert (quiet.version, quiet.told_at, quiet.headline) == (told.version, told.told_at, told.headline)
+    assert quiet.revision > told.revision
+    assert quiet.member_count == 3
+    (picture,) = quiet.pictures
+    assert [carrier.publisher for carrier in picture.carried_by] == [Host("example.com"), Host("elsewhere.example")]
 
 
 async def test_once_its_lead_can_be_read_a_later_readable_item_joins_without_changing_the_words(

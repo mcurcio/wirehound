@@ -1,8 +1,9 @@
 """Story desk's event handlers. Every event brings a half of its item (a sighting or evidence), which is held. Then at
 most one item revision is placed: the event's own when it is ready, else the one that has waited longest
 (``waiting.oldest(ANY_ITEM_EVENT)``; never on the event's last round). ``prepare`` runs ``Placing.decide`` with no
-transaction open; ``apply`` holds the half, runs ``Placing.commit`` and emits ``StoryChanged`` for each story a reader
-sees changed. A held member sighted again moves its stories' ``last_seen`` and is not published (unchanged from S2)."""
+transaction open; ``apply`` holds the half, runs ``Placing.commit`` and emits ``StoryChanged`` for each story whose
+record changed, told anew or quietly. A held member sighted again moves its stories' ``last_seen`` and is not published
+(unchanged from S2)."""
 
 from datetime import datetime
 from typing import final
@@ -86,7 +87,7 @@ class _Desk:
             if story is None:  # it has a member, so it is held: with a headline or link no reader may see any more
                 return
             moved = sighted(story, seen, now=self._clock.now())
-            if moved == story or await scope.stories.save(moved, over=story.version) == "saved":
+            if moved == story or await scope.stories.save(moved, over=story.revision) == "saved":
                 return
             # Another transaction has just committed a change of it: what is read next includes that.
 

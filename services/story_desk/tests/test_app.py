@@ -178,9 +178,10 @@ _STORY_HELD = (
 
 async def test_what_a_story_and_held_evidence_said_before_is_read_in_the_new_shape(tmp_path: Path) -> None:
     """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
-    back), and evidence held before has no picture and refuses nothing."""
+    back), and evidence held before has no picture and refuses nothing. Revision 0004: a story held before was told
+    at its version, which is its revision too."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*"))
     item = ItemId("ab" * 32)
     lead = Lead(url=_checked(check_link("https://example.com/a")), publisher=Host("example.com"), readable=True)
     reading = ReportReading(titles=(UntrustedText("A title"),), text=None, readable=False, seen=NOW)
@@ -226,5 +227,6 @@ async def test_what_a_story_and_held_evidence_said_before_is_read_in_the_new_sha
         opening=tuple(CitedLine(line=_checked(check_line(UntrustedText(each)))) for each in lines)
     )
     assert untold.telling.words.summary is None
+    assert (told.version, told.revision, told.told_at) == (1, 1, datetime(1970, 1, 1, 0, 0, 0, 1000, tzinfo=UTC))
     assert ready is not None
     assert (ready.evidence.image, ready.evidence.refuses) == (None, ())

@@ -124,7 +124,7 @@ class StoryRepository(Protocol):
         ...
 
     async def save(self, story: Story, *, over: int | None) -> Literal["saved", "moved"]:
-        """Write ``story`` (its row, its members, its subject links) over the version it was read at, ``None`` for one
+        """Write ``story`` (its row, its members, its subject links) over the revision it was read at, ``None`` for one
         not held yet. ``moved``: another transaction has written it since, and nothing is changed."""
         ...
 
