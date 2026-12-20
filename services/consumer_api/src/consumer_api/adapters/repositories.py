@@ -4,14 +4,14 @@ from dataclasses import replace
 from typing import Final
 
 from pydantic import TypeAdapter
-from sqlalchemy import delete, select
+from sqlalchemy import delete, literal, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from checked_line.line import CheckedLine
 from consumer_api.adapters.tables import SHARED, GoneStoryRow, ViewStoryRow
 from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
-from consumer_api.ports import FeedPage
+from consumer_api.ports import FeedPage, Told
 from contracts.ids import StoryId
 from contracts.internal.events import StoryChanged, StoryGone
 from contracts.published import Lead, StoryPicture, Summary
@@ -61,6 +61,29 @@ class SqlView:
                 .execution_options(synchronize_session=False)
             )
         return written
+
+    async def told_after(self, after: Told, limit: int) -> tuple[ViewStory, ...]:
+        """Keyset by ``(told_at, story_id)``; ``in_feed`` stays in the domain, as for :meth:`feed`."""
+        later = (
+            select(ViewStoryRow)
+            .where(
+                tuple_(ViewStoryRow.told_at, ViewStoryRow.story_id)
+                > tuple_(literal(after.told_at), literal(after.story_id))
+            )
+            .order_by(ViewStoryRow.told_at, ViewStoryRow.story_id)
+        )
+        stories: list[ViewStory] = []
+        rows = await self._session.stream_scalars(later)
+        try:
+            async for row in rows:
+                story = _story(row, None)
+                if story is not None and in_feed(story):
+                    stories.append(story)
+                if len(stories) == limit:
+                    break
+        finally:
+            await rows.close()
+        return tuple(stories)
 
     async def feed(self, limit: int) -> FeedPage:
         """Reads rows until ``limit`` of them are ``in_feed``: that rule stays in the domain, never in a WHERE."""
