@@ -35,14 +35,15 @@ from consumer_api.adapters.repositories import SqlConsumerApiScope
 from consumer_api.adapters.tables import ConsumerApiBase, ViewStoryRow
 from consumer_api.app.feed import FeedDocument, FeedQuery, NotModified
 from consumer_api.app.handlers import StoryChangedHandler, StoryGoneHandler
+from consumer_api.app.stories import StoriesQuery, cursor_of, place_of, since
 from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
 from consumer_api.main import ConsumerApiSettings, create_app
-from consumer_api.ports import ConsumerApiScope, FeedPage
+from consumer_api.ports import ConsumerApiScope, FeedPage, Told
 from contracts.ids import ConsumerName, EventId, Host, ItemId, SourceId, StoryId
 from contracts.internal.events import Member, StoryChanged, StoryGone
 from contracts.protocol import Envelope
-from contracts.published import CitedLine, KeyPoint, Lead, Summary
+from contracts.published import CitedLine, KeyPoint, Lead, StoriesPage, Summary
 from events.handler import Applied
 from persistence.ports import Actor, EventCause, StoredReplies, UnitOfWork, UpsertResult
 from persistence.sqlalchemy.database import connect
@@ -95,6 +96,11 @@ class MemoryView:
             self._stories.delete(gone.story_id)
         return "applied"
 
+    async def told_after(self, after: Told, limit: int) -> tuple[ViewStory, ...]:
+        rows = [each.row for _, each in self._stories.items()]
+        later = sorted((row for row in rows if Told(row.told_at, row.story_id) > after and in_feed(row)), key=_place)
+        return tuple(later[:limit])
+
     async def feed(self, limit: int) -> FeedPage:
         rows = {story_id: each.row for story_id, each in self._stories.items()}
         held = [
@@ -103,6 +109,10 @@ class MemoryView:
             if in_feed(row)
         ]
         return FeedPage.of(sorted(held, key=lambda each: (each.first_seen, each.story_id), reverse=True)[:limit])
+
+
+def _place(story: ViewStory) -> Told:
+    return Told(story.told_at, story.story_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,7 +376,9 @@ def test_the_revisions_make_the_mapped_tables() -> None:
 
 async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path: Path) -> None:
     first = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*", "0005*", "0006*"))
+    shutil.copytree(
+        MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*", "0005*", "0006*", "0007*")
+    )
     held = changed(1, "Told before")
     with fresh_database() as url:
         upgrade_to_head(url, first)
@@ -387,7 +399,7 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
     """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
     back)."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*", "0006*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*", "0006*", "0007*"))
     said, silent = changed(1, "Said before"), changed(2, "Silent before")
     lines = ("What happened", "To whom", "When")
     with fresh_database() as url:
@@ -420,7 +432,7 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
 async def test_other_reports_stored_as_links_are_read_with_their_publishers(tmp_path: Path) -> None:
     """Revision 0004: each link becomes a report by its host, lower-case, without ``www.``; none stays none."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*", "0005*", "0006*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*", "0005*", "0006*", "0007*"))
     reported, alone = changed(1, "Reported widely"), changed(2, "Reported once")
     others = ("https://www.example.org/b?x=1", "https://news.example.net/c", "https://wwwexample.com/d")
     with fresh_database() as url:
@@ -493,6 +505,7 @@ async def test_a_wrong_login_gets_401(authorization: str | None) -> None:
         routes.install(
             app,
             query=FeedQuery(units, Titles()),
+            stories=StoriesQuery(units),
             directory=ConfiguredConsumers(CREDENTIALS),
             clock=ManualClock(NOW),
         )
@@ -508,8 +521,14 @@ async def test_a_database_down_is_503() -> None:
     database = MemoryDatabase(ManualClock(NOW))
     database.available = False
     app = FastAPI()
-    query = FeedQuery(InMemoryUnitOfWork(database, memory_scope), Titles())
-    routes.install(app, query=query, directory=ConfiguredConsumers(CREDENTIALS), clock=ManualClock(NOW))
+    units = InMemoryUnitOfWork(database, memory_scope)
+    routes.install(
+        app,
+        query=FeedQuery(units, Titles()),
+        stories=StoriesQuery(units),
+        directory=ConfiguredConsumers(CREDENTIALS),
+        clock=ManualClock(NOW),
+    )
     async with _client(app) as client:
         answer = await client.get("/feed.atom", auth=("a-reader", PASSWORD))
     assert answer.status_code == 503
@@ -561,3 +580,103 @@ async def test_the_app_takes_a_story_and_serves_it(tmp_path: Path) -> None:
     assert alive.status_code == 200
     (fetched,) = re.findall(r"^feed_last_fetched_timestamp_seconds (\S+)$", metrics, re.MULTILINE)
     assert float(fetched) > NOW.timestamp()
+
+
+# --- Delivery: GET /v1/stories (scope deliver)
+
+AGENT = Consumer(ConsumerName("an-agent"), "deliver")
+
+
+async def stories(units: UnitOfWork[ConsumerApiScope], after: Told, limit: int = 100) -> StoriesPage:
+    return await StoriesQuery(units).page(AGENT, after, limit)
+
+
+async def test_stories_come_in_the_order_they_were_told_a_page_at_a_time(units: UnitOfWork[ConsumerApiScope]) -> None:
+    await handle(units, changed(1, hours=3), changed(2, hours=1), changed(3, hours=2), changed(4, hours=2))
+    first = await stories(units, since(None), limit=3)
+    assert [each.story_id.int & 0xF for each in first.stories] == [2, 3, 4]
+    assert first.more
+    second = await stories(units, place_of(first.next), limit=3)
+    assert ([each.story_id.int & 0xF for each in second.stories], second.more) == ([1], False)
+    empty = await stories(units, place_of(second.next))
+    assert (empty.stories, empty.next, empty.more) == ((), second.next, False), "the place is kept"
+
+
+async def test_a_story_told_anew_comes_again_and_a_quiet_record_does_not(units: UnitOfWork[ConsumerApiScope]) -> None:
+    told = changed(1, "Told")
+    await handle(units, told)
+    read = await stories(units, since(None))
+    quiet = told.model_copy(update={"revision": 2, "member_count": 2})
+    await handle(units, quiet)
+    assert (await stories(units, place_of(read.next))).stories == ()
+    retold = changed(1, "Told anew", version=3, hours=4)
+    await handle(units, retold)
+    (again,) = (await stories(units, place_of(read.next))).stories
+    assert (again.headline, again.revision, again.told_at) == ("Told anew", 3, retold.told_at)
+
+
+async def test_since_starts_at_a_time(units: UnitOfWork[ConsumerApiScope]) -> None:
+    await handle(units, changed(1, hours=1), changed(2, hours=2))
+    page = await stories(units, since(NOW + timedelta(hours=2)))
+    assert [each.story_id for each in page.stories] == [changed(2).story_id]
+
+
+async def test_a_reported_story_holds_what_the_entry_shows(units: UnitOfWork[ConsumerApiScope]) -> None:
+    story = changed(1)
+    other = _member(2, "https://www.example.org/2", Host("example.org"))
+    grown = story.model_copy(update={"members": (*story.members, other), "member_count": 2})
+    await handle(units, grown)
+    (shown,) = (await stories(units, since(None))).stories
+    assert (shown.story_id, shown.headline, shown.lead, shown.first_seen) == (
+        story.story_id,
+        story.headline,
+        story.lead,
+        story.first_seen,
+    )
+    assert [(each.link, each.publisher) for each in shown.reported_by] == [(other.link, Host("example.org"))]
+
+
+async def test_only_a_deliver_credential_reads_stories() -> None:
+    async with in_memory() as units:
+        with pytest.raises(PermissionError):
+            await StoriesQuery(units).page(READER, since(None), 10)
+        with pytest.raises(ValueError, match="limit"):
+            await StoriesQuery(units).page(AGENT, since(None), 0)
+
+
+def test_a_cursor_reads_back_and_a_forged_one_is_refused() -> None:
+    place = Told(NOW, changed(7).story_id)
+    assert place_of(cursor_of(place)) == place
+    for forged in ("", "not-base64!", cursor_of(place)[:-3], "MjAyNnwx"):
+        with pytest.raises(ValueError, match="not a cursor"):
+            place_of(forged)
+
+
+async def test_the_route_serves_pages_and_refuses_what_it_cannot_read() -> None:
+    app = FastAPI()
+    async with in_memory() as units:
+        await handle(units, changed(1, hours=1), changed(2, hours=2))
+        routes.install(
+            app,
+            query=FeedQuery(units, Titles()),
+            stories=StoriesQuery(units),
+            directory=ConfiguredConsumers(CREDENTIALS),
+            clock=ManualClock(NOW),
+        )
+        auth = ("an-agent", PASSWORD)
+        async with _client(app) as client:
+            first = await client.get("/v1/stories", params={"limit": 1}, auth=auth)
+            page = StoriesPage.model_validate(first.json())
+            second = await client.get("/v1/stories", params={"after": page.next}, auth=auth)
+            since_two = await client.get(
+                "/v1/stories", params={"since": (NOW + timedelta(hours=2)).isoformat()}, auth=auth
+            )
+            both = await client.get("/v1/stories", params={"after": page.next, "since": NOW.isoformat()}, auth=auth)
+            forged = await client.get("/v1/stories", params={"after": "forged"}, auth=auth)
+            naive = await client.get("/v1/stories", params={"since": "2026-01-02T03:04:00"}, auth=auth)
+            reader = await client.get("/v1/stories", auth=("a-reader", PASSWORD))
+            too_many = await client.get("/v1/stories", params={"limit": 501}, auth=auth)
+    assert (first.status_code, [s.story_id for s in page.stories], page.more) == (200, [changed(1).story_id], True)
+    for answer in (second, since_two):
+        assert [s.story_id for s in StoriesPage.model_validate(answer.json()).stories] == [changed(2).story_id]
+    assert [each.status_code for each in (both, forged, naive, reader, too_many)] == [400, 400, 400, 401, 422]

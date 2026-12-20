@@ -171,6 +171,19 @@ every member's, folded by address (one picture, several carriers, each with its 
 order fixed for each told version. A story merged into another sends `StoryGone`, and its entry leaves the feed.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.
 
+## Delivering stories
+
+A consumer with scope `deliver` reads the stories as JSON (`contracts.published.StoriesPage`), in the order they were
+told (add one to `consumers.yaml` with `scope: deliver`):
+
+```bash
+curl --user "agent:$AGENT_PASSWORD" 'http://localhost:8080/v1/stories?since=2026-12-20T00:00Z&limit=100'
+```
+
+Each page holds up to `limit` stories (at most 500) and `next`, an opaque cursor; ask again with `?after=<next>` while
+`more` is true, and keep the last `next` to start from next time. A story comes again only when it is told anew (a new
+`told_at`): a quiet join changes its record, not what it tells. Scope `feed` reads `/feed.atom` and nothing else.
+
 ## Story desk's settings
 
 Run anywhere other than `compose.yaml`, Story desk reads these. Each is `STORY_DESK_` and the name, except the last

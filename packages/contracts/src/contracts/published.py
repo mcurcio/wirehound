@@ -15,7 +15,7 @@ from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText
 from contracts._wire import WireModel
-from contracts.ids import Host, Instant, ItemId
+from contracts.ids import Host, Instant, ItemId, StoryId
 
 type Hex64 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
 """64 bits as 16 lower-case hex digits."""
@@ -220,3 +220,46 @@ class StoryPicture(WireModel):
     """``None``: folded with others by address alone."""
     carried_by: tuple[PictureCarrier, ...] = Field(min_length=1, max_length=MAX_CARRIERS)
     """Members that show it, the earliest first."""
+
+
+@final
+class ReportedBy(WireModel):
+    """Another original that reports a story: its address and its publisher."""
+
+    link: CheckedLink
+    publisher: Host
+
+
+@final
+class ReportedStory(WireModel):
+    """A story as a delivering consumer reads it (``GET /v1/stories``, scope ``deliver``): what Consumer API holds of
+    its latest record. Every line is wirehound's, checked; a picture's caption and credit are the publisher's.
+
+    ``revision`` grows on every record; ``told_at`` moves only when what is told does (the headline, the summary, the
+    lead, the pictures' set and order), so a consumer that shows a story once per told version compares ``told_at``."""
+
+    story_id: StoryId
+    revision: int = Field(ge=1)
+    told_at: Instant
+    first_seen: Instant
+    headline: CheckedLine
+    summary: Summary | None = None
+    lead: Lead
+    reported_by: tuple[ReportedBy, ...] = ()
+    """The other originals that report it, in member order, without the lead's."""
+    pictures: tuple[StoryPicture, ...] = ()
+    follows: StoryId | None = None
+    """The story this one moves on from."""
+
+
+@final
+class StoriesPage(WireModel):
+    """One page of ``GET /v1/stories``: stories by ``told_at``, the earliest first, then by id. A story told again later
+    appears again, on a later page."""
+
+    stories: tuple[ReportedStory, ...]
+    next: str
+    """The opaque cursor of the place after this page, also when it is empty: a consumer keeps it and asks with it
+    next time (``?after=``), so it reads every story told once per told version."""
+    more: bool
+    """Whether the page was full: ask again with ``next`` now."""

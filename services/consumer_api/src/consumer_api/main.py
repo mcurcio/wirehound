@@ -14,6 +14,7 @@ from consumer_api.adapters.consumers import ConfiguredConsumers, load_consumers
 from consumer_api.adapters.repositories import SqlConsumerApiScope
 from consumer_api.app.feed import FeedQuery
 from consumer_api.app.handlers import StoryChangedHandler, StoryGoneHandler
+from consumer_api.app.stories import StoriesQuery
 from consumer_api.ports import ConsumerApiScope
 from contracts.internal.events import StoryChanged, StoryGone
 from events.handler import Route
@@ -38,7 +39,8 @@ class ConsumerApiSettings(BaseSettings):
 
 
 def create_app(settings: ConsumerApiSettings) -> FastAPI:
-    """Intake routes ``StoryChanged`` and ``StoryGone``, ``GET /feed.atom``, ``/metrics``, ``/healthz``."""
+    """Intake routes ``StoryChanged`` and ``StoryGone``; ``GET /feed.atom``, ``GET /v1/stories``, ``/metrics``,
+    ``/healthz``."""
     directory = ConfiguredConsumers(load_consumers(settings.consumers_file))
     database = connect(settings.database_url)
     units = SqlUnitOfWork[ConsumerApiScope](database, SqlConsumerApiScope)
@@ -63,6 +65,6 @@ def create_app(settings: ConsumerApiSettings) -> FastAPI:
 
     app = FastAPI(title="Consumer API", docs_url=None, redoc_url=None, lifespan=lifespan)
     install(app, intake)
-    routes.install(app, query=FeedQuery(units, renderer), directory=directory, clock=clock)
+    routes.install(app, query=FeedQuery(units, renderer), stories=StoriesQuery(units), directory=directory, clock=clock)
     app.include_router(observability_router)
     return app
