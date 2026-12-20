@@ -90,7 +90,9 @@ is sent back once with what is wrong with it. Such a judgement can take two mode
 `compose.yaml` hands the first four to Story desk as `STORY_DESK_MODEL_BASE_URL` and so on (its full settings are
 below). **Tracing keeps everything:** with `TRACER=langfuse` each call is stored whole in that project, the
 instructions, the sources' titles and texts, and the model's reply, so that what the judge saw and said can be graded
-later. Choose where it goes with that in mind.
+later. Choose where it goes with that in mind. Each call is named and tagged after its prompt (`place`, `headline`, ...); the calls of one decision about an item
+(its placement and the words it asks for) share one trace, and every decision about one item one session, so a
+headline can be read beside the placement it followed.
 
 **Pictures and what a page asks.** An entry's picture is the one the original page declares as its preview
 (`og:image`), linked, never copied: the reader loads it from the address the original names, so its publisher can see

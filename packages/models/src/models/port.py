@@ -3,7 +3,7 @@
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, NewType, Protocol, TypeAliasType, final, get_args, get_origin
+from typing import Final, Literal, NewType, Protocol, TypeAliasType, final, get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -13,6 +13,11 @@ from checked_line.untrusted import UntrustedText
 from primitives.result import Result
 
 type Vector = tuple[float, ...]
+
+TRACE_GROUP: Final = "placement"
+"""``JudgeTask.about`` key whose value, a UUID, names the one trace all of a decision's calls go to."""
+TRACE_SESSION: Final = "item"
+"""``JudgeTask.about`` key whose value names the session a trace belongs to: every decision about one item."""
 
 type ModelError = Literal["unavailable", "unanswered", "malformed", "refused"]
 """``unavailable``: the endpoint says that it answers nobody now. ``unanswered``: this request got no answer, and that
@@ -48,7 +53,9 @@ class JudgeTask[A: BaseModel]:
     data: Mapping[str, JudgeDatum]
     answer: type[A]
     about: Mapping[str, str]
-    """The ids of the item and the stories the question is about, for the trace only: the model never gets them."""
+    """The ids of the item and the stories the question is about, for the trace only: the model never gets them.
+    Two keys also group the traces: ``TRACE_GROUP`` (a UUID: every call of one decision in one trace) and
+    ``TRACE_SESSION`` (every decision about one item in one session)."""
 
     def __post_init__(self) -> None:
         if plain := tuple(_plain_text(self.answer, self.answer.__name__, frozenset())):

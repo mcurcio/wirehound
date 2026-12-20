@@ -99,6 +99,9 @@ async def test_an_item_is_founded_and_joined_and_each_placement_is_recorded_whol
     assert plain(asked.data["examples"]) == [plain(example_datum(_example(kit)))]
     (record,) = await placements(database)
     assert asked.about["placement"] == str(record.placement_id), "the trace names the placement"
+    (told,) = desk.models.told_about
+    assert told["placement"] == asked.about["placement"], "the words share the placement's trace"
+    assert told["item"] == first.item_id, "and its session"
     expected: dict[str, object] = {
         "item_id": first.item_id,
         "revision": 1,

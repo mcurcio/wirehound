@@ -2,13 +2,14 @@
 transaction, no model call). The one placing core: the event handlers and the store eval both run it, so placing and
 evaluating share one definition."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, final
 
 from contracts.ids import StoryId
 from contracts.internal.events import Member
 from events.handler import Stale
-from models.port import Vector
+from models.port import TRACE_GROUP, TRACE_SESSION, Vector
 from persistence.ports import Actor, CommandCause, UnitOfWork
 from primitives.clock import Clock
 from primitives.fingerprint import Fingerprint
@@ -147,8 +148,8 @@ class Placing:
                     outcome = JudgeFailed(ModelFailed(error))
                 case Ok(value=pairs):
                     about = {
-                        "placement": str(placement_id),
-                        "item": item.item_id,
+                        TRACE_GROUP: str(placement_id),
+                        TRACE_SESSION: item.item_id,
                         "revision": str(item.revision.revision),
                     }
                     outcome = await self._judged(
@@ -174,22 +175,24 @@ class Placing:
             case Err(error=refused):
                 return JudgeFailed(refused)
             case Ok(value=verdict):
-                return await self._told(item, verdict)
+                return await self._told(item, verdict, task.about)
 
-    async def _told(self, item: ReadyItem, verdict: Verdict) -> Outcome:
+    async def _told(self, item: ReadyItem, verdict: Verdict, about: Mapping[str, str]) -> Outcome:
         """The verdict with the words a reader gets: of a story it founds (after the headline of the story it follows),
         or of a story it joins or reads again to which it gives its words (``story.gives_words``)."""
         match verdict:
             case New(follows=follows):
                 earlier = None if follows is None else await self._units.run(_READING, lambda s: s.stories.get(follows))
                 asked = await self._words.words(
-                    item.words_reading(), earlier=None if earlier is None else earlier.telling.words.headline
+                    item.words_reading(),
+                    earlier=None if earlier is None else earlier.telling.words.headline,
+                    about=about,
                 )
             case Same(story_id=story_id):
                 story = await self._units.run(_READING, lambda scope: scope.stories.get(story_id))
                 if story is None or not gives_words(story, _member(item)):
                     return Judged(verdict, None)
-                asked = await self._words.words(item.words_reading(), earlier=None)
+                asked = await self._words.words(item.words_reading(), earlier=None, about=about)
         match asked:
             case Ok(value=words):
                 return Judged(verdict, words)
