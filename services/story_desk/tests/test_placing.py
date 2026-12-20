@@ -14,7 +14,7 @@ from checked_line.line import CheckedLine, check_line
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, StoryChanged
-from contracts.published import Summary
+from contracts.published import CitedLine, Summary
 from events.handler import Stale
 from models.port import JudgeDatum, JudgeTask, ModelError
 from persistence.sqlalchemy.database import Database
@@ -306,8 +306,8 @@ def _the_only_story(kit: "Kit") -> Callable[[dict[str, JudgeDatum]], SameAnswer 
 async def test_a_founded_storys_words_and_picture_stay_when_its_lead_is_read_again(desk: "Desk", kit: "Kit") -> None:
     item = kit.seen("one")
     (founded,) = await desk.told(item, kit.evidence("one", "Tarnfield CLI 1.8 released", text="It is out.", image="1"))
-    assert founded.lead.image == kit.picture("1")
-    assert founded.summary == Summary(opening=(_line("About Tarnfield CLI 1.8 released"),))
+    assert _image(founded) == kit.picture("1")
+    assert founded.summary == Summary(opening=(CitedLine(line=_line("About Tarnfield CLI 1.8 released")),))
     assert founded.lead.readable
 
     desk.models.verdict = _the_only_story(kit)
@@ -332,7 +332,7 @@ async def test_a_lead_read_for_the_first_time_tells_its_story_anew_with_its_pict
 ) -> None:
     item = kit.seen("one")
     (founded,) = await desk.told(item, kit.evidence("one", "Harbor DB 3.1 released", readable=False))
-    assert (founded.summary, founded.lead.readable, founded.lead.image) == (None, False, None)
+    assert (founded.summary, founded.lead.readable, _image(founded)) == (None, False, None)
     before = await _lead_vector(database, founded.story_id)
 
     desk.models.verdict = _the_only_story(kit)
@@ -340,8 +340,8 @@ async def test_a_lead_read_for_the_first_time_tells_its_story_anew_with_its_pict
     (told,) = await desk.take(read)
     assert told.story_id == founded.story_id
     assert told.headline == "Quay ships Harbor DB 3.1"
-    assert told.summary == Summary(opening=(_line("About Quay ships Harbor DB 3.1"),))
-    assert (told.lead.readable, told.lead.image) == (True, kit.picture("harbor"))
+    assert told.summary == Summary(opening=(CitedLine(line=_line("About Quay ships Harbor DB 3.1")),))
+    assert (told.lead.readable, _image(told)) == (True, kit.picture("harbor"))
     story = await desk.story_of(item.item_id)
     assert story is not None
     assert (story.telling.reading.titles[0], story.telling.reading.readable) == (read.title, True)
@@ -406,9 +406,9 @@ async def test_a_story_whose_lead_cannot_be_read_takes_its_words_from_the_first_
     assert told.lead_item_id == joiner.item_id
     assert told.lead.url == joiner.link
     assert told.lead.publisher == Host("elsewhere.example")
-    assert (told.lead.readable, told.lead.image) == (True, kit.picture("quay"))
+    assert (told.lead.readable, _image(told)) == (True, kit.picture("quay"))
     assert told.headline == "Quay ships Harbor DB 3.1"
-    assert told.summary == Summary(opening=(_line("About Quay ships Harbor DB 3.1"),))
+    assert told.summary == Summary(opening=(CitedLine(line=_line("About Quay ships Harbor DB 3.1")),))
     assert [member.item_id for member in told.members] == [founded.lead_item_id, joiner.item_id], "still a report"
     assert await _lead_vector(database, founded.story_id) != before, "the finder holds the new lead's vector"
 
@@ -446,7 +446,7 @@ async def test_a_held_member_read_again_readable_becomes_the_lead_of_a_story_who
     read = kit.evidence("two", "Quay ships Harbor DB 3.1", revision=2, text="Quay text", image="quay")
     (told,) = await desk.take(read)
     assert told.lead_item_id == member.item_id
-    assert (told.lead.readable, told.lead.image) == (True, kit.picture("quay"))
+    assert (told.lead.readable, _image(told)) == (True, kit.picture("quay"))
     assert told.headline == "Quay ships Harbor DB 3.1"
     assert [(each.item_id, each.revision) for each in told.members] == [
         (founded.lead_item_id, 1),
@@ -469,5 +469,10 @@ async def test_past_the_words_bound_the_first_readable_item_still_becomes_the_le
     (told,) = await desk.take(kit.seen("two", read=1))  # the second attempt is the bound
     assert told.story_id == founded.story_id
     assert told.lead_item_id == joiner.item_id
-    assert (told.lead.readable, told.lead.image) == (True, kit.picture("quay"))
+    assert (told.lead.readable, _image(told)) == (True, kit.picture("quay"))
     assert (told.headline, told.summary) == ("Quay ships Harbor DB 3.1", None)
+
+
+def _image(told: Any) -> object:
+    """The one picture a story told from its lead shows, or ``None``."""
+    return told.pictures[0].url if told.pictures else None

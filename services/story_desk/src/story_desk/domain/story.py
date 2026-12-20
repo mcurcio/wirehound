@@ -8,6 +8,7 @@ from typing import Final, final
 
 from contracts.ids import StoryId
 from contracts.internal.events import Member, StoryChanged
+from contracts.published import MAX_MEMBERS
 from sameness.readings import StoryDescription, StoryReading, SubjectId, SubjectName
 from story_desk.domain.identity import story_id_of
 from story_desk.domain.telling import Telling
@@ -135,7 +136,8 @@ def worth_telling(before: Story | None, after: Story) -> bool:
 
 
 def _told(story: Story) -> tuple[object, ...]:
-    return {member.item_id for member in story.members}, story.telling.words, story.telling.lead
+    told = story.telling
+    return {member.item_id for member in story.members}, told.words, told.lead, told.pictures
 
 
 def as_event(story: Story) -> StoryChanged:
@@ -144,12 +146,17 @@ def as_event(story: Story) -> StoryChanged:
     return StoryChanged(
         story_id=story.story_id,
         version=story.version,
+        revision=story.version,
+        telling="lead",
+        told_at=_EPOCH + timedelta(milliseconds=story.version),
         follows=story.follows,
         headline=told.words.headline,
         summary=told.words.summary,
         lead=told.lead,
         lead_item_id=told.lead_item_id,
-        members=story.members,
+        members=story.members[:MAX_MEMBERS],
+        member_count=len(story.members),
+        pictures=told.pictures,
         first_seen=story.first_seen,
         last_seen=story.last_seen,
     )

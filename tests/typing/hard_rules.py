@@ -11,7 +11,7 @@ from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, SourceId
 from contracts.internal.events import Member
-from contracts.published import KeyPoint, Lead, Summary
+from contracts.published import CitedLine, KeyPoint, Lead, Summary
 from models.port import JudgeTask, ModelPort, PromptRef
 from primitives.result import Err, Ok
 from story_desk.domain.headline import HeadlineAnswer, StoryWords
@@ -50,16 +50,15 @@ def rule_unchecked_text_never_reaches_a_published_field(
     """Contract fields typed CheckedLine/CheckedLink refuse plain and untrusted strings at construction."""
     Lead(url=text, publisher=Host("example.com"), readable=True)  # type: ignore[arg-type]
     Lead(url=raw, publisher=Host("example.com"), readable=True)  # type: ignore[arg-type]
-    Lead(url=link, publisher=Host("example.com"), readable=True, image=text)  # type: ignore[arg-type]
-    Lead(url=link, publisher=Host("example.com"), readable=True, image=link)
+    Lead(url=link, publisher=Host("example.com"), readable=True)
     Summary(opening=(raw,))  # type: ignore[arg-type]
-    Summary(opening=(line,), key_points=(text,))  # type: ignore[arg-type]
-    Summary(opening=(line,), key_points=(line,))  # type: ignore[arg-type]
-    Summary(opening=(line,), key_points=(KeyPoint(line=line),))
+    Summary(opening=(CitedLine(line=line),), key_points=(text,))  # type: ignore[arg-type]
+    Summary(opening=(CitedLine(line=line),), key_points=(line,))  # type: ignore[arg-type]
+    Summary(opening=(CitedLine(line=line),), key_points=(KeyPoint(id="k1", line=line),))
     HeadlineAnswer(headline=text, opening=(), key_points=())  # type: ignore[arg-type]
     HeadlineAnswer(headline=raw, opening=(raw,), key_points=(raw,))
     StoryWords(headline=raw, summary=None)  # type: ignore[arg-type]
-    StoryWords(headline=line, summary=Summary(opening=(line,)))
+    StoryWords(headline=line, summary=Summary(opening=(CitedLine(line=line),)))
 
 
 async def rule_judge_has_no_tools(port: ModelPort, data: UntrustedText) -> None:

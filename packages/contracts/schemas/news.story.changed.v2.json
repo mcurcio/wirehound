@@ -1,0 +1,452 @@
+{
+  "$defs": {
+    "Basis": {
+      "description": "One member revision a story version was told from.",
+      "properties": {
+        "itemId": {
+          "title": "Itemid",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "itemId",
+        "revision"
+      ],
+      "title": "Basis",
+      "type": "object"
+    },
+    "CitedLine": {
+      "description": "A sentence wirehound tells, with the facts it is told from.",
+      "properties": {
+        "cites": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FactRef"
+          },
+          "title": "Cites",
+          "type": "array"
+        },
+        "line": {
+          "title": "Line",
+          "type": "string"
+        }
+      },
+      "required": [
+        "line"
+      ],
+      "title": "CitedLine",
+      "type": "object"
+    },
+    "FactRef": {
+      "description": "One fact of one member's digest at one revision: what a told sentence cites. It resolves through the story's\n``basis``.",
+      "properties": {
+        "factId": {
+          "pattern": "^f[0-9]{1,4}$",
+          "title": "Factid",
+          "type": "string"
+        },
+        "itemId": {
+          "title": "Itemid",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "itemId",
+        "revision",
+        "factId"
+      ],
+      "title": "FactRef",
+      "type": "object"
+    },
+    "Fingerprint": {
+      "description": "A picture's visual fingerprint, from its bytes as the Reader's browser received them. Two pictures are the same\nscene when the smaller of their ``full`` and ``centre`` distances is small (Story desk's threshold); between that\nand a looser one, only with a matching credit. Nothing else may be read into it.",
+      "properties": {
+        "centre": {
+          "$ref": "#/$defs/Hex64"
+        },
+        "entropy": {
+          "minimum": 0,
+          "title": "Entropy",
+          "type": "number"
+        },
+        "full": {
+          "$ref": "#/$defs/Hex64"
+        }
+      },
+      "required": [
+        "full",
+        "centre",
+        "entropy"
+      ],
+      "title": "Fingerprint",
+      "type": "object"
+    },
+    "Hex64": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
+    },
+    "Instant": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "KeyPoint": {
+      "description": "One key point of a story. Its ``id`` is stable across versions, so a version changes the points it must.",
+      "properties": {
+        "cites": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FactRef"
+          },
+          "title": "Cites",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^k[0-9]{1,4}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "line": {
+          "title": "Line",
+          "type": "string"
+        },
+        "support": {
+          "$ref": "#/$defs/OpenName",
+          "default": "single-source"
+        }
+      },
+      "required": [
+        "id",
+        "line"
+      ],
+      "title": "KeyPoint",
+      "type": "object"
+    },
+    "Lead": {
+      "description": "The original a story links to: its first member that could be read, never an aggregator's page.",
+      "properties": {
+        "publisher": {
+          "title": "Publisher",
+          "type": "string"
+        },
+        "readable": {
+          "title": "Readable",
+          "type": "boolean"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "publisher",
+        "readable"
+      ],
+      "title": "Lead",
+      "type": "object"
+    },
+    "Member": {
+      "description": "One item in a story. ``(item_id, revision)`` names what of it is there: an address that changed for good is in\ntwo stories, what it said before in one and what it says now in the one that follows it.",
+      "properties": {
+        "itemId": {
+          "title": "Itemid",
+          "type": "string"
+        },
+        "link": {
+          "title": "Link",
+          "type": "string"
+        },
+        "publisher": {
+          "title": "Publisher",
+          "type": "string"
+        },
+        "readable": {
+          "title": "Readable",
+          "type": "boolean"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "sourceId": {
+          "title": "Sourceid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId",
+        "revision",
+        "readable",
+        "sourceId",
+        "publisher",
+        "link"
+      ],
+      "title": "Member",
+      "type": "object"
+    },
+    "OpenName": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "type": "string"
+    },
+    "PictureCarrier": {
+      "description": "One member that shows a story picture, with what that member says of it (the publisher's words).",
+      "properties": {
+        "caption": {
+          "default": {
+            "_text": ""
+          },
+          "title": "Caption",
+          "type": "string"
+        },
+        "credit": {
+          "default": {
+            "_text": ""
+          },
+          "title": "Credit",
+          "type": "string"
+        },
+        "itemId": {
+          "title": "Itemid",
+          "type": "string"
+        },
+        "publisher": {
+          "title": "Publisher",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId",
+        "publisher",
+        "url"
+      ],
+      "title": "PictureCarrier",
+      "type": "object"
+    },
+    "StoryPicture": {
+      "description": "One distinct picture of a story: the same scene from several members is one ``StoryPicture``. The order of a\nstory's pictures is fixed for each told version: a quiet member adds a carrier, never moves a picture.",
+      "properties": {
+        "alt": {
+          "default": {
+            "_text": ""
+          },
+          "title": "Alt",
+          "type": "string"
+        },
+        "carriedBy": {
+          "items": {
+            "$ref": "#/$defs/PictureCarrier"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Carriedby",
+          "type": "array"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fingerprint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "height": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "url",
+        "carriedBy"
+      ],
+      "title": "StoryPicture",
+      "type": "object"
+    },
+    "Summary": {
+      "description": "What a story says, in wirehound's own checked sentences: an ``opening`` (what happened, to whom, when), then\n``key_points`` (figures, versions, dates, what changes for whom). As long as the story needs: no count is part of\nthe contract.\n\nInvariant: ``opening`` is never empty. A story with nothing to say holds no ``Summary`` (``None``), never an empty\none.",
+      "properties": {
+        "keyPoints": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/KeyPoint"
+          },
+          "title": "Keypoints",
+          "type": "array"
+        },
+        "opening": {
+          "items": {
+            "$ref": "#/$defs/CitedLine"
+          },
+          "minItems": 1,
+          "title": "Opening",
+          "type": "array"
+        }
+      },
+      "required": [
+        "opening"
+      ],
+      "title": "Summary",
+      "type": "object"
+    }
+  },
+  "description": "State: a story's current record. No outside text but checked lines, checked links and the publishers' captions\nand credits (typed as theirs). Key: ``storyId``, on ``stories``.\n\nv2 (v1 retired): ``summary`` became a :class:`~contracts.published.Summary` whose sentences cite facts, the story\ncarries its pictures, and it may be told from all its members. M2 adds ``significance`` and ``momentum``.\n\n**Two counters.** ``version`` counts what is told: the headline, the summary and the pictures' set and order. It\nchanges only when the gate finds a member adds, corrects, contradicts or retracts a fact, or shows a picture the\nstory does not have. ``revision`` counts records: one more on every record, also when a member that repeats what is\nknown joins (owner, 2026-12-19: \"Quietly\"). A receiver keeps the record with the highest ``revision`` and shows a\nstory as changed only when ``version`` grew. **Attribution, not told:** ``members``, ``member_count``, each\npicture's ``carried_by`` and ``last_seen``.",
+  "properties": {
+    "basis": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Basis"
+      },
+      "title": "Basis",
+      "type": "array"
+    },
+    "firstSeen": {
+      "$ref": "#/$defs/Instant"
+    },
+    "follows": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Follows"
+    },
+    "headline": {
+      "title": "Headline",
+      "type": "string"
+    },
+    "headlineCites": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FactRef"
+      },
+      "title": "Headlinecites",
+      "type": "array"
+    },
+    "lastSeen": {
+      "$ref": "#/$defs/Instant"
+    },
+    "lead": {
+      "$ref": "#/$defs/Lead"
+    },
+    "leadItemId": {
+      "title": "Leaditemid",
+      "type": "string"
+    },
+    "memberCount": {
+      "minimum": 1,
+      "title": "Membercount",
+      "type": "integer"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/$defs/Member"
+      },
+      "maxItems": 100,
+      "title": "Members",
+      "type": "array"
+    },
+    "pictures": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/StoryPicture"
+      },
+      "maxItems": 24,
+      "title": "Pictures",
+      "type": "array"
+    },
+    "revision": {
+      "title": "Revision",
+      "type": "integer"
+    },
+    "storyId": {
+      "format": "uuid",
+      "title": "Storyid",
+      "type": "string"
+    },
+    "summary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Summary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "telling": {
+      "$ref": "#/$defs/OpenName",
+      "default": "lead"
+    },
+    "toldAt": {
+      "$ref": "#/$defs/Instant"
+    },
+    "version": {
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "storyId",
+    "version",
+    "revision",
+    "toldAt",
+    "headline",
+    "lead",
+    "leadItemId",
+    "members",
+    "memberCount",
+    "firstSeen",
+    "lastSeen"
+  ],
+  "title": "StoryChanged",
+  "type": "object"
+}

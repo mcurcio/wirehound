@@ -27,8 +27,8 @@ from consumer_api.adapters.consumers import (
 from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import FoldedIn, ViewStory
 from consumer_api.ports import FeedPage
-from contracts.ids import ConsumerName, Host, StoryId
-from contracts.published import KeyPoint, Lead, Summary
+from contracts.ids import ConsumerName, Host, ItemId, StoryId
+from contracts.published import CitedLine, KeyPoint, Lead, PictureCarrier, StoryPicture, Summary
 from primitives.result import Ok
 
 NOW = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
@@ -122,10 +122,14 @@ def test_an_entry_holds_the_whole_report_in_order_and_the_opening_alone_as_its_s
     (picture,) = links("https://example.com/pictures/a.jpg")
     told = story(
         1,
-        lead=Lead(url=links("https://example.com/1")[0], publisher=Host("example.com"), readable=True, image=picture),
+        lead=Lead(url=links("https://example.com/1")[0], publisher=Host("example.com"), readable=True),
+        pictures=(_picture(picture),),
         summary=Summary(
-            opening=(line("It is < 5 & free"), line("From May")),
-            key_points=tuple(KeyPoint(line=line(each)) for each in ("One", "Two & more", "Three", "Four")),
+            opening=(CitedLine(line=line("It is < 5 & free")), CitedLine(line=line("From May"))),
+            key_points=tuple(
+                KeyPoint(id=f"k{place}", line=line(each))
+                for place, each in enumerate(("One", "Two & more", "Three", "Four"), start=1)
+            ),
         ),
         earlier=line("A plan & a date"),
         folded_in=reports("https://www.example.org/b?x=1&y='2'", "https://example.net/c"),
@@ -154,8 +158,7 @@ def test_an_entry_holds_the_whole_report_in_order_and_the_opening_alone_as_its_s
 
 def test_a_picture_link_cannot_leave_its_quoted_attribute() -> None:
     (picture,) = links("https://example.com/a'b\"c.jpg")
-    lead = Lead(url=links("https://example.com/1")[0], publisher=Host("example.com"), readable=True, image=picture)
-    (entry,) = parsed(render(story(1, lead=lead))).findall(f"{ATOM}entry")
+    (entry,) = parsed(render(story(1, pictures=(_picture(picture),)))).findall(f"{ATOM}entry")
     assert _content(entry).startswith(f'<img src="{escape(picture)}" alt=""')
     assert "&#x27;" in _content(entry), "the quote the link holds is escaped"
 
@@ -163,7 +166,7 @@ def test_a_picture_link_cannot_leave_its_quoted_attribute() -> None:
 @pytest.mark.parametrize(
     ("readable", "summary", "said"),
     [
-        (True, Summary(opening=(line("Only this"),)), "Summarised from the original at example.com."),
+        (True, Summary(opening=(CitedLine(line=line("Only this")),)), "Summarised from the original at example.com."),
         (True, None, "The original at example.com was read; it is not summarised here."),
         (False, None, "The original at example.com could not be read; this entry is from its titles only."),
     ],
@@ -179,7 +182,7 @@ def test_an_entry_says_whether_its_original_was_read(readable: bool, summary: Su
 @pytest.mark.parametrize(
     ("shown", "html"),
     [
-        ({"summary": Summary(opening=(line("Only this"),))}, "<p>Only this</p><p>Summarised from"),
+        ({"summary": Summary(opening=(CitedLine(line=line("Only this")),))}, "<p>Only this</p><p>Summarised from"),
         ({"earlier": line("Before")}, "<p>Update to: Before</p>"),
         (
             {"folded_in": reports("https://example.org/b")},
@@ -355,3 +358,9 @@ def test_a_bad_consumers_file_is_refused_without_showing_it(tmp_path: Path, text
         load_consumers(path)
     assert secret not in str(raised.value)
     assert raised.value.__cause__ is None
+
+
+def _picture(url: CheckedLink) -> StoryPicture:
+    return StoryPicture(
+        url=url, carried_by=(PictureCarrier(item_id=ItemId("ab" * 32), publisher=Host("example.com"), url=url),)
+    )

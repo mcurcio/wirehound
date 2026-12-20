@@ -8,7 +8,7 @@ from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
 from contracts.ids import Host, StoryId
 from contracts.internal.events import StoryChanged
-from contracts.published import Lead, Summary
+from contracts.published import Lead, StoryPicture, Summary
 
 FEED_LIMIT: Final = 200
 """Entries per feed document (placeholder)."""
@@ -37,6 +37,8 @@ class ViewStory:
     """The other originals that report it, in member order, without the lead's."""
     changed_at: datetime
     """When it last changed for a reader."""
+    pictures: tuple[StoryPicture, ...] = ()
+    """In the story's order."""
     earlier: CheckedLine | None = None
     """The headline of the story it follows, as of now: joined in when the feed is read, never kept."""
 
@@ -57,6 +59,7 @@ def viewed(story: StoryChanged, changed_at: datetime) -> ViewStory:
             if member.item_id != story.lead_item_id and member.link != story.lead.url
         ),
         changed_at=changed_at,
+        pictures=story.pictures,
     )
 
 

@@ -1,0 +1,33 @@
+{
+  "description": "State: a story that is no more, because it was merged into another. Key: ``storyId``, on ``stories``, where it\nreplaces the story's last ``StoryChanged``: a receiver drops the story (the interest layer says ``gone``).",
+  "properties": {
+    "into": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Into"
+    },
+    "revision": {
+      "title": "Revision",
+      "type": "integer"
+    },
+    "storyId": {
+      "format": "uuid",
+      "title": "Storyid",
+      "type": "string"
+    }
+  },
+  "required": [
+    "storyId",
+    "revision"
+  ],
+  "title": "StoryGone",
+  "type": "object"
+}

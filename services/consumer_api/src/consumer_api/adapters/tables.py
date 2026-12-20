@@ -38,3 +38,5 @@ class ViewStoryRow(ConsumerApiBase, AuditMixin, VersionedMixin):
     folded_in: Mapped[list[dict[str, str]]] = mapped_column(JSONB)
     """Each other report: ``{"link", "publisher"}``, in member order."""
     changed_at: Mapped[datetime]
+    pictures: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    """``contracts.published.StoryPicture`` each, as sent, in order."""

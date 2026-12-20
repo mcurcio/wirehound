@@ -3,7 +3,7 @@
 
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -13,7 +13,7 @@ from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, SourceId
 from contracts.internal.events import ItemEvidence, Member
 from contracts.internal.fetch import PreviewRefusal
-from contracts.published import Summary
+from contracts.published import CitedLine, Summary
 from primitives.fingerprint import fingerprint_of
 from primitives.result import Ok
 from sameness.readings import ReportReading, StoryDescription
@@ -65,7 +65,9 @@ def _evidence(
 
 
 READING: Final = ReportReading(titles=(UntrustedText("A title"),), text=None, readable=False, seen=NOW)
-WORDS: Final = StoryWords(headline=_line("A headline"), summary=Summary(opening=(_line("What happened"),)))
+WORDS: Final = StoryWords(
+    headline=_line("A headline"), summary=Summary(opening=(CitedLine(line=_line("What happened")),))
+)
 DESCRIPTION: Final = StoryDescription(
     subjects=(), happening=UntrustedText("Something happened"), written_under=fingerprint_of(b"a guide")
 )
@@ -76,14 +78,14 @@ def test_a_telling_holds_the_picture_of_the_reading_its_words_are_from() -> None
     telling = Telling.of(item, _evidence(item), READING, WORDS)
     assert telling.lead_item_id == item.item_id
     assert (telling.lead.url, telling.lead.publisher, telling.lead.readable) == (item.link, item.publisher, True)
-    assert telling.lead.image == _link("https://example.com/pictures/a.jpg")
+    assert _image(telling) == _link("https://example.com/pictures/a.jpg")
     assert (telling.words, telling.reading) == (WORDS, READING)
 
 
 def test_a_page_that_refuses_a_picture_is_told_without_one() -> None:
     item = _member()
     telling = Telling.of(item, _evidence(item, refuses=("picture",)), READING, WORDS)
-    assert telling.lead.image is None
+    assert _image(telling) is None
     assert telling.words == WORDS
 
 
@@ -91,7 +93,7 @@ def test_a_page_that_refuses_a_summary_is_told_by_its_headline_alone() -> None:
     item = _member()
     telling = Telling.of(item, _evidence(item, refuses=("summary",)), READING, WORDS)
     assert telling.words == StoryWords(headline=WORDS.headline, summary=None)
-    assert telling.lead.image is not None
+    assert _image(telling) is not None
 
 
 @pytest.mark.parametrize("other", ["item", "revision"])
@@ -106,7 +108,9 @@ def test_a_telling_never_mixes_two_readings(other: str) -> None:
 def test_a_stored_telling_reads_back_as_it_was_made(refuses: tuple[PreviewRefusal, ...]) -> None:
     item = _member()
     made = Telling.of(item, _evidence(item, refuses=refuses), READING, WORDS)
-    restored = Telling.restored(lead_item_id=made.lead_item_id, lead=made.lead, reading=made.reading, words=made.words)
+    restored = Telling.restored(
+        lead_item_id=made.lead_item_id, lead=made.lead, reading=made.reading, words=made.words, pictures=made.pictures
+    )
     assert restored == made
 
 
@@ -123,7 +127,7 @@ def test_a_story_is_founded_with_its_own_leads_telling() -> None:
         )
     event = as_event(_story(lead))
     assert (event.headline, event.summary, event.lead_item_id) == (WORDS.headline, WORDS.summary, lead.item_id)
-    assert event.lead.image == _link("https://example.com/pictures/a.jpg")
+    assert _image(event) == _link("https://example.com/pictures/a.jpg")
 
 
 def test_reading_the_lead_again_changes_neither_its_words_nor_its_picture() -> None:
@@ -141,12 +145,14 @@ def test_a_story_told_anew_replaces_its_telling_whole() -> None:
     readable = _member(revision=2)
     later = reread(story, readable, (), now=NOW)
     assert gives_words(later, readable)
-    words = StoryWords(headline=_line("A new headline"), summary=Summary(opening=(_line("What the page says"),)))
+    words = StoryWords(
+        headline=_line("A new headline"), summary=Summary(opening=(CitedLine(line=_line("What the page says")),))
+    )
     reading = ReportReading(titles=READING.titles, text=UntrustedText("What it says"), readable=True, seen=NOW)
     told = told_by(later, Telling.of(readable, _evidence(readable, picture="b"), reading, words), now=NOW)
     assert told.version > later.version
     assert told.telling.words == words
-    assert (told.telling.lead.readable, told.telling.lead.image) == (True, _link("https://example.com/pictures/b.jpg"))
+    assert (told.telling.lead.readable, _image(told.telling)) == (True, _link("https://example.com/pictures/b.jpg"))
     assert told.telling.reading == reading
     assert worth_telling(later, told)
     assert not gives_words(told, readable), "words are given once"
@@ -183,3 +189,8 @@ def test_a_story_is_told_by_one_of_its_own_members() -> None:
 )
 def test_who_gives_a_story_its_words(lead_readable: bool, item: Member, gives: bool) -> None:
     assert gives_words(_story(_member(readable=lead_readable)), item) is gives
+
+
+def _image(told: Any) -> object:
+    """The one picture a story told from its lead shows, or ``None``."""
+    return told.pictures[0].url if told.pictures else None

@@ -17,7 +17,7 @@ from checked_line.pruning import readable
 from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import Host, ItemId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, Member
-from contracts.published import Lead, Summary
+from contracts.published import Lead, StoryPicture, Summary
 from models.port import Vector
 from persistence.ports import StoredReplies, WaitingWork
 from persistence.sqlalchemy.audit import restamped
@@ -230,6 +230,7 @@ class SqlStories:
             "headline": told.words.headline,
             "summary": None if told.words.summary is None else told.words.summary.model_dump(mode="json"),
             "lead": told.lead.model_dump(mode="json"),
+            "pictures": [picture.model_dump(mode="json") for picture in told.pictures],
             "lead_item_id": told.lead_item_id,
             "first_seen": story.first_seen,
             "last_seen": story.last_seen,
@@ -289,6 +290,7 @@ def _story(row: StoryRow, subjects: tuple[SubjectId, ...]) -> Story:
                 headline=_LINE.validate_python(row.headline),
                 summary=None if row.summary is None else Summary.model_validate(row.summary),
             ),
+            pictures=tuple(StoryPicture.model_validate(each) for each in row.pictures),
         ),
         members=tuple(
             Member(

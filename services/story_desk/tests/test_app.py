@@ -22,7 +22,7 @@ from checked_line.link import check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, ReadId, SourceId, StoryId
 from contracts.internal.events import ItemSeen
-from contracts.published import Lead, Summary
+from contracts.published import CitedLine, Lead, Summary
 from persistence.ports import Actor, CommandCause
 from persistence.sqlalchemy.database import connect
 from persistence.sqlalchemy.migrations import upgrade_to_head
@@ -223,7 +223,7 @@ async def test_what_a_story_and_held_evidence_said_before_is_read_in_the_new_sha
     assert told is not None
     assert untold is not None
     assert told.telling.words.summary == Summary(
-        opening=tuple(_checked(check_line(UntrustedText(each))) for each in lines)
+        opening=tuple(CitedLine(line=_checked(check_line(UntrustedText(each)))) for each in lines)
     )
     assert untold.telling.words.summary is None
     assert ready is not None

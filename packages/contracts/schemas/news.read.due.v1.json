@@ -1,0 +1,19 @@
+{
+  "description": "Sourcing to itself: one per source of the start-checked list that is due a read. Key: ``sourceId``.",
+  "properties": {
+    "readId": {
+      "title": "Readid",
+      "type": "string"
+    },
+    "sourceId": {
+      "title": "Sourceid",
+      "type": "string"
+    }
+  },
+  "required": [
+    "readId",
+    "sourceId"
+  ],
+  "title": "ReadDue",
+  "type": "object"
+}

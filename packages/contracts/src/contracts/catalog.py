@@ -4,7 +4,7 @@ from typing import Final, get_args
 
 from contracts.internal.events import (
     ArticleDigest,
-    ArticleRead,
+    ArticleRendered,
     FetchDue,
     ItemEvidence,
     ItemSeen,
@@ -21,7 +21,7 @@ EVENT_PAYLOADS: Final[tuple[type[EventPayload], ...]] = (
     FetchDue,
     ItemSeen,
     ItemEvidence,
-    ArticleRead,
+    ArticleRendered,
     ArticleDigest,
     StoryChanged,
     StoryGone,

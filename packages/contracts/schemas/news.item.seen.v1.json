@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "Instant": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "description": "A fact: one per item per read; natural key ``(itemId, readId)``. Key: ``itemId``.",
+  "properties": {
+    "excerpt": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Excerpt"
+    },
+    "itemId": {
+      "title": "Itemid",
+      "type": "string"
+    },
+    "link": {
+      "title": "Link",
+      "type": "string"
+    },
+    "publishedAt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Instant"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "publisher": {
+      "title": "Publisher",
+      "type": "string"
+    },
+    "readId": {
+      "title": "Readid",
+      "type": "string"
+    },
+    "sightedAt": {
+      "$ref": "#/$defs/Instant"
+    },
+    "sourceId": {
+      "title": "Sourceid",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "itemId",
+    "readId",
+    "link",
+    "sourceId",
+    "publisher",
+    "title",
+    "sightedAt"
+  ],
+  "title": "ItemSeen",
+  "type": "object"
+}

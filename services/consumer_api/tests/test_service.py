@@ -41,7 +41,7 @@ from consumer_api.ports import ConsumerApiScope, FeedPage
 from contracts.ids import ConsumerName, EventId, Host, ItemId, SourceId, StoryId
 from contracts.internal.events import Member, StoryChanged
 from contracts.protocol import Envelope
-from contracts.published import KeyPoint, Lead, Summary
+from contracts.published import CitedLine, KeyPoint, Lead, Summary
 from events.handler import Applied
 from persistence.ports import Actor, EventCause, StoredReplies, UnitOfWork, UpsertResult
 from persistence.sqlalchemy.database import connect
@@ -136,6 +136,8 @@ def changed(number: int, headline: str = "A headline", *, version: int = 1, hour
     return StoryChanged(
         story_id=StoryId(UUID(f"01890000-0000-7000-8000-{number:012}")),
         version=version,
+        revision=version,
+        told_at=NOW + timedelta(hours=hours),
         headline=checked.value,
         lead=Lead(url=link.value, publisher=publisher, readable=False),
         lead_item_id=item,
@@ -149,6 +151,7 @@ def changed(number: int, headline: str = "A headline", *, version: int = 1, hour
                 link=link.value,
             ),
         ),
+        member_count=1,
         first_seen=NOW + timedelta(hours=hours),
         last_seen=NOW + timedelta(days=number),
     )
@@ -214,9 +217,11 @@ async def test_a_storys_other_reports_and_its_last_change_are_kept(units: UnitOf
     story, joined = changed(1), changed(2).members[0]
     elsewhere = _member(3, "https://www.example.org/3", Host("example.org"))
     at_the_lead = _member(4, story.lead.url, story.lead.publisher)
-    said = Summary(opening=(story.headline,), key_points=(KeyPoint(line=story.headline),))
+    said = Summary(opening=(CitedLine(line=story.headline),), key_points=(KeyPoint(id="k1", line=story.headline),))
     members = (*story.members, joined, at_the_lead, elsewhere)
-    grown = story.model_copy(update={"version": 2, "members": members, "summary": said})
+    grown = story.model_copy(
+        update={"version": 2, "revision": 2, "members": members, "member_count": len(members), "summary": said}
+    )
     later = NOW + timedelta(hours=5)
     await handle(units, story)
     await handle(units, grown, at=later)
@@ -294,7 +299,7 @@ def test_the_revisions_make_the_mapped_tables() -> None:
 
 async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path: Path) -> None:
     first = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*"))
+    shutil.copytree(MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*", "0005*"))
     held = changed(1, "Told before")
     with fresh_database() as url:
         upgrade_to_head(url, first)
@@ -315,7 +320,7 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
     """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
     back)."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*"))
     said, silent = changed(1, "Said before"), changed(2, "Silent before")
     lines = ("What happened", "To whom", "When")
     with fresh_database() as url:
@@ -341,13 +346,14 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
         await database.dispose()
     told = {story.headline: story.summary for story in shown.stories}
     opening = tuple(line for each in lines if isinstance(line := check_line(UntrustedText(each)), Ok))
-    assert told == {"Said before": Summary(opening=tuple(each.value for each in opening)), "Silent before": None}
+    held_before = Summary(opening=tuple(CitedLine(line=each.value) for each in opening))
+    assert told == {"Said before": held_before, "Silent before": None}
 
 
 async def test_other_reports_stored_as_links_are_read_with_their_publishers(tmp_path: Path) -> None:
     """Revision 0004: each link becomes a report by its host, lower-case, without ``www.``; none stays none."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*", "0005*"))
     reported, alone = changed(1, "Reported widely"), changed(2, "Reported once")
     others = ("https://www.example.org/b?x=1", "https://news.example.net/c", "https://wwwexample.com/d")
     with fresh_database() as url:

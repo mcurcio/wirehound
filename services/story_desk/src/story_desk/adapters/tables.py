@@ -100,7 +100,9 @@ class StoryRow(StoryDeskBase, AuditMixin):
     summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     """``contracts.published.Summary`` as it is sent; ``NULL`` for none."""
     lead: Mapped[dict[str, Any]] = mapped_column(JSONB)
-    """``contracts.published.Lead``, its picture with it."""
+    """``contracts.published.Lead``."""
+    pictures: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    """``contracts.published.StoryPicture`` each, as sent, in order."""
     lead_item_id: Mapped[str]
     first_seen: Mapped[datetime]
     last_seen: Mapped[datetime]

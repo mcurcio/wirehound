@@ -19,9 +19,11 @@ type ServiceName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]
 """Who sent an event, under the sender's own name: checked for its form, never against a list, so that another program
 can take a service's place. It says who to ask about an event and decides nothing."""
 
-type LogicalTopic = Literal["reads", "items", "articles", "digests", "stories"]
-"""Topics an app may emit to. ``articles`` (the raw layer), ``digests`` and ``stories`` are compacted state; ``reads``
-and ``items`` keep 7 days. Physical names come from the hop's environment (``KAFKA_TOPIC_<NAME>``).
+type LogicalTopic = Literal["ticks", "reads", "fetches", "items", "articles", "digests", "stories"]
+"""Topics an app may emit to. Every topic is a change stream with a stated horizon, sized per topic: each service's
+database is the record (``articles``, ``digests`` and ``stories`` are also compacted). ``ticks`` carries the clock to
+every service that drains due work; ``fetches`` carries reads of the Reader apart from ``reads``, so a slow page never
+holds up a source. Physical names come from the hop's environment (``KAFKA_TOPIC_<NAME>``).
 ``dead-letter`` is not here: only a hop writes it, never a reply."""
 
 type EventType = Literal[
@@ -30,7 +32,7 @@ type EventType = Literal[
     "news.fetch.due.v1",
     "news.item.seen.v1",
     "news.item.evidence.v1",
-    "news.article.read.v1",
+    "news.article.rendered.v1",
     "news.article.digest.v1",
     "news.story.changed.v2",
     "news.story.gone.v1",
