@@ -106,7 +106,10 @@ def _routes(*routers: APIRouter) -> set[tuple[str, str]]:
 def test_the_openapi_document_names_only_what_a_caller_of_the_service_uses() -> None:
     assert _published(intake_router, observability_router) == set()
     assert _published(fetch_router, observability_router) == {"/v1/fetch"}
-    assert _published(intake_router, consumer_router, observability_router) == {"/feed.atom"}
+    assert _published(intake_router, consumer_router, observability_router) == {
+        "/feed.atom",
+        "/v1/stories",
+    }
 
 
 def test_route_table_of_the_apps_with_an_event_route() -> None:
@@ -129,6 +132,7 @@ def test_route_table_of_the_consumer_api() -> None:
     assert _routes(intake_router, consumer_router, observability_router) == {
         ("POST", "/v1/events"),
         ("GET", "/feed.atom"),
+        ("GET", "/v1/stories"),
         ("GET", "/metrics"),
         ("GET", "/healthz"),
     }
