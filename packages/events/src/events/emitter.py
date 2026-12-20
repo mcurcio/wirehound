@@ -23,3 +23,16 @@ class Emitter:
             data=payload,
         )
         return OutgoingEvent(topic=payload.event_topic, envelope=envelope)
+
+    def emit_for_command(self, payload: EventPayload) -> OutgoingEvent:
+        """:meth:`emit` for an operator command, which no event caused: no ``traceparent``. Never a reply's event: it
+        goes to the service's outbox, and the next event that drains it carries it."""
+        envelope = Envelope[EventPayload](
+            id=EventId(self._clock.new_id()),
+            source=self._service,
+            type=payload.event_type,
+            subject=payload.subject(),
+            time=self._clock.now(),
+            data=payload,
+        )
+        return OutgoingEvent(topic=payload.event_topic, envelope=envelope)

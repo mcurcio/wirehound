@@ -1,15 +1,17 @@
 """SQLAlchemy implementations of the shared repositories, bound to one session (one transaction)."""
 
+import json
 from collections.abc import Sequence
 
 from psycopg.errors import UniqueViolation
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import Table, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from contracts.catalog import payload_model
 from contracts.ids import EventId
-from contracts.protocol import RenderedReply
+from contracts.protocol import Envelope, EventPayload, OutgoingEvent, RenderedReply
 from persistence.ports import Parked, ParkResult, ReplyAlreadyStored, Trigger
 from persistence.sqlalchemy.audit import restamped
 from persistence.sqlalchemy.tables import SharedTables
@@ -117,3 +119,36 @@ class SqlWaitingWork:
 
     async def done(self, subject: str) -> None:
         await self._session.execute(delete(self._table).where(self._table.c.subject == subject))
+
+
+class SqlOutbox:
+    """Satisfies ``persistence.ports.Outbox`` on the table ``persistence.sqlalchemy.tables.add_outbox_table`` made."""
+
+    def __init__(self, session: AsyncSession, table: Table) -> None:
+        self._session = session
+        self._table = table
+
+    async def put(self, events: Sequence[OutgoingEvent]) -> None:
+        """One statement per event: the audit hook stamps a single row of values."""
+        for event in events:
+            row = {"event_id": event.envelope.id, "body": event.model_dump_json().encode()}
+            await self._session.execute(
+                insert(self._table).values(row).on_conflict_do_nothing(index_elements=["event_id"])
+            )
+
+    async def take(self, limit: int) -> Sequence[OutgoingEvent]:
+        held = self._table.c
+        oldest = select(held.event_id).order_by(held.event_id).limit(limit).with_for_update(skip_locked=True)
+        taken = (
+            delete(self._table).where(held.event_id.in_(oldest.scalar_subquery())).returning(held.event_id, held.body)
+        )
+        rows = sorted((await self._session.execute(taken)).all())
+        return tuple(outgoing_of(body) for _, body in rows)
+
+
+def outgoing_of(body: bytes) -> OutgoingEvent:
+    """An ``OutgoingEvent`` read back from its JSON, its payload decoded by its type's own model."""
+    raw = json.loads(body)
+    envelope = raw["envelope"]
+    data = payload_model(envelope["type"]).model_validate(envelope["data"])
+    return OutgoingEvent(topic=raw["topic"], envelope=Envelope[EventPayload].model_validate({**envelope, "data": data}))

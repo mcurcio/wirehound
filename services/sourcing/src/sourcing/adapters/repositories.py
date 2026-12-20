@@ -1,6 +1,8 @@
 """SQLAlchemy repositories and the transaction scope for Sourcing."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from functools import partial
 from typing import Final, Literal
 
 from prometheus_client import Counter
@@ -15,13 +17,13 @@ from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, ReadId, SourceId
 from contracts.internal.events import ItemSeen, SourceTitle
 from contracts.internal.fetch import PreviewRefusal
-from persistence.ports import StoredReplies, WaitingWork
-from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
+from persistence.ports import Outbox, StoredReplies, WaitingWork
+from persistence.sqlalchemy.repositories import SqlOutbox, SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
-from sourcing.adapters.tables import SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
+from sourcing.adapters.tables import OUTBOX, SHARED, EvidenceRow, ItemRow, ReadRow, SightingRow
 from sourcing.domain.items import Called, Evidence, PageSaid, checked_picture, revision_of
 from sourcing.domain.sources import next_read_of
-from sourcing.ports import ReadFailed, ReadSucceeded, StoredItem
+from sourcing.ports import HeldArticle, ReadFailed, ReadSucceeded, StoredItem
 
 _LINK: TypeAdapter[CheckedLink] = TypeAdapter(CheckedLink)
 """A link read back is checked again, as every stored checked value is."""
@@ -193,6 +195,23 @@ class SqlItemRepository:
         await self._session.flush()
         return new
 
+    async def held_articles(self, *, since: datetime, after: ItemId | None, limit: int) -> Sequence[HeldArticle]:
+        query = (
+            select(EvidenceRow, ItemRow.link, ItemRow.source_id, ItemRow.publisher)
+            .join(ItemRow, ItemRow.item_id == EvidenceRow.item_id)
+            .where(EvidenceRow.updated_at >= since)
+            .order_by(EvidenceRow.item_id)
+            .limit(limit)
+        )
+        if after is not None:
+            query = query.where(EvidenceRow.item_id > after)
+        held: list[HeldArticle] = []
+        for row, link, source_id, publisher in (await self._session.execute(query)).all():
+            item = rechecked(f"item {row.item_id}", partial(_stored, row.item_id, link, source_id, publisher))
+            if item is not None:
+                held.append(HeldArticle(item=item, evidence=_evidence(row), saved_at=row.updated_at))
+        return held
+
     async def _called(self, item_id: ItemId) -> list[Called]:
         """A source's titles in the order of its reads, not of their answers: a slow read can be applied after the one
         that followed it. Only where it never gave a title is it the empty one."""
@@ -206,6 +225,15 @@ class SqlItemRepository:
             Called(SourceId(source_id), first=UntrustedText(first[source_id]), now=UntrustedText(title))
             for source_id, title, _ in sorted(last, key=lambda seen: (seen.sighted_at, seen.source_id), reverse=True)
         ]
+
+
+def _stored(item_id: str, link: str, source_id: str, publisher: str) -> StoredItem:
+    return StoredItem(
+        item_id=ItemId(item_id),
+        link=_LINK.validate_python(link),
+        source_id=SourceId(source_id),
+        publisher=Host(publisher),
+    )
 
 
 def _evidence(row: EvidenceRow) -> Evidence:
@@ -231,6 +259,7 @@ class SqlSourcingScope:
         self._reads = SqlReadRepository(session)
         self._items = SqlItemRepository(session)
         self._waiting = SqlWaitingWork(session, SHARED, max_attempts=waiting_max_attempts)
+        self._outbox = SqlOutbox(session, OUTBOX)
 
     @property
     def replies(self) -> StoredReplies:
@@ -247,3 +276,7 @@ class SqlSourcingScope:
     @property
     def waiting(self) -> WaitingWork:
         return self._waiting
+
+    @property
+    def outbox(self) -> Outbox:
+        return self._outbox
