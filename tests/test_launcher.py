@@ -340,3 +340,27 @@ def test_the_shipped_seed_cases_hold_pr_2s_pairs_relabelled_and_the_alias_cases(
     assert sum(case.aliases for case in cases.values()) >= 6
     links = [link for case in cases.values() for link in {case.first.link, case.second.link}]
     assert len(links) == len(set(links)), "no link is in two cases; a second with its first's link is its revision"
+
+
+def test_evals_setup_names_each_missing_setting_and_never_a_value(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("EVALS_JUDGE_MODEL", "EVALS_LLM_BASE_URL", "EVALS_LLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EVALS_SAMPLING", "2")
+    assert launcher.main(["evals-setup"]) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("evals-setup cannot start:\n")
+    for name in ("EVALS_JUDGE_MODEL", "EVALS_LLM_BASE_URL", "EVALS_LLM_API_KEY", "EVALS_SAMPLING"):
+        assert name in said
+
+
+def test_evals_check_names_the_missing_langfuse_project(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert launcher.main(["evals-check"]) == 1
+    said = capsys.readouterr().err
+    for name in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        assert name in said

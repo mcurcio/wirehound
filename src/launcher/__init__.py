@@ -7,6 +7,8 @@
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
 ``<cli> store-eval``                             run the seed cases through Story desk on a scratch store, then exit
 ``<cli> judge-version <directory>``              print the fingerprint of the judge version bundle there, then exit
+``<cli> evals-setup``                            write the prompts' quality checks into the Langfuse project, then exit
+``<cli> evals-check --hours H``                  score the headline rules on the last H hours' headlines, then exit
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``; the Fetcher has no database, so
 ``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never its value. So does a
@@ -15,11 +17,11 @@ file they name, in one line that says what is wrong with it."""
 import argparse
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from importlib import import_module
 from pathlib import Path
-from typing import Final, Literal, get_args
+from typing import TYPE_CHECKING, Final, Literal, get_args
 
 import uvicorn
 from fastapi import FastAPI
@@ -28,6 +30,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from observability.tracing import TracingSettings
 from primitives.errors import Unavailable, UnusableFile
+
+if TYPE_CHECKING:
+    from evals.project import Project
 
 type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api"]
 type _MigratedService = Literal["sourcing", "story-desk", "consumer-api"]
@@ -63,6 +68,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _store_eval()
         case "judge-version":
             return _judge_version(arguments.directory)
+        case "evals-setup":
+            return _evals_setup()
+        case "evals-check":
+            return _evals_check(timedelta(hours=arguments.hours))
         case _:
             return _check_sources(arguments.file)
 
@@ -111,7 +120,24 @@ def _parser() -> argparse.ArgumentParser:
         "judge-version", help="print the fingerprint of a judge version bundle, for STORY_DESK_JUDGE_VERSION"
     )
     judge_version.add_argument("directory", type=Path)
+    commands.add_parser(
+        "evals-setup",
+        help="make the Langfuse project's score configs, judges, evaluation rules and review queue match this "
+        "version (LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, EVALS_JUDGE_MODEL, EVALS_LLM_BASE_URL, "
+        "EVALS_LLM_API_KEY), then exit",
+    )
+    evals_check = commands.add_parser(
+        "evals-check", help="score headline_rules on the headlines traced in the last hours, then exit"
+    )
+    evals_check.add_argument("--hours", type=_hours, default=2)
     return parser
+
+
+def _hours(text: str) -> int:
+    hours = int(text)
+    if hours < 1:
+        raise ValueError("at least one hour")
+    return hours
 
 
 def _days(text: str) -> int:
@@ -240,6 +266,74 @@ def _judge_version(directory: Path) -> int:
     except UnusableFile as error:
         return _fail(str(error))
     print(fingerprint)
+    return 0
+
+
+def _evals_project() -> "tuple[Project, Callable[[], None]] | str":
+    """The project ``LangfuseSettings`` names and the call that ends its client, or why it cannot be reached."""
+    from langfuse import Langfuse
+
+    from evals.project import Project
+    from evals.settings import LangfuseSettings
+
+    try:
+        settings = LangfuseSettings()
+    except ValidationError as error:
+        return _unusable("evals", error, (LangfuseSettings, "LANGFUSE_"))
+    client = Langfuse(
+        base_url=str(settings.host).rstrip("/"),
+        public_key=settings.public_key,
+        secret_key=settings.secret_key.get_secret_value(),
+        tracing_enabled=False,
+    )
+    return Project(client.api, environment=settings.tracing_environment), client.shutdown
+
+
+def _evals_setup() -> int:
+    """Each step and how it ended, one a line; exit 1 when a step is a duplicate or a judge is paused."""
+    from evals.project import JudgePausedError
+    from evals.settings import SetupSettings
+
+    try:
+        settings = SetupSettings()
+    except ValidationError as error:
+        return _fail(_unusable("evals-setup", error, (SetupSettings, "EVALS_")))
+    match _evals_project():
+        case str() as problem:
+            return _fail(problem)
+        case (project, close):
+            pass
+    try:
+        outcomes = project.setup(
+            judge_model=settings.judge_model,
+            llm_base_url=str(settings.llm_base_url).rstrip("/"),
+            llm_key=settings.llm_api_key.get_secret_value,
+            sampling=settings.sampling,
+        )
+    except JudgePausedError as error:
+        return _fail(f"evals-setup: a judge is paused ({error}); resume it in Langfuse (Evaluators)")
+    finally:
+        close()
+    for outcome in outcomes:
+        print(f"evals-setup: {outcome.step} {outcome.status}")
+    return 1 if any(outcome.status in ("duplicate", "skipped") for outcome in outcomes) else 0
+
+
+def _evals_check(window: timedelta) -> int:
+    from primitives.system_clock import SystemClock
+
+    match _evals_project():
+        case str() as problem:
+            return _fail(problem)
+        case (project, close):
+            pass
+    try:
+        report = project.check_headlines(since=SystemClock().now() - window)
+    finally:
+        close()
+    print(
+        f"evals-check: {report.scored} headlines scored, {report.broken} broke a rule, {report.unreadable} unreadable"
+    )
     return 0
 
 
