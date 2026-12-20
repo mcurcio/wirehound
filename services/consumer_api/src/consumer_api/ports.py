@@ -3,12 +3,14 @@
 import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import NewType, Protocol, final
 
 from pydantic import SecretStr
 
 from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import ViewStory
+from contracts.ids import StoryId
 from contracts.internal.events import StoryChanged, StoryGone
 from persistence.ports import TransactionScope, UpsertResult
 
@@ -35,6 +37,15 @@ class FeedPage:
         return ETag(f'"{hashlib.sha256(f"{self.etag} {renderer.fingerprint}".encode()).hexdigest()}"')
 
 
+@final
+@dataclass(frozen=True, slots=True, order=True)
+class Told:
+    """A place in the order stories were told: by ``told_at``, then by id. Pages of ``/v1/stories`` start after one."""
+
+    told_at: datetime
+    story_id: StoryId
+
+
 class ViewRepository(Protocol):
     async def apply_story(self, story: StoryChanged) -> UpsertResult:
         """``upsert_if_newer`` by the story's revision: the highest is kept, whatever order records came in. ``"stale"``
@@ -44,6 +55,10 @@ class ViewRepository(Protocol):
     async def apply_gone(self, gone: StoryGone) -> UpsertResult:
         """The story is no more: its entry leaves the feed, and a record of it with a lower revision is ``"stale"``
         from now on. ``"stale"`` when a gone record at that revision or a later one is held."""
+        ...
+
+    async def told_after(self, after: Told, limit: int) -> tuple[ViewStory, ...]:
+        """Up to ``limit`` stories ``in_feed`` told after ``after`` (by ``told_at``, then id), the earliest first."""
         ...
 
     async def feed(self, limit: int) -> FeedPage:

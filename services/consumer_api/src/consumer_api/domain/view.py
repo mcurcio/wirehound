@@ -8,7 +8,7 @@ from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
 from contracts.ids import Host, StoryId
 from contracts.internal.events import StoryChanged
-from contracts.published import Lead, StoryPicture, Summary
+from contracts.published import Lead, ReportedBy, ReportedStory, StoryPicture, Summary
 
 FEED_LIMIT: Final = 200
 """Entries per feed document (placeholder)."""
@@ -67,3 +67,19 @@ def viewed(story: StoryChanged) -> ViewStory:
 def in_feed(story: ViewStory) -> bool:
     """M1: every story (before M2 rates them). M2 keeps "not for you" out unless the install turns it on."""
     return True
+
+
+def reported(story: ViewStory) -> ReportedStory:
+    """What a delivering consumer reads of a story (scope ``deliver``)."""
+    return ReportedStory(
+        story_id=story.story_id,
+        revision=story.revision,
+        told_at=story.told_at,
+        first_seen=story.first_seen,
+        headline=story.headline,
+        summary=story.summary,
+        lead=story.lead,
+        reported_by=tuple(ReportedBy(link=other.link, publisher=other.publisher) for other in story.folded_in),
+        pictures=story.pictures,
+        follows=story.follows,
+    )

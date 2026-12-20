@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, ClassVar, Final
 from uuid import UUID
 
-from sqlalchemy import DateTime, MetaData
+from sqlalchemy import DateTime, Index, MetaData
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -28,6 +28,7 @@ class ViewStoryRow(ConsumerApiBase, AuditMixin, VersionedMixin):
     record, which is what a copy orders by (a quiet join is a new record of the same told version)."""
 
     __tablename__ = "view_stories"
+    __table_args__ = (Index("ix_view_stories_told_at_story_id", "told_at", "story_id"),)
 
     story_id: Mapped[UUID] = mapped_column(primary_key=True)
     headline: Mapped[str]
