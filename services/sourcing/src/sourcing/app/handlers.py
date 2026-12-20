@@ -22,6 +22,7 @@ from persistence.ports import Actor, EventCause, UnitOfWork
 from primitives.clock import Clock
 from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
+from sourcing.domain.articles import rendered_of
 from sourcing.domain.items import NO_PAGE, AcceptedEntry, PageSaid, evidence_target, plan_sightings
 from sourcing.domain.sources import SourceConfig, fetch_of, next_read_of, period_of, read_id_of
 from sourcing.ports import (
@@ -30,6 +31,7 @@ from sourcing.ports import (
     ReadSucceeded,
     SourceList,
     SourcingScope,
+    StoredItem,
 )
 
 _LOG: Final = logging.getLogger(__name__)
@@ -176,13 +178,15 @@ class ReadDueHandler:
 
 
 class FetchDueHandler:
-    """``prepare``: fetch the article or README. ``apply``: save the evidence (``ItemEvidence`` when it is a new
-    revision), so an item has a story whatever its address answers. A ``FetchError`` is saved as :data:`NO_PAGE`, and
-    the fetch is parked (trigger ``next_read_of`` the item's source); else its waiting work is ``done``."""
+    """``prepare``: fetch the article or README. ``apply``: save the evidence (``ItemEvidence`` and the raw layer's
+    ``ArticleRendered`` when it is a new revision), so an item has a story whatever its address answers. A
+    ``FetchError`` is saved as :data:`NO_PAGE`, and the fetch is parked (trigger ``next_read_of`` the item's source);
+    else its waiting work is ``done``."""
 
-    def __init__(self, fetcher: FetcherPort, emitter: Emitter) -> None:
+    def __init__(self, fetcher: FetcherPort, emitter: Emitter, clock: Clock) -> None:
         self._fetcher = fetcher
         self._emitter = emitter
+        self._clock = clock
 
     async def prepare(self, event: Envelope[FetchDue], attempt: int) -> Result[FetchResult, FetchError]:
         match event.data.what:
@@ -203,15 +207,17 @@ class FetchDueHandler:
         match prepared:
             case Ok(value=PageResult() as page):
                 await scope.waiting.done(item.item_id)
-                return await self._save(event, PageSaid.of(page), scope)
+                return await self._save(event, item, PageSaid.of(page), page, scope)
             case Ok():
                 raise Unavailable("fetcher")  # entries where a page was asked for: the Fetcher itself failed
             case Err(error=error):
                 await scope.waiting.park(item.item_id, error.kind, next_read_of(item.source_id))
-                return await self._save(event, NO_PAGE, scope)
+                return await self._save(event, item, NO_PAGE, None, scope)
 
-    async def _save(self, event: Envelope[FetchDue], page: PageSaid, scope: SourcingScope) -> Applied:
-        saved = await scope.items.save_evidence(event.data.item_id, page)
+    async def _save(
+        self, event: Envelope[FetchDue], item: StoredItem, said: PageSaid, page: PageResult | None, scope: SourcingScope
+    ) -> Applied:
+        saved = await scope.items.save_evidence(event.data.item_id, said)
         if saved is None:
             return Applied(emit=())
         evidence = ItemEvidence(
@@ -225,4 +231,12 @@ class FetchDueHandler:
             image=saved.page.image,
             refuses=saved.page.refuses,
         )
-        return Applied(emit=(self._emitter.emit(evidence, cause=event),))
+        article = rendered_of(
+            item_id=item.item_id,
+            link=item.link,
+            publisher=item.publisher,
+            saved=saved,
+            page=page,
+            read_at=self._clock.now(),
+        )
+        return Applied(emit=(self._emitter.emit(evidence, cause=event), self._emitter.emit(article, cause=event)))

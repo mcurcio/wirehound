@@ -138,7 +138,7 @@ async def test_an_event_is_handled_and_its_reply_stored() -> None:
 
     assert status == 200
     (emitted,) = json.loads(body)["emit"]
-    assert emitted["topic"] == "reads"
+    assert emitted["topic"] == "ticks"
     assert emitted["envelope"]["traceparent"] == _headers()["traceparent"]
     assert emitted["envelope"]["data"] == {"slot": "2026-01-02T03:04:00Z"}
     assert await app.held() == (["round-0"], body)

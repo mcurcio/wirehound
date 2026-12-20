@@ -20,7 +20,7 @@ between Kafka and each service's `POST /v1/events` route. The services never spe
 |---|---|
 | `packages/` | shared code: the event contracts, the checked-line type, persistence, the event route, the model port, observability, and `sameness`, the judge that decides which story an item belongs to |
 | `services/` | one directory per service: `domain/` (pure rules), `ports.py`, `app/` (handlers), `adapters/`, `main.py` |
-| `pipelines/` | the two Bento files: `hop.v1.yaml` (every service's hop) and `clock.v1.yaml` |
+| `pipelines/` | the two Bento files: `hop.v1.yaml` (every service's hop) and `clock.v2.yaml` |
 | `src/launcher/` | the command line every service is started by |
 | `compose.yaml`, `examples/` | the whole thing on one machine, for trying it out |
 | `docs/slices/` | one page for each slice of the first milestone (M1): its interfaces, its files, and when it is done |
@@ -127,6 +127,28 @@ that brought the richer entry retires the event `news.story.changed.v1` for `v2`
 lines as their opening, and a `v1` event still on the `stories` topic is skipped. Tables made
 by a build older than the first release (1.0.0) are not upgraded by `migrate`: start from empty ones, with
 `down --volumes` (below), or the services fail on a column that is missing.
+
+**Upgrading to 2.1.0** adds four topics and a hop, and changes the clock's file. Create `ticks`, `fetches` and
+`articles` before the services start (the `topics` service of `compose.yaml` does), give every hop their `KAFKA_TOPIC_TICKS`,
+`KAFKA_TOPIC_FETCHES` and `KAFKA_TOPIC_ARTICLES`, run the clock from `clock.v2.yaml` (it writes to `ticks`), and add
+the second hop of Sourcing (`sourcing-fetches-hop`: its own group, reading `fetches`). What is left of the old ticks and
+fetches on `reads` still drains. `articles` is the raw layer: each item's article as read, nothing reads it yet.
+
+## Layers and topics
+
+| Topic | What is on it | Key | Written by | Read by |
+|---|---|---|---|---|
+| `ticks` | one tick a minute | `tick` | the clock | Sourcing |
+| `reads` | reads due | source | Sourcing | Sourcing |
+| `fetches` | article reads due | item | Sourcing | Sourcing, by a hop of its own |
+| `items` | sightings and evidence | item | Sourcing | Story desk |
+| `articles` | the raw layer: each item's article, in reading order (state) | item | Sourcing | nothing yet |
+| `stories` | stories as told (state) | story | Story desk | Consumer API |
+| `dead-letter` | events an app can never handle | the event's | every hop | the operator |
+
+Each service's database is the record; a topic is a change stream with the horizon its retention gives it. A topic of
+state records is read one event at a time (`HOP_CHECKPOINT_LIMIT: 1`), and every receiver keeps the highest counter of
+a key, so records that come late or twice change nothing.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.
 
 ## Story desk's settings
@@ -198,7 +220,7 @@ A change to `pipelines/` also needs the files' own checks:
 
 ```bash
 bento() { docker run --rm --env-file pipelines/lint.env -v "$PWD/pipelines:/pipelines:ro" "$(cat pipelines/BENTO_IMAGE)" "$@"; }
-bento lint /pipelines/hop.v1.yaml /pipelines/clock.v1.yaml && bento test /pipelines/...
+bento lint /pipelines/hop.v1.yaml /pipelines/clock.v2.yaml && bento test /pipelines/...
 ```
 
 The end-to-end tests start the stack above with recorded pages in place of the web. `E2E_LOGS=<file>` keeps its logs.

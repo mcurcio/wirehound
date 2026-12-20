@@ -80,7 +80,7 @@ jobs:
             docker run --rm --env-file pipelines/lint.env --volume "$PWD/pipelines:/pipelines:ro" \
               "$(cat pipelines/BENTO_IMAGE)" "$@"
           }
-          bento lint /pipelines/hop.v1.yaml /pipelines/clock.v1.yaml
+          bento lint /pipelines/hop.v1.yaml /pipelines/clock.v2.yaml
           bento test /pipelines/...
 
   e2e:

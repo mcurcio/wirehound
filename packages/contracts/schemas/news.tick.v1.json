@@ -5,7 +5,7 @@
       "type": "string"
     }
   },
-  "description": "From the clock on one fixed schedule (every minute). Carries no install data. Key ``\"tick\"``.",
+  "description": "From the clock on one fixed schedule (every minute), on its own topic: every service that has work due later\nreads it, so that what it emits then still has a consumed cause. Carries no install data. Key ``\"tick\"``. On\n``reads`` until 2.1.0, where what is left of it drains.",
   "properties": {
     "slot": {
       "$ref": "#/$defs/Instant"

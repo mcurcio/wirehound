@@ -54,7 +54,6 @@ from persistence.testing.memory import (
     MemoryDatabase,
     MemoryTransaction,
     Table,
-    upsert_if_newer,
 )
 from persistence.testing.postgres import fresh_database
 from primitives.result import Ok
@@ -75,7 +74,12 @@ class MemoryView:
         self._stories = transaction.rows(VIEW)
 
     async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult:
-        return upsert_if_newer(self._stories, story.story_id, viewed(story, changed_at))
+        """``upsert_if_newer``, by the revision as the table orders by it."""
+        held = self._stories.get(story.story_id)
+        if held is not None and held.revision >= story.revision:
+            return "stale"
+        self._stories.put(story.story_id, viewed(story, changed_at))
+        return "applied"
 
     async def feed(self, limit: int) -> FeedPage:
         rows = {story_id: each.row for story_id, each in self._stories.items()}
@@ -194,6 +198,20 @@ async def test_the_view_keeps_the_newest_version_of_each_story(units: UnitOfWork
     assert (await page(units)).stories == (viewed(newest, NOW), viewed(changed(2, "Other"), NOW))
 
 
+async def test_a_quiet_record_of_a_told_version_is_kept_and_changes_the_validator(
+    units: UnitOfWork[ConsumerApiScope],
+) -> None:
+    """A member that joins quietly is a new revision of the same told version: kept, whatever order the two come in."""
+    told = changed(1, "Told")
+    quiet = told.model_copy(update={"revision": 2})
+    await handle(units, told)
+    before = await page(units)
+    await handle(units, quiet, told)
+    after = await page(units)
+    assert [(each.revision, each.headline) for each in after.stories] == [(2, "Told")]
+    assert after.etag != before.etag
+
+
 async def test_an_entry_shows_the_headline_its_earlier_story_has_now(units: UnitOfWork[ConsumerApiScope]) -> None:
     """Whichever of the two arrives first, and the page is another one when only that headline changes."""
     follower = changed(2, "What is new", hours=1).model_copy(update={"follows": changed(1).story_id})
@@ -207,7 +225,7 @@ async def test_an_entry_shows_the_headline_its_earlier_story_has_now(units: Unit
     ]
     await handle(units, changed(1, "Told better", version=2))
     (shown, _) = (after := await page(units)).stories
-    assert (shown.version, shown.earlier) == (1, "Told better")
+    assert (shown.revision, shown.earlier) == (1, "Told better")
     assert after.etag != before.etag
 
 

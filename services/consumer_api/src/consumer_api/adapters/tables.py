@@ -23,7 +23,8 @@ SHARED: Final[SharedTables] = add_shared_tables(ConsumerApiBase.metadata)
 
 
 class ViewStoryRow(ConsumerApiBase, AuditMixin, VersionedMixin):
-    """A copy of Story desk's state."""
+    """A copy of Story desk's state. ``version`` holds the story's ``revision``: the counter its owner writes once per
+    record, which is what a copy orders by (a quiet join is a new record of the same told version)."""
 
     __tablename__ = "view_stories"
 

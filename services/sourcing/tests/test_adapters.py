@@ -298,7 +298,7 @@ async def test_the_app_answers_a_tick_and_reports_its_work(tmp_path: Path) -> No
             assert (await client.get("/healthz")).status_code == 200
             figures = (await client.get("/metrics")).text
     assert 'events_handled_total{outcome="handled",type="news.tick.v1"} 1.0' in figures
-    assert 'events_last_handled_timestamp_seconds{topic="reads"}' in figures
+    assert 'events_last_handled_timestamp_seconds{topic="ticks"}' in figures
     assert "waiting_work_parked 0.0" in figures
 
 

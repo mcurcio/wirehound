@@ -47,7 +47,7 @@ def story(number: int, headline: str = "A headline", **changes: object) -> ViewS
     assert isinstance(link, Ok)
     made = ViewStory(
         story_id=StoryId(UUID(f"01890000-0000-7000-8000-{number:012}")),
-        version=1,
+        revision=1,
         headline=line(headline),
         lead=Lead(url=link.value, publisher=Host("example.com"), readable=True),
         first_seen=NOW + timedelta(hours=number),
@@ -203,7 +203,7 @@ def test_entry_ids_are_unique_and_stay_with_their_story() -> None:
     stories = [story(number) for number in range(1, 51)]
     ids = [_one(entry, "id") for entry in parsed(render(*stories)).findall(f"{ATOM}entry")]
     assert len(set(ids)) == len(stories)
-    changed = [replace(each, version=2, headline=line("Another")) for each in stories]
+    changed = [replace(each, revision=2, headline=line("Another")) for each in stories]
     assert [_one(entry, "id") for entry in parsed(render(*changed)).findall(f"{ATOM}entry")] == ids
 
 
@@ -231,7 +231,7 @@ def test_the_etag_changes_exactly_when_an_entry_does() -> None:
     assert etag.startswith('"')
     assert etag.endswith('"')
     assert FeedPage.of([one, two]).etag == etag
-    others = [[one], [two, one], [one, replace(two, version=2)], [one, two, story(3)], []]
+    others = [[one], [two, one], [one, replace(two, revision=2)], [one, two, story(3)], []]
     others += [[one, replace(two, earlier=line(earlier))] for earlier in ("What was told", "What was retold")]
     assert len({etag, *(FeedPage.of(each).etag for each in others)}) == len(others) + 1
 

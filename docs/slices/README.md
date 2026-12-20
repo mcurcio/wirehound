@@ -101,10 +101,10 @@ own record in its own database; Kafka topics are change streams with a stated ho
 
 | Slice | What it delivers | Release | After | Runs beside |
 |---|---|---|---|---|
-| [RS5](RS5-evented-foundation.md) | Outbox, ordered state, `ticks` and `fetches`, the Digest desk as a service, raw layer at `reader="http"`, the flags; no visible change | 2.1.0 | 2.0.0 | — |
-| [RS6](RS6-pictures-and-entry.md) | Pictures from every member, quiet joins through `revision`, the entry with carriers | 2.2.0 | RS5 | RS7, RS9 |
-| [RS7](RS7-digests.md) | The Digest desk: verified facts, a model per role, evals in CI | 2.3.0 | RS5 | RS6, RS9 |
-| [RS8](RS8-synthesis-and-merges.md) | Ledger, gate, synthesis behind TELLING=synthetic, immediate merges | 2.4.0 | RS6, RS7 | RS9 |
+| [RS5](RS5-evented-foundation.md) | `ticks` and `fetches`, ordered state, the raw layer at `reader="http"` (2.1.0); the outbox and `republish` (2.2.0); no visible change | 2.1.0, 2.2.0 | 2.0.0 | — |
+| [RS6](RS6-pictures-and-entry.md) | Pictures from every member, quiet joins through `revision`, the entry with carriers | 2.3.0 | RS5 | RS7, RS9 |
+| [RS7](RS7-digests.md) | The Digest desk: verified facts, a model per role, evals in CI | 2.4.0 | RS5 | RS6, RS9 |
+| [RS8](RS8-synthesis-and-merges.md) | Ledger, gate, synthesis behind TELLING=synthetic, immediate merges | 2.5.0 | RS6, RS7 | RS9 |
 | [RS9](RS9-browser-reader.md) | The browser Reader, switched on per install once its fence is in place | any | RS5 | RS6, RS7, RS8 |
 
 The owner's answers behind this (2026-12-19 and 20): the story is synthetic and changes only when its inputs change

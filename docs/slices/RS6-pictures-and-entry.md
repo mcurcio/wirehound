@@ -2,7 +2,7 @@
 
 **Delivers:** a story shows the pictures of every member, folded by address, each with its carriers' captions and
 credits; a member that repeats what is known joins quietly (a new `revision`, the same `version`); the Atom entry
-shows it all and changes its `updated` only with `version`. No model and no browser. Release 2.2.0.
+shows it all and changes its `updated` only with `version`. No model and no browser. Release 2.3.0.
 
 **After:** RS5. **Beside:** RS7, RS9. **Packages:** `story_desk` (picture fold and quiet joins), `consumer_api`, docs.
 

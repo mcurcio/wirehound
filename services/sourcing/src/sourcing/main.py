@@ -67,7 +67,7 @@ def create_app(settings: SourcingSettings) -> FastAPI:
             routes=[
                 Route(Tick, TickHandler(sources, emitter, clock)),
                 Route(ReadDue, ReadDueHandler(sources, fetcher, units, emitter, clock)),
-                Route(FetchDue, FetchDueHandler(fetcher, emitter)),
+                Route(FetchDue, FetchDueHandler(fetcher, emitter, clock)),
             ],
             unit_of_work=units,
             clock=clock,

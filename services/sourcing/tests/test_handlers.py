@@ -24,6 +24,7 @@ from checked_line.untrusted import UntrustedText
 from contracts.catalog import payload_model
 from contracts.ids import EventId, ItemId, ReadId, SourceId, Url
 from contracts.internal.events import (
+    ArticleRendered,
     ArticleTarget,
     FetchDue,
     ItemEvidence,
@@ -273,7 +274,7 @@ class App:
             routes=[
                 Route(Tick, TickHandler(listed, emitter, self.clock)),
                 Route(ReadDue, ReadDueHandler(listed, self.fetcher, self.units, emitter, self.clock)),
-                Route(FetchDue, FetchDueHandler(self.fetcher, emitter)),
+                Route(FetchDue, FetchDueHandler(self.fetcher, emitter, self.clock)),
             ],
             unit_of_work=self.units,
             clock=self.clock,
@@ -299,6 +300,18 @@ class App:
             payload_model(event["envelope"]["type"]).model_validate(event["envelope"]["data"])
             for event in json.loads(body)["emit"]
         ]
+
+    async def fetched(self, fetch: EventPayload) -> list[EventPayload]:
+        """The reply to ``fetch`` without its raw-layer records, after checking that each ``ItemEvidence`` comes with
+        the ``ArticleRendered`` of the same item and revision, and nothing else does."""
+        assert isinstance(fetch, FetchDue)
+        reply = await self.deliver(fetch)
+        evidence = [each for each in reply if not isinstance(each, ArticleRendered)]
+        articles = [each for each in reply if isinstance(each, ArticleRendered)]
+        assert [(each.item_id, each.seq, each.revision) for each in articles] == [
+            (each.item_id, each.revision, each.revision) for each in evidence if isinstance(each, ItemEvidence)
+        ]
+        return evidence
 
 
 BOTH_LOOKED: Final = 7_203
@@ -455,7 +468,7 @@ async def test_a_sighting_another_event_stored_is_not_sent_again(app: App) -> No
 async def test_a_fetched_readme_becomes_evidence_and_a_changed_one_a_revision(app: App) -> None:
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
-    [evidence] = await app.deliver(fetch)
+    [evidence] = await app.fetched(fetch)
     assert app.fetcher.requests[-1] == ReadmeRequest(repo=GitHubRepo(owner="owner", name="a"))
     assert evidence == ItemEvidence(
         item_id=fetch.item_id,
@@ -466,9 +479,9 @@ async def test_a_fetched_readme_becomes_evidence_and_a_changed_one_a_revision(ap
         text=UntrustedText("about it"),
         readable=True,
     )
-    assert await app.deliver(fetch) == []
+    assert await app.fetched(fetch) == []
     app.fetcher.page = page("about it, rewritten")
-    [changed] = await app.deliver(fetch)
+    [changed] = await app.fetched(fetch)
     assert isinstance(changed, ItemEvidence)
     assert (changed.revision, changed.text.untrusted_str()) == (2, "about it, rewritten")
 
@@ -482,7 +495,7 @@ async def refetched(app: App, fetch: FetchDue, *pages: Ok[FetchResult]) -> list[
     told: list[ItemEvidence] = []
     for answer in pages:
         app.fetcher.page = answer
-        for evidence in await app.deliver(fetch):
+        for evidence in await app.fetched(fetch):
             assert isinstance(evidence, ItemEvidence)
             told.append(evidence)
     return told
@@ -648,7 +661,7 @@ async def test_evidence_is_cut_to_its_cap_and_holds_no_control_characters(app: A
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
     app.fetcher.page = page("a\x00b\x1b\n" + "é" * MAX_TEXT_BYTES)
-    [evidence] = await app.deliver(fetch)
+    [evidence] = await app.fetched(fetch)
     assert isinstance(evidence, ItemEvidence)
     text = evidence.text.untrusted_str()
     assert text.startswith("ab\né")
@@ -674,7 +687,7 @@ async def test_evidence_carries_the_picture_and_what_its_page_refuses(app: App) 
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
     app.fetcher.page = page("about it", image=PICTURE, refuses=("summary", "picture"))
-    [evidence] = await app.deliver(fetch)
+    [evidence] = await app.fetched(fetch)
     assert isinstance(evidence, ItemEvidence)
     assert (evidence.image, evidence.refuses) == (PICTURE, ("summary", "picture"))
     assert (evidence.title.untrusted_str(), evidence.text.untrusted_str()) == ("owner/a: A thing", "about it")
@@ -700,8 +713,8 @@ async def test_a_failed_fetch_is_told_and_waits_for_the_next_read_of_its_source(
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
     app.fetcher.page = Err(HttpStatus(status=500))
-    assert await app.deliver(fetch) == [without_a_page(fetch.item_id)]
-    assert await app.deliver(fetch) == []
+    assert await app.fetched(fetch) == [without_a_page(fetch.item_id)]
+    assert await app.fetched(fetch) == []
 
     app.fetcher.listing = entries(B)
     assert await app.deliver(read_at(3, OTHERS)) != [fetch]  # another source's read resumes nothing of this one's
@@ -709,7 +722,7 @@ async def test_a_failed_fetch_is_told_and_waits_for_the_next_read_of_its_source(
     assert await app.deliver(read_at(4)) == [fetch]
 
     app.fetcher.page = page("at last")
-    [improved] = await app.deliver(fetch)
+    [improved] = await app.fetched(fetch)
     assert isinstance(improved, ItemEvidence)
     assert (improved.revision, improved.readable, improved.text) == (2, True, UntrustedText("at last"))
     assert await app.deliver(read_at(5)) == []
@@ -720,10 +733,10 @@ async def test_a_fetch_that_keeps_failing_is_given_up_at_the_bound(app: App) -> 
     fetch = only_fetch(await app.deliver(read_at(3)))
     app.fetcher.page = Err(FetchTimeout())
     app.fetcher.listing = entries()
-    assert kinds(await app.deliver(fetch)) == [ItemEvidence]
+    assert kinds(await app.fetched(fetch)) == [ItemEvidence]
     for attempt in range(MAX_ATTEMPTS):
         assert await app.deliver(read_at(4 + attempt)) == [fetch]
-        assert await app.deliver(fetch) == []
+        assert await app.fetched(fetch) == []
     assert await app.deliver(read_at(10)) == []
 
 
@@ -771,25 +784,25 @@ async def test_waiting_work_goes_to_the_source_that_shows_the_item_now(app: App)
     app.fetcher.listing = entries(A, B)
     _, _, fetch_a, fetch_b = await app.deliver(read_at(3))
     app.fetcher.page = Err(FetchTimeout())
-    await app.deliver(fetch_a)
-    await app.deliver(fetch_b)
+    await app.fetched(fetch_a)
+    await app.fetched(fetch_b)
     app.fetcher.listing = entries(A)
     assert kinds(await app.deliver(read_at(3, OTHERS))) == [ItemSeen], "the source is listed, so its item is its own"
 
     app.use(OTHERS)
     assert (await app.deliver(read_at(4, OTHERS)))[1:] == [fetch_a]
-    await app.deliver(fetch_a)
+    await app.fetched(fetch_a)
     app.fetcher.listing = entries()
     assert await app.deliver(read_at(5, OTHERS)) == [fetch_a], "from now on it waits for this source"
     app.fetcher.page = page("at last")
-    assert kinds(await app.deliver(fetch_a)) == [ItemEvidence]
+    assert kinds(await app.fetched(fetch_a)) == [ItemEvidence]
     assert await app.deliver(read_at(6, OTHERS)) == []
 
 
 async def test_an_item_taken_over_with_nothing_waiting_is_not_fetched(app: App) -> None:
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
-    await app.deliver(fetch)
+    await app.fetched(fetch)
     app.use(OTHERS)
     assert kinds(await app.deliver(read_at(4, OTHERS))) == [ItemSeen]
     assert await app.deliver(read_at(5, OTHERS)) != [fetch]
@@ -865,10 +878,10 @@ async def test_an_item_back_with_its_fetch_still_waiting_is_fetched_once(app: Ap
     app.fetcher.listing = entries(A, title="Tool 1.2.304")
     fetch = only_fetch(await app.deliver(read_at(3)))
     app.fetcher.page = Err(FetchTimeout())
-    await app.deliver(fetch)
+    await app.fetched(fetch)
     app.fetcher.listing = entries(A, title="Tool 1.2.305")
     assert only_fetch(await app.deliver(read_at(4))) == fetch
-    [told] = await app.deliver(fetch)
+    [told] = await app.fetched(fetch)
     assert isinstance(told, ItemEvidence)
     assert (told.revision, told.source_titles) == (2, (since(2, "Tool 1.2.305"),)), "told, read or not"
 
@@ -941,13 +954,13 @@ async def test_an_item_whose_stored_link_is_refused_stops_nothing(database: Data
     app.fetcher.listing = entries(A)
     fetch = only_fetch(await app.deliver(read_at(3)))
     app.fetcher.page = Err(FetchTimeout())
-    await app.deliver(fetch)
+    await app.fetched(fetch)
     async with database.engine.begin() as connection:
         await connection.execute(update(ItemRow).values(link="http://example.com/no-longer-allowed"))
 
     app.fetcher.listing = entries(B)
     assert kinds(await app.deliver(read_at(4))) == [ItemSeen, FetchDue]
-    assert await app.deliver(fetch) == []
+    assert await app.fetched(fetch) == []
     for hour in range(5, 5 + MAX_ATTEMPTS):
         assert kinds(await app.deliver(read_at(hour))) == [ItemSeen]
     assert await app.units.run(ACTOR, lambda scope: scope.waiting.park(fetch.item_id, "x", next_read_of(REPOS.id))) == (

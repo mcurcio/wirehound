@@ -27,7 +27,8 @@ class FoldedIn:
 @dataclass(frozen=True, slots=True)
 class ViewStory:
     story_id: StoryId
-    version: int
+    revision: int
+    """The story's record counter: a member that joins quietly makes a new one, with no new told version."""
     headline: CheckedLine
     lead: Lead
     first_seen: datetime
@@ -47,7 +48,7 @@ def viewed(story: StoryChanged, changed_at: datetime) -> ViewStory:
     """What the view keeps of a story. ``changed_at``: the time of the event that brought it."""
     return ViewStory(
         story_id=story.story_id,
-        version=story.version,
+        revision=story.revision,
         headline=story.headline,
         lead=story.lead,
         first_seen=story.first_seen,
