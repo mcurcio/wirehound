@@ -1,20 +1,19 @@
 """SQLAlchemy view repository and the transaction scope for the Consumer API."""
 
 from dataclasses import replace
-from datetime import datetime
 from typing import Final
 
 from pydantic import TypeAdapter
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from checked_line.line import CheckedLine
-from consumer_api.adapters.tables import SHARED, ViewStoryRow
+from consumer_api.adapters.tables import SHARED, GoneStoryRow, ViewStoryRow
 from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
 from consumer_api.ports import FeedPage
 from contracts.ids import StoryId
-from contracts.internal.events import StoryChanged
+from contracts.internal.events import StoryChanged, StoryGone
 from contracts.published import Lead, StoryPicture, Summary
 from persistence.ports import StoredReplies, UpsertResult
 from persistence.sqlalchemy.repositories import SqlStoredReplies
@@ -29,8 +28,12 @@ class SqlView:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult:
-        kept = viewed(story, changed_at)
+    async def apply_story(self, story: StoryChanged) -> UpsertResult:
+        gone = select(GoneStoryRow.version).where(GoneStoryRow.story_id == story.story_id)
+        held = (await self._session.execute(gone)).scalar_one_or_none()
+        if held is not None and held >= story.revision:
+            return "stale"
+        kept = viewed(story)
         return await upsert_if_newer(
             self._session,
             ViewStoryRow(
@@ -42,10 +45,22 @@ class SqlView:
                 follows=kept.follows,
                 summary=None if kept.summary is None else kept.summary.model_dump(mode="json"),
                 folded_in=[{"link": other.link, "publisher": other.publisher} for other in kept.folded_in],
-                changed_at=kept.changed_at,
+                told_at=kept.told_at,
                 pictures=[picture.model_dump(mode="json") for picture in kept.pictures],
             ),
         )
+
+    async def apply_gone(self, gone: StoryGone) -> UpsertResult:
+        written = await upsert_if_newer(
+            self._session, GoneStoryRow(story_id=gone.story_id, version=gone.revision, merged_into=gone.into)
+        )
+        if written == "applied":
+            await self._session.execute(
+                delete(ViewStoryRow)
+                .where(ViewStoryRow.story_id == gone.story_id, ViewStoryRow.version < gone.revision)
+                .execution_options(synchronize_session=False)
+            )
+        return written
 
     async def feed(self, limit: int) -> FeedPage:
         """Reads rows until ``limit`` of them are ``in_feed``: that rule stays in the domain, never in a WHERE."""
@@ -83,7 +98,7 @@ def _story(row: ViewStoryRow, earlier: str | None) -> ViewStory | None:
             follows=None if row.follows is None else StoryId(row.follows),
             summary=None if row.summary is None else Summary.model_validate(row.summary),
             folded_in=_FOLDED_IN.validate_python(row.folded_in),
-            changed_at=row.changed_at,
+            told_at=row.told_at,
             pictures=tuple(StoryPicture.model_validate(each) for each in row.pictures),
         ),
     )

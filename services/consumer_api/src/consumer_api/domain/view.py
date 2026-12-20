@@ -36,16 +36,16 @@ class ViewStory:
     summary: Summary | None
     folded_in: tuple[FoldedIn, ...]
     """The other originals that report it, in member order, without the lead's."""
-    changed_at: datetime
-    """When it last changed for a reader."""
+    told_at: datetime
+    """When its told version was told: a quiet record (a new revision of the same version) leaves it."""
     pictures: tuple[StoryPicture, ...] = ()
     """In the story's order."""
     earlier: CheckedLine | None = None
     """The headline of the story it follows, as of now: joined in when the feed is read, never kept."""
 
 
-def viewed(story: StoryChanged, changed_at: datetime) -> ViewStory:
-    """What the view keeps of a story. ``changed_at``: the time of the event that brought it."""
+def viewed(story: StoryChanged) -> ViewStory:
+    """What the view keeps of a story."""
     return ViewStory(
         story_id=story.story_id,
         revision=story.revision,
@@ -59,7 +59,7 @@ def viewed(story: StoryChanged, changed_at: datetime) -> ViewStory:
             for member in story.members
             if member.item_id != story.lead_item_id and member.link != story.lead.url
         ),
-        changed_at=changed_at,
+        told_at=story.told_at,
         pictures=story.pictures,
     )
 

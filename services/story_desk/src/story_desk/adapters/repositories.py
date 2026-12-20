@@ -188,7 +188,7 @@ def _picture(held: str | None) -> CheckedLink | None:
 
 class SqlStories:
     """Satisfies ``story_desk.ports.StoryRepository``. ``save`` writes the row over ``over`` (``UPDATE ... WHERE
-    version = over``, or ``INSERT ... ON CONFLICT DO NOTHING``), then the members and subject links that changed."""
+    revision = over``, or ``INSERT ... ON CONFLICT DO NOTHING``), then the members and subject links that changed."""
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -224,13 +224,15 @@ class SqlStories:
         row, told = StoryRow, story.telling
         values = {
             "version": story.version,
+            "revision": story.revision,
+            "told_at": story.told_at,
             "follows": story.follows,
             "description": story.description.model_dump(mode="json"),
             "lead_reading": told.reading.model_dump(mode="json"),
             "headline": told.words.headline,
             "summary": None if told.words.summary is None else told.words.summary.model_dump(mode="json"),
             "lead": told.lead.model_dump(mode="json"),
-            "pictures": [picture.model_dump(mode="json") for picture in told.pictures],
+            "pictures": [picture.model_dump(mode="json") for picture in story.pictures],
             "lead_item_id": told.lead_item_id,
             "first_seen": story.first_seen,
             "last_seen": story.last_seen,
@@ -239,7 +241,7 @@ class SqlStories:
             insert(row).values(story_id=story.story_id, **values).on_conflict_do_nothing().returning(row.story_id)
             if over is None
             else update(row)
-            .where(row.story_id == story.story_id, row.version == over)
+            .where(row.story_id == story.story_id, row.revision == over)
             .values(**values)
             .returning(row.story_id)
             .execution_options(synchronize_session=False)
@@ -279,6 +281,8 @@ def _story(row: StoryRow, subjects: tuple[SubjectId, ...]) -> Story:
     return Story(
         story_id=StoryId(row.story_id),
         version=row.version,
+        revision=row.revision,
+        told_at=row.told_at,
         follows=None if row.follows is None else StoryId(row.follows),
         description=StoryDescription.model_validate(row.description),
         subjects=subjects,
@@ -290,7 +294,6 @@ def _story(row: StoryRow, subjects: tuple[SubjectId, ...]) -> Story:
                 headline=_LINE.validate_python(row.headline),
                 summary=None if row.summary is None else Summary.model_validate(row.summary),
             ),
-            pictures=tuple(StoryPicture.model_validate(each) for each in row.pictures),
         ),
         members=tuple(
             Member(
@@ -305,6 +308,7 @@ def _story(row: StoryRow, subjects: tuple[SubjectId, ...]) -> Story:
         ),
         first_seen=row.first_seen,
         last_seen=row.last_seen,
+        pictures=tuple(StoryPicture.model_validate(each) for each in row.pictures),
     )
 
 

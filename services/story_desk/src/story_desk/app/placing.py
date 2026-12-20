@@ -21,6 +21,7 @@ from sameness.version import JudgeVersion
 from story_desk.app import failures
 from story_desk.app.words import WordsJudge
 from story_desk.domain.headline import StoryWords, words_of
+from story_desk.domain.pictures import offered
 from story_desk.domain.placement import (
     FinderRef,
     Founded,
@@ -29,7 +30,17 @@ from story_desk.domain.placement import (
     PlacementId,
     PlacementRecord,
 )
-from story_desk.domain.story import Story, found, gives_words, joined, reread, sighted, told_by, worth_telling
+from story_desk.domain.story import (
+    Story,
+    found,
+    gives_words,
+    joined,
+    reread,
+    settled,
+    sighted,
+    told_by,
+    worth_sending,
+)
 from story_desk.domain.telling import Telling
 from story_desk.ports import Candidates, ReadyItem, StoryDeskScope
 
@@ -197,7 +208,8 @@ class Placing:
                 return WordsFailed(verdict, error)
 
     async def commit(self, scope: StoryDeskScope, decision: Decision) -> list[Story] | Stale:
-        """Carry out ``decision`` in ``scope``'s transaction; answers the stories a reader sees changed (one or none).
+        """Carry out ``decision`` in ``scope``'s transaction; answers the stories whose record changed (one or none),
+        told anew or quietly (``story.settled``).
 
         First ``placements.one_at_a_time``; then ``Stale`` when the item is no longer ready at the decided revision, a
         story other than ``held_story`` now holds it, or ``finder.still_holds`` is false. ``Judged``: subjects applied,
@@ -241,6 +253,7 @@ class Placing:
         )
         now = self._clock.now()
         member = _member(item)
+        offers = offered(member, item.evidence)
         before: Story | None
         match verdict:
             case Same(story_id=story_id):
@@ -250,17 +263,19 @@ class Placing:
                 if (words is not None) != gives_words(before, member):
                     return _WORDS_MOVED
                 if any(each.item_id == item.item_id for each in before.members):
-                    after = reread(before, member, named, now=now)
+                    after = reread(before, member, offers, named, now=now)
                 else:
-                    after = joined(before, member, named, item.sighting.sighted_at, now=now)
+                    after = joined(before, member, offers, named, item.sighting.sighted_at, now=now)
                 if words is not None:
                     after = told_by(after, Telling.of(member, item.evidence, decision.report, words), now=now)
+                after = settled(before, after, now=now)
                 outcome: Joined | Founded = Joined(story_id)
             case New(description=description, follows=follows):
                 before = None
                 words = words or words_of(None, item.title, readable=False)
                 after = found(
                     member,
+                    offers,
                     Telling.of(member, item.evidence, decision.report, words),
                     description,
                     named,
@@ -272,7 +287,7 @@ class Placing:
                 )
                 outcome = Founded(after.story_id, follows)
         after = sighted(after, item.last_sighted_at, now=now)
-        if await scope.stories.save(after, over=None if before is None else before.version) == "moved":
+        if await scope.stories.save(after, over=None if before is None else before.revision) == "moved":
             return _STORY_MOVED
         record = PlacementRecord(
             placement_id=decision.placement_id,
@@ -296,7 +311,7 @@ class Placing:
             await scope.finder.recorded(after.story_id, decision.vector)
         await scope.waiting.done(item.revision.subject)
         await scope.answers.note()
-        return [after] if worth_telling(before, after) else []
+        return [after] if worth_sending(before, after) else []
 
 
 async def _offered(

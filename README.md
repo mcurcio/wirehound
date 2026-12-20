@@ -158,6 +158,17 @@ docker compose --env-file local/.env run --rm sourcing-migrate republish sourcin
 
 It puts every article saved since then in Sourcing's outbox and exits; the running service's ticks send them, a batch
 a minute. A replayed record keeps its counter, so a receiver that has it already drops it.
+
+**The raw layer.** `articles` carries publishers' text and pictures as read: data, never instructions, honouring each
+page's rules (`noarchive`, `max-image-preview`, `data-nosnippet`). It stays inside the install; outside readers use the
+feed.
+
+**A story's two counters.** `version` counts what is told: the headline, the summary, the lead and the pictures' set
+and order. `revision` counts records, and grows also when a member that repeats what is known joins quietly. Consumer
+API keeps the highest `revision`; an entry's `updated` is `told_at`, the time its `version` was told, so a quiet join
+refreshes "also reported by" and the pictures' credits without showing the story as changed. A story's pictures are
+every member's, folded by address (one picture, several carriers, each with its publisher's caption and credit), in an
+order fixed for each told version. A story merged into another sends `StoryGone`, and its entry leaves the feed.
 `docker compose --env-file local/.env down` stops everything; with `--volumes` it also deletes what was collected.
 
 ## Story desk's settings
