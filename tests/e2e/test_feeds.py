@@ -46,7 +46,7 @@ def test_an_article_that_cannot_be_read_is_an_entry_and_stays_that_one_once_it_c
     assert _entry(stack, failing).id == before.id
     told = stack.tap.on("stories", "news.story.changed.v2", leadItemId=items[failing])
     assert len({event.data["storyId"] for event in told}) == 1
-    [opening] = told[-1].data["summary"]["opening"]  # the stub's: the text's first words
+    [opening] = [line["line"] for line in told[-1].data["summary"]["opening"]]  # the stub's: the text's first words
     read = _entry(stack, failing)
     assert read.summary == opening, "the summary is the opening alone"
     shown = read.content[0].value
