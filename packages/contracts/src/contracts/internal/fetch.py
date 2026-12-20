@@ -11,7 +11,7 @@ from pydantic import Field
 from checked_line.untrusted import UntrustedText
 from contracts._wire import WireModel
 from contracts.ids import ExtractorName, Instant, Url
-from contracts.published import Fingerprint, Passage, PreviewRules
+from contracts.published import Fingerprint, OpenName, Passage, PreviewRules
 
 
 @final
@@ -133,7 +133,16 @@ class PageResult(WireModel):
     dropped by computed style. ``text`` stays the passages joined, so the judges read what they read before."""
     rules: PreviewRules = PreviewRules()
     """Every preview rule the page states (RS6)."""
-    reader: Literal["browser", "http"] = "http"
+    reader: OpenName = "http"
+    reader_version: str = "http-1"
+    extractor_version: str = "trafilatura"
+    unreadable: OpenName | None = None
+    """As :attr:`~contracts.internal.events.ArticleRendered.unreadable`; ``None`` with ``readable`` true."""
+    partial: bool = False
+    canonical: str | None = None
+    lang: str | None = None
+    published_at: Instant | None = None
+    modified_at: Instant | None = None
 
 
 type FetchResult = Annotated[EntriesResult | PageResult, Field(discriminator="kind")]
@@ -172,8 +181,16 @@ class Unparseable(WireModel):
     kind: Literal["unparseable"] = "unparseable"
 
 
+@final
+class Busy(WireModel):
+    """The Reader has no free page slot within its wait (placeholder 2 s): Sourcing parks the item and tries again
+    later, and the attempt is not counted."""
+
+    kind: Literal["busy"] = "busy"
+
+
 type FetchError = Annotated[
-    FetchTimeout | TooLarge | HttpStatus | RateLimited | Unparseable, Field(discriminator="kind")
+    FetchTimeout | TooLarge | HttpStatus | RateLimited | Unparseable | Busy, Field(discriminator="kind")
 ]
 
 

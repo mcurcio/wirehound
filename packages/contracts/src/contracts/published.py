@@ -7,53 +7,66 @@ is data, never instructions. A :class:`~checked_line.line.CheckedLine` is wireho
 (``ArticleRead``) is all the publisher's; the digest and the story are wirehound's, except a picture's caption and
 credit, which stay the publisher's and say so by their type."""
 
-from typing import Annotated, Any, Literal, final
+from typing import Annotated, Final, Literal, final
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints
 
 from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
 from checked_line.untrusted import UntrustedText
 from contracts._wire import WireModel
-from contracts.ids import Host, ItemId
+from contracts.ids import Host, Instant, ItemId
 
-type Fingerprint = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
-"""A picture's visual fingerprint: a 64-bit difference hash (dHash) of its bytes as the Reader's browser received them,
-as 16 lower-case hex digits. Two pictures are the same scene when their fingerprints differ in few bits (Story desk's
-threshold); nothing else may be read into it."""
+type Hex64 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
+"""64 bits as 16 lower-case hex digits."""
+
+type OpenName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,31}$")]
+"""A value of an open set: each field that holds one lists the values known today. A receiver treats a value it does
+not know as the field's stated fallback, never as an error, so a new value is no breaking change."""
+
+MAX_MEMBERS: Final = 100
+"""A story names at most this many members; the rest are counted, not named (a bound on the event's size)."""
+MAX_PICTURES: Final = 24
+"""A story shows at most this many distinct pictures."""
+MAX_CARRIERS: Final = 8
+"""A story picture names at most this many carriers."""
 
 
 @final
-class Lead(WireModel):
-    """The original a story leads with: never an aggregator's page."""
+class Fingerprint(WireModel):
+    """A picture's visual fingerprint, from its bytes as the Reader's browser received them. Two pictures are the same
+    scene when the smaller of their ``full`` and ``centre`` distances is small (Story desk's threshold); between that
+    and a looser one, only with a matching credit. Nothing else may be read into it."""
 
-    url: CheckedLink
-    publisher: Host
-    readable: bool
-    """Whether its page was read (``True``) or the story is told from its titles alone (``False``)."""
-    image: CheckedLink | None = None
-    """RS2's single picture, kept until RS8 tells the story from all its members; RS8 deletes the field and the entry
-    reads :attr:`~contracts.internal.events.StoryChanged.pictures`. Optional, so a receiver never needs it."""
+    full: Hex64
+    """A 64-bit difference hash (dHash) of the whole picture."""
+    centre: Hex64
+    """The same of its centre square, so an agency's 16:9, 3:2 and 1:1 crops of one photograph stay close."""
+    entropy: float = Field(ge=0)
+    """Shannon entropy of the 9x8 greyscale it was hashed from: below about 2, a flat picture whose hash says little."""
 
 
 @final
 class PreviewRules(WireModel):
-    """What a page says about showing it, carried whole: from its ``<meta name="robots">``, its ``X-Robots-Tag`` and
-    ``tdm-reservation`` headers and ``<meta name="tdm-reservation">``, directives addressed to no named crawler only.
-    Story desk honours them (``nosnippet``, ``max_snippet == 0`` or ``tdm_reserved``: no digest and no summary from this
-    page; ``max_image_preview == "none"``: none of its pictures); a raw consumer honours them itself."""
+    """What a page says about showing it: the most restrictive of its ``X-Robots-Tag`` and ``tdm-reservation``
+    headers, its served markup and its rendered markup, directives addressed to no named crawler only. Story desk
+    honours them (no snippet: no digest and no summary from this page; ``max_image_preview == "none"``: none of its
+    pictures); a consumer of the raw layer honours them itself."""
 
     nosnippet: bool = False
-    max_snippet: int | None = None
-    """``None``: unlimited; ``0``: no snippet at all."""
+    max_snippet: int | None = Field(default=None, ge=-1)
+    """``None`` or ``-1``: unlimited; ``0``: no snippet; ``n``: at most n characters of its text quoted."""
     noarchive: bool = False
-    max_image_preview: Literal["none", "standard", "large"] | None = None
+    max_image_preview: OpenName | None = None
+    """Known: ``none``, ``standard``, ``large``. Unknown: as ``standard``."""
+    unavailable_after: Instant | None = None
     tdm_reserved: bool = False
 
 
 @final
 class Passage(WireModel):
-    """One block of an article's plain text, in reading order; tables and lists flattened as trafilatura's text is."""
+    """One block of an article's plain text, in reading order; tables and lists flattened as trafilatura's text is.
+    Text the page marks ``data-nosnippet`` is not in it."""
 
     kind: Literal["passage"] = "passage"
     text: UntrustedText
@@ -65,7 +78,7 @@ class Picture(WireModel):
 
     kind: Literal["picture"] = "picture"
     url: CheckedLink
-    """The best candidate of its ``srcset``, else its ``src``, made absolute and checked (https, a public host name)."""
+    """The address the browser chose (``currentSrc``), checked (https, a public host name)."""
     alt: UntrustedText = UntrustedText("")
     caption: UntrustedText = UntrustedText("")
     """Its ``figcaption``, or the page's caption next to it; empty when none."""
@@ -75,58 +88,111 @@ class Picture(WireModel):
     height: int | None = Field(default=None, ge=1)
     """As rendered by the Reader's browser (natural size), else as declared; ``None`` when neither is known."""
     fingerprint: Fingerprint | None = None
-    """``None`` when the browser did not load it (refused, too large, timed out)."""
+    """``None`` when the browser did not load it (refused, too large, timed out, not a raster format)."""
     preview: bool = False
-    """The page's own preview picture (``og:image``). It is in the body even when the body does not show it."""
+    """The page's own preview picture (``og:image``), loaded in the same browser context; it is in the body even when
+    the body does not show it."""
 
 
 type BodyPart = Annotated[Passage | Picture, Field(discriminator="kind")]
 
 
 @final
-class Fact(WireModel):
-    """One fact an article states, in wirehound's own checked words. Made by Story desk's digest step from one article
-    revision, and checked against the passages it names."""
+class Figure(WireModel):
+    """One measured quantity a fact states, so that "12 dead" and "14 dead" are two values of one measure."""
 
-    id: Annotated[str, StringConstraints(pattern=r"^f[0-9]{1,3}$")]
-    """``f1``, ``f2``, ... in the order of the article; unique in one digest, meaningless outside it."""
+    measure: CheckedLine
+    """What is measured, in a few words: "dead", "price of a share", "release version"."""
+    value: str = Field(min_length=1, max_length=32)
+    """As stated, digits and one decimal point or a version string: compared as a number when it parses as one."""
+    unit: str | None = Field(default=None, max_length=16)
+    qualifier: OpenName = "exactly"
+    """Known: ``exactly``, ``about``, ``at-least``, ``at-most``. Unknown: as ``about``."""
+
+
+@final
+class Fact(WireModel):
+    """One fact an article states, in wirehound's own checked words: made by the Digest desk from one article revision
+    and verified against the passages it names (code checks, then entailment by a model of another family, then the
+    line filter)."""
+
+    id: Annotated[str, StringConstraints(pattern=r"^f[0-9]{1,4}$")]
+    """``f1``, ``f2``, ... Stable across revisions for a fact whose passages did not change; unique in one digest."""
     line: CheckedLine
-    kind: Literal["event", "figure", "quote", "claim", "background"]
-    """``claim``: what someone asserts and the article does not confirm; ``quote``: a person's words, retold."""
+    """The fact, at most 18 words; who said it and when are in their own fields, not squeezed into it."""
+    kind: OpenName
+    """Known: ``event``, ``figure``, ``quote``, ``statement``, ``background``, ``correction``. Unknown: as
+    ``statement``."""
+    stance: OpenName = "asserted"
+    """How the article holds it. Known: ``asserted`` (in its own voice), ``attributed`` (someone it names says so),
+    ``denied``, ``speculative``, ``opinion``. Unknown: as ``attributed``."""
+    attributed_to: CheckedLine | None = None
+    """Who the article says it comes from, when ``stance`` is not ``asserted``."""
+    as_of: Instant | None = None
+    """When the fact holds, as the article dates it; ``None`` when it does not."""
+    figures: tuple[Figure, ...] = ()
     passages: tuple[int, ...] = Field(min_length=1)
-    """Indexes into the article's body (``ArticleRead.body``, counting every part) of the passages that state it."""
+    """Indexes into the article's body (``ArticleRendered.body``, counting every part) of the passages that state it."""
+    quote: UntrustedText | None = None
+    """For ``kind == "quote"``: the words as the article prints them, an exact substring of a named passage."""
+    language: str | None = Field(default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{1,8})*$")
+
+
+@final
+class FactRef(WireModel):
+    """One fact of one member's digest at one revision: what a told sentence cites. It resolves through the story's
+    ``basis``."""
+
+    item_id: ItemId
+    revision: int = Field(ge=1)
+    fact_id: Annotated[str, StringConstraints(pattern=r"^f[0-9]{1,4}$")]
+
+
+@final
+class CitedLine(WireModel):
+    """A sentence wirehound tells, with the facts it is told from."""
+
+    line: CheckedLine
+    cites: tuple[FactRef, ...] = ()
+    """At least one when the story is told synthetically; empty only when told from a lead's text (``telling ==
+    "lead"``)."""
 
 
 @final
 class KeyPoint(WireModel):
-    """One key point of a story and the members it is told from."""
+    """One key point of a story. Its ``id`` is stable across versions, so a version changes the points it must."""
 
+    id: Annotated[str, StringConstraints(pattern=r"^k[0-9]{1,4}$")]
     line: CheckedLine
-    backed_by: tuple[ItemId, ...] = ()
-    """The members whose digests state it. Never empty from RS8 on; empty only in a story told from its lead alone
-    (RS2's telling, until RS8)."""
-    disputed_by: tuple[ItemId, ...] = ()
-    """Members that state otherwise. When not empty, ``line`` says who says what."""
-
-    @model_validator(mode="before")
-    @classmethod
-    def _a_bare_line(cls, data: Any) -> Any:
-        """A bare string is a key point with no backing: how RS2's pre-release sender and stores wrote one."""
-        return {"line": data} if isinstance(data, str) else data
+    cites: tuple[FactRef, ...] = ()
+    """As :attr:`CitedLine.cites`."""
+    support: OpenName = "single-source"
+    """Known: ``corroborated`` (two or more publishers), ``single-source`` (said by one, so ``line`` names it),
+    ``disputed`` (members state otherwise, and ``line`` says who says what), ``superseded``. Unknown: as
+    ``single-source``."""
 
 
 @final
 class Summary(WireModel):
     """What a story says, in wirehound's own checked sentences: an ``opening`` (what happened, to whom, when), then
     ``key_points`` (figures, versions, dates, what changes for whom). As long as the story needs: no count is part of
-    the contract. Written only from the digests of its members (RS8; RS2 wrote it from the lead's text), never from
-    titles.
+    the contract.
 
     Invariant: ``opening`` is never empty. A story with nothing to say holds no ``Summary`` (``None``), never an empty
     one."""
 
-    opening: tuple[CheckedLine, ...] = Field(min_length=1)
+    opening: tuple[CitedLine, ...] = Field(min_length=1)
     key_points: tuple[KeyPoint, ...] = ()
+
+
+@final
+class Lead(WireModel):
+    """The original a story links to: its first member that could be read, never an aggregator's page."""
+
+    url: CheckedLink
+    publisher: Host
+    readable: bool
+    """Whether its page was read (``True``) or the story is told from its titles alone (``False``)."""
 
 
 @final
@@ -142,14 +208,15 @@ class PictureCarrier(WireModel):
 
 @final
 class StoryPicture(WireModel):
-    """One distinct picture of a story: the same scene from several members is one ``StoryPicture``."""
+    """One distinct picture of a story: the same scene from several members is one ``StoryPicture``. The order of a
+    story's pictures is fixed for each told version: a quiet member adds a carrier, never moves a picture."""
 
     url: CheckedLink
-    """The instance shown: the largest of its carriers'."""
+    """The instance shown: the largest of its carriers' when the version was told."""
     width: int | None = Field(default=None, ge=1)
     height: int | None = Field(default=None, ge=1)
     alt: UntrustedText = UntrustedText("")
     fingerprint: Fingerprint | None = None
     """``None``: folded with others by address alone."""
-    carried_by: tuple[PictureCarrier, ...] = Field(min_length=1)
-    """Every member that shows it, the earliest first."""
+    carried_by: tuple[PictureCarrier, ...] = Field(min_length=1, max_length=MAX_CARRIERS)
+    """Members that show it, the earliest first."""

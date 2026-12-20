@@ -15,7 +15,7 @@ from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
 from consumer_api.ports import FeedPage
 from contracts.ids import StoryId
 from contracts.internal.events import StoryChanged
-from contracts.published import Lead, Summary
+from contracts.published import Lead, StoryPicture, Summary
 from persistence.ports import StoredReplies, UpsertResult
 from persistence.sqlalchemy.repositories import SqlStoredReplies
 from persistence.sqlalchemy.stored import rechecked
@@ -43,6 +43,7 @@ class SqlView:
                 summary=None if kept.summary is None else kept.summary.model_dump(mode="json"),
                 folded_in=[{"link": other.link, "publisher": other.publisher} for other in kept.folded_in],
                 changed_at=kept.changed_at,
+                pictures=[picture.model_dump(mode="json") for picture in kept.pictures],
             ),
         )
 
@@ -83,6 +84,7 @@ def _story(row: ViewStoryRow, earlier: str | None) -> ViewStory | None:
             summary=None if row.summary is None else Summary.model_validate(row.summary),
             folded_in=_FOLDED_IN.validate_python(row.folded_in),
             changed_at=row.changed_at,
+            pictures=tuple(StoryPicture.model_validate(each) for each in row.pictures),
         ),
     )
     if story is None or earlier is None:

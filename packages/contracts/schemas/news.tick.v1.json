@@ -1,0 +1,19 @@
+{
+  "$defs": {
+    "Instant": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "description": "From the clock on one fixed schedule (every minute). Carries no install data. Key ``\"tick\"``.",
+  "properties": {
+    "slot": {
+      "$ref": "#/$defs/Instant"
+    }
+  },
+  "required": [
+    "slot"
+  ],
+  "title": "Tick",
+  "type": "object"
+}

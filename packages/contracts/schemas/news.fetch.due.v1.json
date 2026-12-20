@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "ArticleTarget": {
+      "properties": {
+        "kind": {
+          "const": "article",
+          "default": "article",
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "ArticleTarget",
+      "type": "object"
+    },
+    "GitHubRepo": {
+      "description": "A public repository; its README is read from the public repo page, never GitHub's API (no token).",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "name"
+      ],
+      "title": "GitHubRepo",
+      "type": "object"
+    },
+    "ReadmeTarget": {
+      "properties": {
+        "kind": {
+          "const": "readme",
+          "default": "readme",
+          "title": "Kind",
+          "type": "string"
+        },
+        "repo": {
+          "$ref": "#/$defs/GitHubRepo"
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "title": "ReadmeTarget",
+      "type": "object"
+    }
+  },
+  "description": "Sourcing to itself: one each time an item's address is to be read, for the first time or again (one fetch per\ncall, rule 4). Key: ``itemId``.",
+  "properties": {
+    "itemId": {
+      "title": "Itemid",
+      "type": "string"
+    },
+    "what": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArticleTarget"
+        },
+        {
+          "$ref": "#/$defs/ReadmeTarget"
+        }
+      ],
+      "title": "What"
+    }
+  },
+  "required": [
+    "itemId",
+    "what"
+  ],
+  "title": "FetchDue",
+  "type": "object"
+}

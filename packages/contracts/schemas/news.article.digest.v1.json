@@ -1,0 +1,195 @@
+{
+  "$defs": {
+    "Fact": {
+      "description": "One fact an article states, in wirehound's own checked words: made by the Digest desk from one article revision\nand verified against the passages it names (code checks, then entailment by a model of another family, then the\nline filter).",
+      "properties": {
+        "asOf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Instant"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "attributedTo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attributedto"
+        },
+        "figures": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Figure"
+          },
+          "title": "Figures",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^f[0-9]{1,4}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/OpenName"
+        },
+        "language": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{1,8})*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Language"
+        },
+        "line": {
+          "title": "Line",
+          "type": "string"
+        },
+        "passages": {
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Passages",
+          "type": "array"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quote"
+        },
+        "stance": {
+          "$ref": "#/$defs/OpenName",
+          "default": "asserted"
+        }
+      },
+      "required": [
+        "id",
+        "line",
+        "kind",
+        "passages"
+      ],
+      "title": "Fact",
+      "type": "object"
+    },
+    "Figure": {
+      "description": "One measured quantity a fact states, so that \"12 dead\" and \"14 dead\" are two values of one measure.",
+      "properties": {
+        "measure": {
+          "title": "Measure",
+          "type": "string"
+        },
+        "qualifier": {
+          "$ref": "#/$defs/OpenName",
+          "default": "exactly"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 16,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "value": {
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "measure",
+        "value"
+      ],
+      "title": "Figure",
+      "type": "object"
+    },
+    "Instant": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "OpenName": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "type": "string"
+    },
+    "Seq": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "description": "The digest layer. State: one article revision's facts, in wirehound's own checked lines, each verified against\nthe passages it names. Key: ``itemId``, on ``digests``. Made once per ``ArticleRendered`` revision by the Digest\ndesk; a digest older than the newest article of its item is dropped by its receivers.",
+  "properties": {
+    "facts": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Fact"
+      },
+      "title": "Facts",
+      "type": "array"
+    },
+    "itemId": {
+      "title": "Itemid",
+      "type": "string"
+    },
+    "madeBy": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Madeby",
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "seq": {
+      "$ref": "#/$defs/Seq"
+    },
+    "withheld": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpenName"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "itemId",
+    "seq",
+    "revision",
+    "madeBy"
+  ],
+  "title": "ArticleDigest",
+  "type": "object"
+}

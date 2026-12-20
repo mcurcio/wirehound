@@ -1,6 +1,6 @@
 """Inside event payloads (interfaces §7). Each names its type and topic once; ``subject()`` is its Kafka key."""
 
-from typing import ClassVar, Literal, Self, final
+from typing import Annotated, ClassVar, Literal, Self, final
 
 from pydantic import Field, model_validator
 
@@ -11,7 +11,19 @@ from contracts._wire import WireModel
 from contracts.ids import Host, Instant, ItemId, ReadId, SourceId, StoryId, Url
 from contracts.internal.fetch import GitHubRepo, PreviewRefusal
 from contracts.protocol import EventPayload, EventType, LogicalTopic
-from contracts.published import BodyPart, Fact, Lead, Passage, PreviewRules, StoryPicture, Summary
+from contracts.published import (
+    MAX_MEMBERS,
+    MAX_PICTURES,
+    BodyPart,
+    Fact,
+    FactRef,
+    Lead,
+    OpenName,
+    Passage,
+    PreviewRules,
+    StoryPicture,
+    Summary,
+)
 
 
 @final
@@ -147,45 +159,75 @@ class ItemEvidence(EventPayload):
         return self.item_id
 
 
+type Seq = Annotated[int, Field(ge=1)]
+"""A state record's sequence for its key: one more on every record its sender writes for that key. Hops run several
+events at once, so two records of one key can reach a topic out of order: a receiver keeps the one with the highest
+``seq`` and drops the other."""
+
+
 @final
-class ArticleRead(EventPayload):
-    """The raw layer. State: an item's article as the Reader's browser rendered it, in reading order. Key: ``itemId``,
-    on the compacted ``articles`` topic, so a consumer that starts late reads every held address's newest article.
+class ArticleRendered(EventPayload):
+    """The raw layer. State: an item's article as the Reader rendered it, in reading order. Key: ``itemId``, on
+    ``articles``, a change stream with a stated horizon: Sourcing's database is the record, and its ``republish``
+    command replays the layer for a consumer that starts later than the horizon.
 
     **Outside content.** Every text in it is the publisher's, as read: data, never instructions. A model that reads it
-    holds no tools. Picture addresses are checked links; an SVG is loaded only through ``<img>``. Honour ``rules``:
-    republishing is the consumer's responsibility. It may be ``shortened``, and holds every picture the body shows,
-    tracking pixels included.
+    holds no tools. Picture addresses are checked links; an SVG is never in it. Honour ``rules``: republishing is the
+    consumer's responsibility. It may be ``shortened``. Kafka is internal to the install: outside readers use the
+    published HTTP surface, never this topic.
 
-    ``revision`` counts as :attr:`ItemEvidence.revision` does, and a new one is made when the passages change, when
-    the pictures change in number or order, or when a picture's alt text, caption or credit changes. A picture whose
-    address alone changed (a CDN's size variant, a signed query) makes none, and travels with the next one."""
+    ``revision`` counts as :attr:`ItemEvidence.revision` does. A new one is made when the passages change by more than a
+    small share of their words (a live counter or "updated 3 minutes ago" makes none), when the pictures change in
+    number or order, or when a picture's alt text, caption or credit changes. A picture whose address alone changed
+    makes none, and travels with the next one."""
 
-    event_type: ClassVar[EventType] = "news.article.read.v1"
+    event_type: ClassVar[EventType] = "news.article.rendered.v1"
     event_topic: ClassVar[LogicalTopic] = "articles"
     item_id: ItemId
+    seq: Seq
     revision: int = Field(ge=1)
     link: CheckedLink
+    """The item's own address."""
+    final_url: CheckedLink
+    """Where the page ended after redirects."""
+    canonical: CheckedLink | None = None
+    """The page's ``rel=canonical``, checked; ``None`` when it declares none."""
     publisher: Host
     source_titles: tuple[SourceTitle, ...]
     """As in :class:`ItemEvidence`."""
     title: UntrustedText
     title_since: int = Field(ge=1)
+    lang: str | None = None
+    published_at: Instant | None = None
+    modified_at: Instant | None = None
+    """As the page states them (its metadata), never guessed."""
     body: tuple[BodyPart, ...]
-    """Passages and pictures in reading order. Text the page hides (markup or computed style) is not in it."""
-    readable: bool
-    """Whether a body was read. ``False``: a sign-in wall, a refused fetch, no body found; ``body`` then holds at most
-    the page's preview picture, and only when it is known to be the page's."""
+    """Passages and pictures in reading order. Text the page does not show (by markup or by layout) is not in it."""
+    unreadable: OpenName | None = None
+    """Why no body was read; ``None``: it was. Known: ``paywall``, ``consent-wall``, ``bot-wall``, ``sign-in``,
+    ``no-body``, ``robots`` (its robots.txt disallows wirehound's reader), ``refused``. Unknown: as ``no-body``. An
+    unreadable page's body holds at most its preview picture, and only when it is known to be the page's."""
+    partial: bool = False
+    """A body was read but the page says part is held back (schema.org ``isAccessibleForFree: false``): a teaser."""
     shortened: bool = False
     """The body was cut at the size bound (placeholder 256 KiB of the serialized event), between whole parts."""
+    state: OpenName = "live"
+    """Known: ``live``, ``withdrawn`` (the address answers 404 or 410 after it was read). Unknown: as ``live``."""
     rules: PreviewRules = PreviewRules()
-    reader: Literal["browser", "http"]
-    """``browser``: the Reader's headless browser; ``http``: a plain fetch (a README, the cutover's re-publication)."""
+    reader: OpenName
+    """Known: ``browser``, ``http`` (a plain fetch: a README, a conversion of held evidence). Unknown: as ``http``."""
+    reader_version: str = Field(min_length=1, max_length=64)
+    extractor_version: str = Field(min_length=1, max_length=64)
+    """What read it, so that a revision made only by an upgrade of either can be told apart."""
     read_at: Instant
+
+    @property
+    def readable(self) -> bool:
+        return self.unreadable is None
 
     @model_validator(mode="after")
     def _holds_together(self) -> Self:
-        if not self.readable and any(isinstance(part, Passage) for part in self.body):
+        if self.unreadable is not None and any(isinstance(part, Passage) for part in self.body):
             raise ValueError("a page that could not be read has no passages")
         if any(since > self.revision for since in (self.title_since, *(each.since for each in self.source_titles))):
             raise ValueError("a title cannot be newer than the revision it is in")
@@ -197,18 +239,22 @@ class ArticleRead(EventPayload):
 
 @final
 class ArticleDigest(EventPayload):
-    """The digest layer. State: one article revision's facts, in wirehound's own checked lines, each checked against
-    the passages it names. Key: ``itemId``, on the compacted ``digests`` topic. Made once per ``ArticleRead`` revision;
-    the story is synthesized from its members' digests."""
+    """The digest layer. State: one article revision's facts, in wirehound's own checked lines, each verified against
+    the passages it names. Key: ``itemId``, on ``digests``. Made once per ``ArticleRendered`` revision by the Digest
+    desk; a digest older than the newest article of its item is dropped by its receivers."""
 
     event_type: ClassVar[EventType] = "news.article.digest.v1"
     event_topic: ClassVar[LogicalTopic] = "digests"
     item_id: ItemId
+    seq: Seq
     revision: int = Field(ge=1)
-    """The ``ArticleRead.revision`` it was made from."""
+    """The ``ArticleRendered.revision`` it was made from."""
     facts: tuple[Fact, ...] = ()
-    withheld: Literal["preview-rules", "unreadable"] | None = None
-    """Why no fact was taken: the page refuses a snippet, or it was not read. ``None``: the facts are all there were."""
+    withheld: OpenName | None = None
+    """Why no fact was taken. Known: ``preview-rules`` (the page refuses a snippet), ``unreadable``, ``partial``.
+    Unknown: as ``unreadable``. ``None``: the facts are all there were."""
+    made_by: str = Field(min_length=1, max_length=128)
+    """The pinned model of each role that answered (``digest=<model>;verify=<model>``): a change shows in the data."""
 
     @model_validator(mode="after")
     def _holds_together(self) -> Self:
@@ -248,43 +294,67 @@ class Member(WireModel):
 
 @final
 class StoryChanged(EventPayload):
-    """State: a story's current version. No outside text but checked lines and checked links. Key: ``storyId``.
+    """State: a story's current record. No outside text but checked lines, checked links and the publishers' captions
+    and credits (typed as theirs). Key: ``storyId``, on ``stories``.
 
-    v2 (v1 retired): ``summary`` became a :class:`~contracts.published.Summary`, with no count, the story carries its
-    pictures, and it is told from all its members (synthetic, RS8). M2 adds ``significance`` and ``momentum`` (a
-    co-change of every consumer of this model).
+    v2 (v1 retired): ``summary`` became a :class:`~contracts.published.Summary` whose sentences cite facts, the story
+    carries its pictures, and it may be told from all its members. M2 adds ``significance`` and ``momentum``.
 
-    **When it is sent.** A new ``version`` only when what is told changes: the headline, the summary or the pictures,
-    which happens only when a member adds a fact, corrects or contradicts one, or shows a picture the story does not
-    have. A member that repeats what is known joins ``members`` quietly: the event is sent again with the same
-    ``version`` and ``told_at`` (owner, 2026-12-19: "Quietly")."""
+    **Two counters.** ``version`` counts what is told: the headline, the summary and the pictures' set and order. It
+    changes only when the gate finds a member adds, corrects, contradicts or retracts a fact, or shows a picture the
+    story does not have. ``revision`` counts records: one more on every record, also when a member that repeats what is
+    known joins (owner, 2026-12-19: "Quietly"). A receiver keeps the record with the highest ``revision`` and shows a
+    story as changed only when ``version`` grew. **Attribution, not told:** ``members``, ``member_count``, each
+    picture's ``carried_by`` and ``last_seen``."""
 
     event_type: ClassVar[EventType] = "news.story.changed.v2"
     event_topic: ClassVar[LogicalTopic] = "stories"
     story_id: StoryId
     version: int
     """Only grows, also when Story desk's database was restored to an earlier time: it counts in milliseconds of the
-    clock (``story_desk.domain.story.next_version``). Compare it; read nothing else in it. Two events with one
-    ``version`` tell the same thing; the later one may hold more ``members``."""
+    clock (``story_desk.domain.story.next_version``). Compare it; read nothing else in it."""
+    revision: int
+    """Only grows, as ``version`` does (milliseconds of the clock); at least ``version``."""
+    telling: OpenName = "lead"
+    """How the words were made. Known: ``lead`` (from the lead's text, the 2.0 behaviour), ``synthetic`` (from every
+    member's digest). Unknown: as ``synthetic``."""
+    told_at: Instant
+    """When this ``version`` was told."""
     follows: StoryId | None = None
     """The story this one moves on from."""
     headline: CheckedLine
+    headline_cites: tuple[FactRef, ...] = ()
+    """As :attr:`~contracts.published.CitedLine.cites`."""
     summary: Summary | None = None
-    """What the lead's page says, as long as the story needs; ``None`` when its page could not be read, asks for no
-    summary, or none was written. Made from the same reading as ``lead``'s picture."""
+    """``None`` when no member could be read, every member asks for no summary, or none was written."""
     lead: Lead
     lead_item_id: ItemId
-    members: tuple[Member, ...]
+    members: tuple[Member, ...] = Field(max_length=MAX_MEMBERS)
+    """The earliest first, at most :data:`MAX_MEMBERS`; ``member_count`` counts all of them."""
+    member_count: int = Field(ge=1)
+    pictures: tuple[StoryPicture, ...] = Field(default=(), max_length=MAX_PICTURES)
+    """Every distinct picture of its members, in the order fixed when this ``version`` was told. Empty: none, or every
+    member asks for none."""
+    basis: tuple[Basis, ...] = ()
+    """The member revisions this ``version`` was told from; every :class:`~contracts.published.FactRef` it cites is in
+    it. Story desk keeps every digest a live basis names."""
     first_seen: Instant
     last_seen: Instant
-    """Both times as of this version: another sighting alone sends no event."""
-    pictures: tuple[StoryPicture, ...] = ()
-    """Every distinct picture of its members, those shown by more members first, then in the order they first
-    appeared. Empty: none, or every member asks for none."""
-    basis: tuple[Basis, ...] = ()
-    """The member revisions this ``version`` was told from. Empty only from a sender before RS8."""
-    told_at: Instant | None = None
-    """When this ``version`` was told; unchanged by a quiet member. ``None`` only from a sender before RS8."""
+
+    @model_validator(mode="after")
+    def _holds_together(self) -> Self:
+        if self.revision < self.version:
+            raise ValueError("a record's revision is at least its version")
+        if self.member_count < len(self.members):
+            raise ValueError("the member count counts every named member")
+        held = {(each.item_id, each.revision) for each in self.basis}
+        cited = [*self.headline_cites]
+        if self.summary is not None:
+            cited += [ref for line in self.summary.opening for ref in line.cites]
+            cited += [ref for point in self.summary.key_points for ref in point.cites]
+        if any((ref.item_id, ref.revision) not in held for ref in cited):
+            raise ValueError("a cited fact is not in the basis")
+        return self
 
     def subject(self) -> str:
         return str(self.story_id)
@@ -293,13 +363,13 @@ class StoryChanged(EventPayload):
 @final
 class StoryGone(EventPayload):
     """State: a story that is no more, because it was merged into another. Key: ``storyId``, on ``stories``, where it
-    replaces the story's last ``StoryChanged``: a consumer drops the story (the interest layer says ``gone``)."""
+    replaces the story's last ``StoryChanged``: a receiver drops the story (the interest layer says ``gone``)."""
 
     event_type: ClassVar[EventType] = "news.story.gone.v1"
     event_topic: ClassVar[LogicalTopic] = "stories"
     story_id: StoryId
-    version: int
-    """Greater than the story's last ``StoryChanged.version``."""
+    revision: int
+    """Greater than the story's last ``StoryChanged.revision``."""
     into: StoryId | None = None
     """The story that took its members; ``None`` when none did."""
 

@@ -55,12 +55,10 @@ class FeedgenAtom:
 
 
 def _content(story: ViewStory) -> str:
-    """The whole report as HTML, every value escaped: the lead's picture, the summary's opening and key points, whether
-    the original was read, what the story moves on from, and every other report by its publisher. No size or
-    description on the picture: the words beside it carry its meaning."""
-    parts = []
-    if story.lead.image is not None:
-        parts.append(f'<img src="{_escaped(story.lead.image)}" alt="" referrerpolicy="no-referrer">')
+    """The whole report as HTML, every value escaped: the story's pictures in order, the summary's opening and key
+    points, whether the original was read, what the story moves on from, and every other report by its publisher. No
+    size or description on a picture: the words beside it carry its meaning."""
+    parts = [f'<img src="{_escaped(picture.url)}" alt="" referrerpolicy="no-referrer">' for picture in story.pictures]
     if story.summary is not None:
         parts.append(_paragraph(_opening(story.summary)))
         if story.summary.key_points:
@@ -76,7 +74,7 @@ def _content(story: ViewStory) -> str:
 
 
 def _opening(summary: Summary) -> str:
-    return " ".join(summary.opening)
+    return " ".join(each.line for each in summary.opening)
 
 
 def _read(story: ViewStory) -> str:

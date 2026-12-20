@@ -1,0 +1,103 @@
+{
+  "$defs": {
+    "PreviewRefusal": {
+      "enum": [
+        "summary",
+        "picture"
+      ],
+      "type": "string"
+    },
+    "SourceTitle": {
+      "description": "What one source calls an item.",
+      "properties": {
+        "since": {
+          "minimum": 1,
+          "title": "Since",
+          "type": "integer"
+        },
+        "sourceId": {
+          "title": "Sourceid",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceId",
+        "title",
+        "since"
+      ],
+      "title": "SourceTitle",
+      "type": "object"
+    }
+  },
+  "description": "State: what the item's address says now, by its page and by the sources that show it. Key: ``itemId``.\n\nEvery title comes with the revision that brought it, so a receiver that missed a revision, or handles only the\nnewest, still sees each change since the one it knows.\n\nThe only payload carrying an original's text; ``items`` is read by the judging services only.",
+  "properties": {
+    "image": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Image"
+    },
+    "itemId": {
+      "title": "Itemid",
+      "type": "string"
+    },
+    "readable": {
+      "title": "Readable",
+      "type": "boolean"
+    },
+    "refuses": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PreviewRefusal"
+      },
+      "title": "Refuses",
+      "type": "array"
+    },
+    "revision": {
+      "minimum": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "sourceTitles": {
+      "items": {
+        "$ref": "#/$defs/SourceTitle"
+      },
+      "title": "Sourcetitles",
+      "type": "array"
+    },
+    "text": {
+      "title": "Text",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "titleSince": {
+      "minimum": 1,
+      "title": "Titlesince",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "itemId",
+    "revision",
+    "sourceTitles",
+    "title",
+    "titleSince",
+    "text",
+    "readable"
+  ],
+  "title": "ItemEvidence",
+  "type": "object"
+}

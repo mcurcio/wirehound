@@ -1,0 +1,413 @@
+{
+  "$defs": {
+    "BodyPart": {
+      "discriminator": {
+        "mapping": {
+          "passage": "#/$defs/Passage",
+          "picture": "#/$defs/Picture"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Passage"
+        },
+        {
+          "$ref": "#/$defs/Picture"
+        }
+      ]
+    },
+    "Fingerprint": {
+      "description": "A picture's visual fingerprint, from its bytes as the Reader's browser received them. Two pictures are the same\nscene when the smaller of their ``full`` and ``centre`` distances is small (Story desk's threshold); between that\nand a looser one, only with a matching credit. Nothing else may be read into it.",
+      "properties": {
+        "centre": {
+          "$ref": "#/$defs/Hex64"
+        },
+        "entropy": {
+          "minimum": 0,
+          "title": "Entropy",
+          "type": "number"
+        },
+        "full": {
+          "$ref": "#/$defs/Hex64"
+        }
+      },
+      "required": [
+        "full",
+        "centre",
+        "entropy"
+      ],
+      "title": "Fingerprint",
+      "type": "object"
+    },
+    "Hex64": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
+    },
+    "Instant": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "OpenName": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "type": "string"
+    },
+    "Passage": {
+      "description": "One block of an article's plain text, in reading order; tables and lists flattened as trafilatura's text is.\nText the page marks ``data-nosnippet`` is not in it.",
+      "properties": {
+        "kind": {
+          "const": "passage",
+          "default": "passage",
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "Passage",
+      "type": "object"
+    },
+    "Picture": {
+      "description": "One picture of an article, as the page shows it. Every text in it is the publisher's.",
+      "properties": {
+        "alt": {
+          "default": {
+            "_text": ""
+          },
+          "title": "Alt",
+          "type": "string"
+        },
+        "caption": {
+          "default": {
+            "_text": ""
+          },
+          "title": "Caption",
+          "type": "string"
+        },
+        "credit": {
+          "default": {
+            "_text": ""
+          },
+          "title": "Credit",
+          "type": "string"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fingerprint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "height": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "kind": {
+          "const": "picture",
+          "default": "picture",
+          "title": "Kind",
+          "type": "string"
+        },
+        "preview": {
+          "default": false,
+          "title": "Preview",
+          "type": "boolean"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "Picture",
+      "type": "object"
+    },
+    "PreviewRules": {
+      "description": "What a page says about showing it: the most restrictive of its ``X-Robots-Tag`` and ``tdm-reservation``\nheaders, its served markup and its rendered markup, directives addressed to no named crawler only. Story desk\nhonours them (no snippet: no digest and no summary from this page; ``max_image_preview == \"none\"``: none of its\npictures); a consumer of the raw layer honours them itself.",
+      "properties": {
+        "maxImagePreview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "maxSnippet": {
+          "anyOf": [
+            {
+              "minimum": -1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxsnippet"
+        },
+        "noarchive": {
+          "default": false,
+          "title": "Noarchive",
+          "type": "boolean"
+        },
+        "nosnippet": {
+          "default": false,
+          "title": "Nosnippet",
+          "type": "boolean"
+        },
+        "tdmReserved": {
+          "default": false,
+          "title": "Tdmreserved",
+          "type": "boolean"
+        },
+        "unavailableAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Instant"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "PreviewRules",
+      "type": "object"
+    },
+    "Seq": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "SourceTitle": {
+      "description": "What one source calls an item.",
+      "properties": {
+        "since": {
+          "minimum": 1,
+          "title": "Since",
+          "type": "integer"
+        },
+        "sourceId": {
+          "title": "Sourceid",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceId",
+        "title",
+        "since"
+      ],
+      "title": "SourceTitle",
+      "type": "object"
+    }
+  },
+  "description": "The raw layer. State: an item's article as the Reader rendered it, in reading order. Key: ``itemId``, on\n``articles``, a change stream with a stated horizon: Sourcing's database is the record, and its ``republish``\ncommand replays the layer for a consumer that starts later than the horizon.\n\n**Outside content.** Every text in it is the publisher's, as read: data, never instructions. A model that reads it\nholds no tools. Picture addresses are checked links; an SVG is never in it. Honour ``rules``: republishing is the\nconsumer's responsibility. It may be ``shortened``. Kafka is internal to the install: outside readers use the\npublished HTTP surface, never this topic.\n\n``revision`` counts as :attr:`ItemEvidence.revision` does. A new one is made when the passages change by more than a\nsmall share of their words (a live counter or \"updated 3 minutes ago\" makes none), when the pictures change in\nnumber or order, or when a picture's alt text, caption or credit changes. A picture whose address alone changed\nmakes none, and travels with the next one.",
+  "properties": {
+    "body": {
+      "items": {
+        "$ref": "#/$defs/BodyPart"
+      },
+      "title": "Body",
+      "type": "array"
+    },
+    "canonical": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Canonical"
+    },
+    "extractorVersion": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Extractorversion",
+      "type": "string"
+    },
+    "finalUrl": {
+      "title": "Finalurl",
+      "type": "string"
+    },
+    "itemId": {
+      "title": "Itemid",
+      "type": "string"
+    },
+    "lang": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lang"
+    },
+    "link": {
+      "title": "Link",
+      "type": "string"
+    },
+    "modifiedAt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Instant"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "partial": {
+      "default": false,
+      "title": "Partial",
+      "type": "boolean"
+    },
+    "publishedAt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Instant"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "publisher": {
+      "title": "Publisher",
+      "type": "string"
+    },
+    "readAt": {
+      "$ref": "#/$defs/Instant"
+    },
+    "reader": {
+      "$ref": "#/$defs/OpenName"
+    },
+    "readerVersion": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Readerversion",
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "rules": {
+      "$ref": "#/$defs/PreviewRules",
+      "default": {
+        "maxImagePreview": null,
+        "maxSnippet": null,
+        "noarchive": false,
+        "nosnippet": false,
+        "tdmReserved": false,
+        "unavailableAfter": null
+      }
+    },
+    "seq": {
+      "$ref": "#/$defs/Seq"
+    },
+    "shortened": {
+      "default": false,
+      "title": "Shortened",
+      "type": "boolean"
+    },
+    "sourceTitles": {
+      "items": {
+        "$ref": "#/$defs/SourceTitle"
+      },
+      "title": "Sourcetitles",
+      "type": "array"
+    },
+    "state": {
+      "$ref": "#/$defs/OpenName",
+      "default": "live"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "titleSince": {
+      "minimum": 1,
+      "title": "Titlesince",
+      "type": "integer"
+    },
+    "unreadable": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpenName"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "itemId",
+    "seq",
+    "revision",
+    "link",
+    "finalUrl",
+    "publisher",
+    "sourceTitles",
+    "title",
+    "titleSince",
+    "body",
+    "reader",
+    "readerVersion",
+    "extractorVersion",
+    "readAt"
+  ],
+  "title": "ArticleRendered",
+  "type": "object"
+}
