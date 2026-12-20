@@ -2,7 +2,7 @@
 
 **Delivers:** the Digest desk reads `articles` and makes one `ArticleDigest` per article revision: facts with kind,
 stance, attribution, time and figures, each verified against its passages. Stories are still told from the lead.
-Release 2.3.0.
+Release 2.4.0.
 
 **After:** RS5. **Beside:** RS6, RS9. **Packages:** `digest_desk` (new service, same image), `models` (a role per
 task), evals.

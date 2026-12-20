@@ -57,7 +57,7 @@
       "type": "object"
     }
   },
-  "description": "Sourcing to itself: one each time an item's address is to be read, for the first time or again (one fetch per\ncall, rule 4). Key: ``itemId``.",
+  "description": "Sourcing to itself: one each time an item's address is to be read, for the first time or again (one fetch per\ncall, rule 4). Key: ``itemId``. On its own topic, read by a hop of its own, so a slow page never holds up a source's\nread; on ``reads`` until 2.1.0, where what is left of it drains.",
   "properties": {
     "itemId": {
       "title": "Itemid",

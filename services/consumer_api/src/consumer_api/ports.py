@@ -26,9 +26,9 @@ class FeedPage:
 
     @classmethod
     def of(cls, stories: Sequence[ViewStory]) -> "FeedPage":
-        """The page of ``stories``, its validator taken from their ids and versions, in order, and from the headlines
+        """The page of ``stories``, its validator taken from their ids and revisions, in order, and from the headlines
         that other stories lend them: those change without a new version here."""
-        listed = "\n".join(f"{story.story_id} {story.version} {story.earlier or ''}" for story in stories)
+        listed = "\n".join(f"{story.story_id} {story.revision} {story.earlier or ''}" for story in stories)
         return cls(stories=tuple(stories), etag=ETag(f'"{hashlib.sha256(listed.encode()).hexdigest()}"'))
 
     def document_etag(self, renderer: "FeedRenderer") -> ETag:
@@ -38,7 +38,8 @@ class FeedPage:
 
 class ViewRepository(Protocol):
     async def apply_story(self, story: StoryChanged, *, changed_at: datetime) -> UpsertResult:
-        """``upsert_if_newer`` by the story's version. ``changed_at``: the event's time."""
+        """``upsert_if_newer`` by the story's revision: the highest is kept, whatever order records came in.
+        ``changed_at``: the event's time."""
         ...
 
     async def feed(self, limit: int) -> FeedPage:

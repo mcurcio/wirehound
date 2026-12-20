@@ -28,10 +28,12 @@ from contracts.published import (
 
 @final
 class Tick(EventPayload):
-    """From the clock on one fixed schedule (every minute). Carries no install data. Key ``"tick"``."""
+    """From the clock on one fixed schedule (every minute), on its own topic: every service that has work due later
+    reads it, so that what it emits then still has a consumed cause. Carries no install data. Key ``"tick"``. On
+    ``reads`` until 2.1.0, where what is left of it drains."""
 
     event_type: ClassVar[EventType] = "news.tick.v1"
-    event_topic: ClassVar[LogicalTopic] = "reads"
+    event_topic: ClassVar[LogicalTopic] = "ticks"
     slot: Instant
     """The minute the clock fired for (seconds zero): two clock pods firing in one minute send the same slot."""
 
@@ -67,10 +69,11 @@ class ReadmeTarget(WireModel):
 @final
 class FetchDue(EventPayload):
     """Sourcing to itself: one each time an item's address is to be read, for the first time or again (one fetch per
-    call, rule 4). Key: ``itemId``."""
+    call, rule 4). Key: ``itemId``. On its own topic, read by a hop of its own, so a slow page never holds up a source's
+    read; on ``reads`` until 2.1.0, where what is left of it drains."""
 
     event_type: ClassVar[EventType] = "news.fetch.due.v1"
-    event_topic: ClassVar[LogicalTopic] = "reads"
+    event_topic: ClassVar[LogicalTopic] = "fetches"
     item_id: ItemId
     what: ArticleTarget | ReadmeTarget
 

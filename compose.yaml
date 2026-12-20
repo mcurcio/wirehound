@@ -13,8 +13,11 @@ x-kafka-login: &kafka-login
   KAFKA_CA_CERT: /certs/ca.pem
 
 x-topics: &topics
+  KAFKA_TOPIC_TICKS: ticks
   KAFKA_TOPIC_READS: reads
+  KAFKA_TOPIC_FETCHES: fetches
   KAFKA_TOPIC_ITEMS: items
+  KAFKA_TOPIC_ARTICLES: articles
   KAFKA_TOPIC_STORIES: stories
   KAFKA_TOPIC_DEAD_LETTER: dead-letter
 
@@ -75,7 +78,7 @@ services:
   topics:
     image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     entrypoint: ["/bin/bash", "/example/topics.sh"]
-    command: [reads, items, stories, dead-letter]
+    command: [ticks, reads, fetches, items, articles, stories, dead-letter]
     environment: *kafka-login
     volumes:
       - ./examples/kafka:/example:ro
@@ -209,10 +212,10 @@ services:
 
   clock:
     <<: *pipeline
-    command: ["-c", "/pipelines/clock.v1.yaml"]
+    command: ["-c", "/pipelines/clock.v2.yaml"]
     environment:
       <<: *kafka-login
-      KAFKA_TOPIC_READS: reads
+      KAFKA_TOPIC_TICKS: ticks
     networks: [kafka]
     depends_on:
       topics: { condition: service_completed_successfully }
@@ -222,7 +225,17 @@ services:
     environment:
       <<: [*kafka-login, *topics]
       KAFKA_GROUP: sourcing
-      HOP_INPUT_TOPICS: reads
+      HOP_INPUT_TOPICS: ticks,reads
+      HOP_APP_URL: http://sourcing:8000
+      HOP_TOKEN: ${SOURCING_HOP_TOKEN}
+
+  # Article reads have a hop and a group of their own: a slow page never holds up a source's read.
+  sourcing-fetches-hop:
+    <<: *hop
+    environment:
+      <<: [*kafka-login, *topics]
+      KAFKA_GROUP: sourcing-fetches
+      HOP_INPUT_TOPICS: fetches
       HOP_APP_URL: http://sourcing:8000
       HOP_TOKEN: ${SOURCING_HOP_TOKEN}
 
@@ -241,6 +254,7 @@ services:
       <<: [*kafka-login, *topics]
       KAFKA_GROUP: consumer-api
       HOP_INPUT_TOPICS: stories
+      HOP_CHECKPOINT_LIMIT: 1
       HOP_APP_URL: http://consumer-api:8000
       HOP_TOKEN: ${CONSUMER_API_HOP_TOKEN}
 

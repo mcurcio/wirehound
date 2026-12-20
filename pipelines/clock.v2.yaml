@@ -1,9 +1,9 @@
-# The clock: one tick a minute onto the `reads` topic. It carries no install data, so one file serves every install;
+# The clock: one tick a minute onto the `ticks` topic (v1 wrote to `reads`). It carries no install data, so one file serves every install;
 # which sources are due at a slot is the app's decision. Two clocks may run at once: both send the same slot.
 #
 # Environment contract (a missing value stops the start):
 #   KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD, KAFKA_SASL_MECHANISM, KAFKA_CA_CERT (a file)
-#   KAFKA_TOPIC_READS           the topic's physical name
+#   KAFKA_TOPIC_TICKS           the topic's physical name
 input:
   generate:
     interval: "TZ=UTC 0 * * * * *"
@@ -24,7 +24,7 @@ output:
   label: ticks
   kafka_franz:
     seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
-    topic: "${KAFKA_TOPIC_READS}"
+    topic: "${KAFKA_TOPIC_TICKS}"
     key: '${! metadata("ce_subject") }'
     idempotent_write: true
     metadata:

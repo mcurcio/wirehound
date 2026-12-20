@@ -35,7 +35,7 @@ class SqlView:
             self._session,
             ViewStoryRow(
                 story_id=kept.story_id,
-                version=kept.version,
+                version=kept.revision,
                 headline=kept.headline,
                 lead=kept.lead.model_dump(mode="json"),
                 first_seen=kept.first_seen,
@@ -76,7 +76,7 @@ def _story(row: ViewStoryRow, earlier: str | None) -> ViewStory | None:
         f"story {row.story_id}",
         lambda: ViewStory(
             story_id=StoryId(row.story_id),
-            version=row.version,
+            revision=row.version,
             headline=_LINE.validate_python(row.headline),
             lead=Lead.model_validate(row.lead),
             first_seen=row.first_seen,

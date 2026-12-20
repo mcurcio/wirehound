@@ -39,6 +39,6 @@ def test_a_reply_in_flight_outlives_the_broker(stack: "Stack") -> None:
     fetches = {
         event.id
         for item in {event.data["itemId"] for event in seen}
-        for event in stack.tap.until(1, "reads", "news.fetch.due.v1", itemId=item)
+        for event in stack.tap.until(1, "fetches", "news.fetch.due.v1", itemId=item)
     }
     assert {event.id for event in seen} | fetches == expected

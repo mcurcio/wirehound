@@ -1,7 +1,7 @@
 # RS8 · The synthetic story, its gate, and merges
 
 **Delivers:** with TELLING=synthetic, a story is told from every member's verified facts, changes only when the gate
-finds something new, and two stories found to be the same news merge at once. Release 2.4.0.
+finds something new, and two stories found to be the same news merge at once. Release 2.5.0.
 
 **After:** RS6, RS7. **Packages:** `story_desk`.
 

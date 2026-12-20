@@ -74,7 +74,7 @@ def test_a_read_becomes_the_feed_and_the_next_one_changes_nothing(stack: "Stack"
 
 def test_the_clock_ticks_by_itself(stack: "Stack") -> None:
     def ticked() -> "Event | None":
-        ticks = stack.tap.on("reads", "news.tick.v1")
+        ticks = stack.tap.on("ticks", "news.tick.v1")
         return next((tick for tick in ticks if tick.headers["ce_source"] == "clock"), None)
 
     tick = stack.eventually(ticked, "a tick from the clock", seconds=90)

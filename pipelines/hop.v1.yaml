@@ -20,15 +20,17 @@
 # Environment contract (a missing value stops the start; a reply naming a topic with no KAFKA_TOPIC_<NAME> is refused):
 #   KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD, KAFKA_SASL_MECHANISM, KAFKA_CA_CERT (a file)
 #   KAFKA_GROUP                 this service's consumer group
-#   KAFKA_TOPIC_<NAME>          physical names: READS, ITEMS, STORIES, DEAD_LETTER
+#   KAFKA_TOPIC_<NAME>          physical names: TICKS, READS, FETCHES, ITEMS, ARTICLES, STORIES, DEAD_LETTER
 #   HOP_INPUT_TOPICS            physical names, comma-separated
+#   HOP_CHECKPOINT_LIMIT        optional, default 8: events of one partition handled at once. 1 for a topic of state
+#                               records (articles, digests, stories), so one key's records reach the app in order
 #   HOP_APP_URL, HOP_TOKEN      the app and the token it requires
 input:
   kafka_franz:
     seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
     topics: ["${HOP_INPUT_TOPICS}"]
     consumer_group: "${KAFKA_GROUP}"
-    checkpoint_limit: 8
+    checkpoint_limit: ${HOP_CHECKPOINT_LIMIT:8}
     start_from_oldest: true
     tls:
       enabled: true

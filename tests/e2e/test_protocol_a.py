@@ -43,6 +43,6 @@ def test_a_reply_committed_but_never_written_comes_again_with_its_resumed_work(s
     story = stack.tap.until(1, "stories", "news.story.changed.v2", leadItemId=item_id)[0]
     assert story.data["lead"]["url"] == f"https://github.com{page}"
     assert stack.metric("sourcing", repeated) > before
-    written = [*stack.tap.on("items", readId=second), *stack.tap.on("reads", "news.fetch.due.v1", itemId=item_id)]
+    written = [*stack.tap.on("items", readId=second), *stack.tap.on("fetches", "news.fetch.due.v1", itemId=item_id)]
     assert ids <= {event.id for event in written}
     assert {event.id for event in stack.tap.on("items", readId=second)} <= ids
