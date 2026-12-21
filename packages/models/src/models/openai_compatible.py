@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr, Valid
 from checked_line.pruning import readable
 from checked_line.untrusted import UntrustedText
 from models.port import TRACE_GROUP, TRACE_SESSION, JudgeDatum, JudgeTask, ModelError, Vector
-from observability.tracing import LangfuseProject, trace_attributes, trace_openai
+from observability.tracing import LangfuseProject, trace_attributes, trace_openai, trace_score
 from primitives.result import Err, Ok, Result
 
 _LOG: Final = logging.getLogger(__name__)
@@ -104,6 +104,7 @@ class OpenAICompatibleModels:
         """``tracing``: ``observability.tracing.TracingSettings.project()``; ``None`` traces nothing."""
         self._judge_model = judge_model
         self._embed_model = embed_model
+        self._tracing = tracing
         self._flush = trace_openai(tracing) if tracing else None
         self._trace: dict[str, Any] = {"langfuse_public_key": tracing.public_key} if tracing else {}
         self._attributes: Callable[..., AbstractContextManager[object]] = (
@@ -116,6 +117,11 @@ class OpenAICompatibleModels:
         if self._flush:
             await asyncio.to_thread(self._flush)
         await self._client.close()
+
+    def note(self, about: Mapping[str, str], *, name: str, kept: bool, comment: str | None) -> None:
+        """``port.TraceNotes``: a score on the decision's trace, with tracing on and ``about`` naming one."""
+        if self._tracing and (trace := _trace_id(about)):
+            trace_score(self._tracing, trace_id=trace["trace_id"], name=name, kept=kept, comment=comment)
 
     async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]:
         if not texts:

@@ -470,3 +470,33 @@ def test_without_tracing_the_client_is_the_plain_one() -> None:
         " tracing=None); sys.exit('langfuse' in sys.modules)"
     )
     subprocess.run([sys.executable, "-c", code], check=True, timeout=50)  # noqa: S603 - our own code
+
+
+@pytest.mark.parametrize("traced", [False, True])
+async def test_a_note_scores_the_decisions_trace_only_with_tracing_on(
+    traced: bool, stub: Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scored: list[dict[str, Any]] = []
+    monkeypatch.setattr("models.openai_compatible.trace_score", lambda project, **score: scored.append(score))
+    made = adapter(stub.url, traced=traced)
+    placement = UUID("0b6b3a4e-8c1e-4d0a-9f7e-2d3c4b5a6978")
+    made.note({TRACE_GROUP: str(placement)}, name="headline_rules", kept=False, comment="question")
+    made.note({TRACE_SESSION: "item-1"}, name="headline_rules", kept=True, comment=None)
+    await made.aclose()
+    expected = [{"trace_id": placement.hex, "name": "headline_rules", "kept": False, "comment": "question"}]
+    assert scored == (expected if traced else [])
+
+
+def test_a_score_langfuse_refuses_is_logged_and_never_raised(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from observability import tracing
+
+    def refuse(**_: object) -> object:
+        raise RuntimeError("no client")
+
+    monkeypatch.setattr("langfuse.get_client", refuse)
+    project = LangfuseProject(host="http://nowhere", public_key="pk-none", secret_key=SecretStr("sk"))
+    with caplog.at_level(logging.WARNING):
+        tracing.trace_score(project, trace_id="0" * 32, name="headline_rules", kept=True, comment=None)
+    assert "headline_rules not recorded" in caplog.text

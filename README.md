@@ -258,7 +258,7 @@ beside the prompts it grades (`packages/evals`), so a prompt and its checks chan
 
 ```bash
 uv run wirehound evals-setup           # make the project's score configs, judges, rules and queue match this version
-uv run wirehound evals-check --hours 2 # score headline_rules on the last two hours' headlines
+uv run wirehound evals-check --hours 2 # score headline_rules again on the last two hours' headlines
 ```
 
 Both read the project from `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, and the environment the
@@ -270,7 +270,9 @@ habits. Every judgement is a model call billed to that key; when its budget runs
 only its UI resumes them (`evals-setup` then says which, and exits 1).
 
 Run `evals-setup` again after every upgrade: it writes only what changed (the LLM connection always, since Langfuse
-never gives its key back). Run `evals-check` every hour or so; checking a call twice replaces its score.
+never gives its key back). With tracing on, Story desk scores `headline_rules` itself on each decision's trace as it writes the headline, so
+`evals-check` is only for catching up: traces from before tracing was on, or from a version without the check.
+Checking a call twice replaces its score.
 
 ## Development
 

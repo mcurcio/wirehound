@@ -81,6 +81,22 @@ def _plain_text(annotation: object, place: str, within: frozenset[object]) -> It
                 yield from _plain_text(part, place, within)
 
 
+class TraceNotes(Protocol):
+    def note(self, about: Mapping[str, str], *, name: str, kept: bool, comment: str | None) -> None:
+        """Record a program's check of an answer (``kept``: it keeps the rules ``name`` stands for; ``comment``: which
+        it breaks) on the trace of the calls ``about`` names (``TRACE_GROUP``), at most once per trace and name. Best
+        effort: never raises, and does nothing where nothing is traced or ``about`` names no trace."""
+        ...
+
+
+@final
+class NoNotes:
+    """``TraceNotes`` that record nothing: where nothing is traced (the store eval, tests)."""
+
+    def note(self, about: Mapping[str, str], *, name: str, kept: bool, comment: str | None) -> None:
+        del about, name, kept, comment
+
+
 class ModelPort(Protocol):
     async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]:
         """One vector per text, in order, from the install's embedding model."""
