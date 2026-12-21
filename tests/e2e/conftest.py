@@ -43,7 +43,7 @@ SOURCES: Final = [
     {"id": "trending", "url": "https://github.com/trending"} | LISTING,
     *(
         {"id": name, "url": f"https://github.com/trending?rows={rows}&of={name}"} | LISTING
-        for name, rows in (("protocol-a", 1), ("protocol-b", 3), ("protocol-c", 3))
+        for name, rows in (("protocol-a", 1), ("protocol-b", 3), ("protocol-c", 3), ("interest", 1))
     ),
     {
         "id": "feed",
@@ -304,6 +304,19 @@ class Stack:
             headers={} if if_none_match is None else {"if-none-match": if_none_match},
         )
 
+    def interest_feed(self) -> httpx.Response:
+        return self._http.get(
+            f"{self.url('consumer-api', 8000)}/interest.atom", auth=("reader", self._environment["FEED_PASSWORD"])
+        )
+
+    def write_profile(self, profile: Mapping[str, object]) -> httpx.Response:
+        """``PUT /v1/profile`` as the example install's author."""
+        return self._http.put(
+            f"{self.url('interest-desk', 8000)}/v1/profile",
+            json=profile,
+            auth=("author", self._environment["AUTHOR_PASSWORD"]),
+        )
+
     def committed(self, group: str) -> dict[tuple[str, int], int]:
         """A consumer group's committed offsets, as the broker holds them."""
         described = self._kafka("kafka-consumer-groups.sh", "--describe", "--offsets", "--group", group)
@@ -379,7 +392,9 @@ def _prepare(directory: Path) -> dict[str, str]:
     served = web / "web.pem"
     served.write_bytes((web / "key.pem").read_bytes() + (web / "cert.pem").read_bytes())
     with (directory / ".env").open("a", encoding="utf-8") as env:
-        env.write(f"COMPOSE_PROJECT_NAME=e2e-{secrets.token_hex(4)}\nSOURCE_LIST={sources}\nFEED_PORT=0\n")
+        env.write(
+            f"COMPOSE_PROJECT_NAME=e2e-{secrets.token_hex(4)}\nSOURCE_LIST={sources}\nFEED_PORT=0\nAUTHOR_PORT=0\n"
+        )
     for path in (web, sources, served, web / "cert.pem"):
         path.chmod(0o755 if path.is_dir() else 0o644)  # the containers run as another user
     lines = (directory / ".env").read_text(encoding="utf-8").splitlines()

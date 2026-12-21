@@ -3,8 +3,9 @@
 #
 #   examples/setup.sh [directory]      default: local
 #
-# Writes <directory>/.env (for `docker compose --env-file`), certs/ and consumers.yaml. Run it again after an upgrade:
-# it keeps every secret and certificate and takes the new pipeline image.
+# Writes <directory>/.env (for `docker compose --env-file`), certs/, consumers.yaml and authors.yaml. Run it again after
+# an upgrade: it keeps every secret and certificate, adds the secrets a new release needs, and takes the new pipeline
+# image.
 set -eu
 umask 022
 
@@ -31,6 +32,21 @@ YAML
     done >"$dir/secrets.tmp"
     echo "FEED_PASSWORD=$feed_password" >>"$dir/secrets.tmp"
     mv "$dir/secrets.tmp" "$dir/secrets.env"
+fi
+
+# Added by later releases: made once, on the first run that lacks them. Postgres makes each service's database only on
+# an empty volume, so an install from before 2.5.0 adds the Interest desk's by hand (README, "The reader's interests").
+for name in INTEREST_DESK_DATABASE_PASSWORD INTEREST_DESK_HOP_TOKEN; do
+    grep -q "^$name=" "$dir/secrets.env" || echo "$name=$(secret)" >>"$dir/secrets.env"
+done
+if [ ! -f "$dir/authors.yaml" ]; then
+    author_password=$(secret)
+    cat >"$dir/authors.yaml" <<YAML
+- name: author
+  scope: author
+  password_sha256: "$(printf %s "$author_password" | openssl dgst -sha256 | sed 's/.* //')"
+YAML
+    echo "AUTHOR_PASSWORD=$author_password" >>"$dir/secrets.env"
 fi
 
 if [ ! -f "$dir/certs/kafka.pem" ]; then

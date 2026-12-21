@@ -4,7 +4,8 @@ It reads no meaning, it compares the words of titles. ``POST /v1/embeddings``: a
 ``POST /v1/chat/completions``: where a report goes (``PlaceAnswer``): the same story when one of its titles and one of
 a candidate lead's share nearly all their words, a new story that follows it when they share about half, otherwise a
 new story (what happened: its first title); as the headline the first title, and as the summary's opening the text's
-first 18 words. An empty title (the page of an
+first 18 words; a borderline story (``BorderlineAnswer``) is kept for the interest that shares most words with its
+headline. An empty title (the page of an
 article that could not be read) says nothing and is left out. A word with a slash (``owner/name``) weighs most, so two
 repositories with one description stay apart. Good enough to see the parts work together, and for nothing else:
 point ``MODEL_BASE_URL`` at a real endpoint to have news judged."""
@@ -66,7 +67,15 @@ def headline(data: dict[str, Any]) -> dict[str, Any]:
     return {"headline": data.get("title_1", ""), "opening": [start] if start else [], "key_points": []}
 
 
-ANSWERS = {"PlaceAnswer": place, "HeadlineAnswer": headline}
+def borderline(data: dict[str, Any]) -> dict[str, Any]:
+    """Keep, for the interest that shares the most words with the headline."""
+    head = str(data.get("story", {}).get("headline", ""))
+    interests = data.get("interests") or []
+    best = max(interests, key=lambda each: shared(head, f"{each['label']} {each['about']}"), default=None)
+    return {"decision": "keep" if best else "drop", "interest": best["id"] if best else None}
+
+
+ANSWERS = {"PlaceAnswer": place, "HeadlineAnswer": headline, "BorderlineAnswer": borderline}
 
 
 class Model(BaseHTTPRequestHandler):

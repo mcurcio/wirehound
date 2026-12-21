@@ -25,7 +25,9 @@ verdict of each story, adds it to `GET /v1/stories` (and can answer `?kept=true`
 | Consumer API | `stories`, `interest` | HTTP only | its views, now with each story's verdict |
 
 The profile and the feedback are not topics. Only the Interest desk reads them, so its database is enough (D1): a
-change of profile is an HTTP write that records due work in the outbox, and the next tick re-judges.
+change of profile is an HTTP write that only adds the version. Each tick asks the desk's own records which stories are
+due (told within the window, last judged under another version, or a judgement that could not finish) and judges a
+batch of them, the most recently told first; no event is owed, so no outbox.
 
 ## The contracts
 
@@ -59,18 +61,20 @@ the story is judged).
 
 **When.** A story is judged when its `version` grows (a quiet join changes nothing a verdict reads), when it is gone
 (`outcome: gone`, no score), and again when the profile changes, for every story told in the last 72 hours (a
-placeholder). A judgement that cannot finish now (the embedding model is down) parks the story with the tick as its
-trigger, like Story desk's parked items.
+placeholder), up to 100 a tick. A judgement that cannot finish now (the embedding model is down) leaves the story due,
+and a tick tries again, five times at most.
 
 **Score, no model.** For each interest: its weight times the highest cosine similarity between the story's text (its
 headline and opening) and the interest's `about` and exemplars, embedded with the local embedding model. The score is
 the highest of those. A publisher the profile prefers adds 0.1, one it avoids takes 0.2 (placeholders), clamped to 0
-to 1. A mute matches when the story's text is within the mute threshold (placeholder 0.6) of its `about`.
+to 1; the publisher is the lead's. A mute matches when the story's text is within the mute threshold (placeholder 0.6)
+of its `about`.
 
 **Borderline, one call.** A score within 0.1 of `keep_at` asks the judge model once, with no tools: the story's
 headline and opening, and each interest's and mute's label and about, as labelled data. Its answer is only `keep` or
 `drop` and the interest it matched; anything else keeps the embedding's outcome. Above the band is kept, below it
-dropped, with no call.
+dropped, with no call. One judgement makes at most three such calls: a tick's borderline stories past that wait for
+the next tick.
 
 **Reason.** A checked line made by wirehound, never by the model: "matches <label>", "muted: <label>", "nothing
 matched closely enough", "from a publisher you avoid".
@@ -82,7 +86,8 @@ loses nothing.
 `/interest.atom` is the same feed as `/feed.atom` over kept stories only; an entry's `updated` is still `told_at`, so a
 re-judgement that keeps a story never moves it. A dropped story leaves `/interest.atom`.
 
-**Author API** (Interest desk, scope `author`, the consumers file as Consumer API's): `GET` and `PUT /v1/profile`,
+**Author API** (Interest desk, scope `author`, a logins file in Consumer API's form; both read it with the shared
+`logins` package): `GET` and `PUT /v1/profile`,
 `POST /v1/feedback`, `GET /v1/feedback?since=`. A `PUT` answers which of the four gated changes it makes
 (`changes: ["mute-added", "interest-removed", "publisher-avoided", "volume-changed"]`); with `?dry-run=true` it changes
 nothing, so a gate can show the person what they approve before the real call.

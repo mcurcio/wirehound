@@ -14,7 +14,9 @@ import consumer_api
 import contracts
 import events
 import fetcher
+import interest_desk
 import launcher
+import logins
 import models
 import observability
 import persistence
@@ -28,6 +30,7 @@ from contracts.internal.fetch import FetchRequest, FetchResponse
 from contracts.protocol import EventType, Handled, LogicalTopic, Never, NotNow, Unauthorized
 from events.intake import router as intake_router
 from fetcher.adapters.routes import router as fetch_router
+from interest_desk.adapters.routes import router as author_router
 from observability.http import router as observability_router
 
 ROOTS = (
@@ -42,6 +45,8 @@ ROOTS = (
     fetcher,
     story_desk,
     consumer_api,
+    interest_desk,
+    logins,
     launcher,
 )
 
@@ -135,6 +140,18 @@ def test_route_table_of_the_consumer_api() -> None:
         ("GET", "/feed.atom"),
         ("GET", "/interest.atom"),
         ("GET", "/v1/stories"),
+        ("GET", "/metrics"),
+        ("GET", "/healthz"),
+    }
+
+
+def test_route_table_of_the_interest_desk() -> None:
+    assert _routes(intake_router, author_router, observability_router) == {
+        ("POST", "/v1/events"),
+        ("GET", "/v1/profile"),
+        ("PUT", "/v1/profile"),
+        ("POST", "/v1/feedback"),
+        ("GET", "/v1/feedback"),
         ("GET", "/metrics"),
         ("GET", "/healthz"),
     }

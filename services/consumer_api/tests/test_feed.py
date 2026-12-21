@@ -358,7 +358,7 @@ def test_consumers_are_read_from_yaml(tmp_path: Path) -> None:
     ("text", "problem"),
     [
         ("- name: a-reader\n  scope: feed\n  password_sha256: SECRET\n", "0.password_sha256|not 64 lower-case"),
-        ("- name: a-reader\n  scope: SECRET\n  password_sha256: x\n", "0.scope"),
+        ("- name: a-reader\n  scope: SECRET\n  password_sha256: " + "a" * 64 + "\n", "0.scope"),
         ("- name: a-reader\n  scope: feed\n  password: SECRET\n", "0.password"),
         ("- {name: '', scope: feed, password_sha256: " + "a" * 64 + "}", "needs a name"),
         ("- name: SECRET: x\n", "not YAML, line 1"),

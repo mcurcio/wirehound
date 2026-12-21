@@ -10,6 +10,8 @@ members = [
     "evals",
     "events",
     "fetcher",
+    "interest-desk",
+    "logins",
     "models",
     "observability",
     "persistence",
@@ -220,13 +222,13 @@ dependencies = [
     { name = "events" },
     { name = "fastapi" },
     { name = "feedgen" },
+    { name = "logins" },
     { name = "observability" },
     { name = "persistence" },
     { name = "primitives" },
     { name = "prometheus-client" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -236,13 +238,13 @@ requires-dist = [
     { name = "events", editable = "packages/events" },
     { name = "fastapi", specifier = "==0.166.0" },
     { name = "feedgen", specifier = "==1.0.0" },
+    { name = "logins", editable = "packages/logins" },
     { name = "observability", editable = "packages/observability" },
     { name = "persistence", editable = "packages/persistence" },
     { name = "primitives", editable = "packages/primitives" },
     { name = "prometheus-client", specifier = "==0.26.0" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-settings", specifier = "==2.16.4" },
-    { name = "pyyaml", specifier = "==6.0.4" },
 ]
 
 [[package]]
@@ -676,6 +678,41 @@ wheels = [
 ]
 
 [[package]]
+name = "interest-desk"
+version = "0.0.0"
+source = { editable = "services/interest_desk" }
+dependencies = [
+    { name = "checked-line" },
+    { name = "contracts" },
+    { name = "events" },
+    { name = "fastapi" },
+    { name = "logins" },
+    { name = "models" },
+    { name = "observability" },
+    { name = "persistence" },
+    { name = "primitives" },
+    { name = "prometheus-client" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "checked-line", editable = "packages/checked_line" },
+    { name = "contracts", editable = "packages/contracts" },
+    { name = "events", editable = "packages/events" },
+    { name = "fastapi", specifier = "==0.166.0" },
+    { name = "logins", editable = "packages/logins" },
+    { name = "models", editable = "packages/models" },
+    { name = "observability", editable = "packages/observability" },
+    { name = "persistence", editable = "packages/persistence" },
+    { name = "primitives", editable = "packages/primitives" },
+    { name = "prometheus-client", specifier = "==0.26.0" },
+    { name = "pydantic", specifier = "==2.14.4" },
+    { name = "pydantic-settings", specifier = "==2.16.4" },
+]
+
+[[package]]
 name = "jiter"
 version = "0.19.0"
 source = { registry = "https://pypi.org/simple" }
@@ -745,6 +782,25 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ef/0f/1219bed5a2bb9deeff4472b3e90636703e9c61c8c00b0e295d87cc53aced/librt-0.17.0-cp313-cp313-win32.whl", hash = "sha256:dc760b6cc322965fe830b00ae2819200d6f476833d257105d1b4445d9d31438f", size = 108811, upload-time = "2026-11-19T14:09:22.322Z" },
     { url = "https://files.pythonhosted.org/packages/09/f5/4f8d3bdcdfad56393584c68555614098a4c4e6f012f71287adf87e509775/librt-0.17.0-cp313-cp313-win_amd64.whl", hash = "sha256:0025ba147ad6b9fce960fd1cdbd6874fc2b6b2b423deeee16e1ed4319b490bde", size = 139437, upload-time = "2026-11-19T14:09:23.35Z" },
     { url = "https://files.pythonhosted.org/packages/e6/ab/b8453445357093980da1468502d9913efa18d02478b5ecace672583a0f1c/librt-0.17.0-cp313-cp313-win_arm64.whl", hash = "sha256:d591b7d3c5f8f3f181dd4a6ddf438ad0797ec48ad8930db3fc770b25c67d6c46", size = 120748, upload-time = "2026-11-19T14:09:24.516Z" },
+]
+
+[[package]]
+name = "logins"
+version = "0.0.0"
+source = { editable = "packages/logins" }
+dependencies = [
+    { name = "contracts" },
+    { name = "primitives" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "contracts", editable = "packages/contracts" },
+    { name = "primitives", editable = "packages/primitives" },
+    { name = "pydantic", specifier = "==2.14.4" },
+    { name = "pyyaml", specifier = "==6.0.4" },
 ]
 
 [[package]]
@@ -1725,6 +1781,7 @@ dependencies = [
     { name = "consumer-api" },
     { name = "evals" },
     { name = "fetcher" },
+    { name = "interest-desk" },
     { name = "sourcing" },
     { name = "story-desk" },
     { name = "uvicorn" },
@@ -1749,6 +1806,7 @@ requires-dist = [
     { name = "consumer-api", editable = "services/consumer_api" },
     { name = "evals", editable = "packages/evals" },
     { name = "fetcher", editable = "services/fetcher" },
+    { name = "interest-desk", editable = "services/interest_desk" },
     { name = "sourcing", editable = "services/sourcing" },
     { name = "story-desk", editable = "services/story_desk" },
     { name = "uvicorn", specifier = "==0.56.0" },

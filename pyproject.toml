@@ -12,6 +12,7 @@ dependencies = [
     "fetcher",
     "story-desk",
     "consumer-api",
+    "interest-desk",
     "evals",
     "uvicorn==0.56.0",
 ]
@@ -57,6 +58,8 @@ fetcher = { workspace = true }
 story-desk = { workspace = true }
 consumer-api = { workspace = true }
 evals = { workspace = true }
+logins = { workspace = true }
+interest-desk = { workspace = true }
 
 [tool.uv.build-backend]
 # The import name stays neutral, so renaming the project never touches code.
@@ -115,10 +118,12 @@ mypy_path = [
     "packages/models/src",
     "packages/sameness/src",
     "packages/evals/src",
+    "packages/logins/src",
     "services/sourcing/src",
     "services/fetcher/src",
     "services/story_desk/src",
     "services/consumer_api/src",
+    "services/interest_desk/src",
 ]
 files = ["src", "packages", "services", "tests"]
 
@@ -157,7 +162,9 @@ root_packages = [
     "fetcher",
     "story_desk",
     "consumer_api",
+    "interest_desk",
     "evals",
+    "logins",
 ]
 include_external_packages = true
 
@@ -167,7 +174,7 @@ name = "shared packages: events | sameness > persistence | models > observabilit
 type = "layers"
 layers = [
     "events | sameness",
-    "persistence | models",
+    "persistence | models | logins",
     "observability",
     "contracts",
     "checked_line",
@@ -188,14 +195,15 @@ source_modules = [
     "models",
     "sameness",
     "evals",
+    "logins",
 ]
-forbidden_modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "launcher"]
+forbidden_modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk", "launcher"]
 
 [[tool.importlinter.contracts]]
 id = "services-independent"
 name = "no service imports another"
 type = "independence"
-modules = ["sourcing", "fetcher", "story_desk", "consumer_api"]
+modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk"]
 
 [[tool.importlinter.contracts]]
 id = "sourcing-layers"
@@ -223,6 +231,13 @@ id = "consumer-api-layers"
 name = "consumer_api: main > adapters > app > ports > domain"
 type = "layers"
 containers = ["consumer_api"]
+layers = ["main", "adapters", "app", "ports", "domain"]
+
+[[tool.importlinter.contracts]]
+id = "interest-desk-layers"
+name = "interest_desk: main > adapters > app > ports > domain"
+type = "layers"
+containers = ["interest_desk"]
 layers = ["main", "adapters", "app", "ports", "domain"]
 
 [[tool.importlinter.contracts]]
@@ -264,6 +279,9 @@ source_modules = [
     "consumer_api.domain",
     "consumer_api.ports",
     "consumer_api.app",
+    "interest_desk.domain",
+    "interest_desk.ports",
+    "interest_desk.app",
 ]
 forbidden_modules = [
     "sqlalchemy",
@@ -319,6 +337,11 @@ source_modules = [
     "consumer_api.ports",
     "consumer_api.app",
     "consumer_api.main",
+    "interest_desk.domain",
+    "interest_desk.ports",
+    "interest_desk.app",
+    "interest_desk.main",
+    "logins",
 ]
 forbidden_modules = ["sqlalchemy", "psycopg", "alembic", "pgvector"]
 allow_indirect_imports = true
@@ -347,6 +370,8 @@ source_modules = [
     "fetcher.main",
     "story_desk",
     "consumer_api",
+    "interest_desk",
+    "logins",
 ]
 forbidden_modules = ["httpx"]
 allow_indirect_imports = true
@@ -368,6 +393,8 @@ source_modules = [
     "sourcing",
     "story_desk",
     "consumer_api",
+    "interest_desk",
+    "logins",
 ]
 forbidden_modules = ["feedparser", "trafilatura", "selectolax", "lxml", "bs4"]
 
@@ -395,6 +422,8 @@ source_modules = [
     "fetcher",
     "story_desk",
     "consumer_api",
+    "interest_desk",
+    "logins",
 ]
 forbidden_modules = ["checked_line._witness"]
 allow_indirect_imports = true
