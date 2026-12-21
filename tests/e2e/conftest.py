@@ -43,7 +43,13 @@ SOURCES: Final = [
     {"id": "trending", "url": "https://github.com/trending"} | LISTING,
     *(
         {"id": name, "url": f"https://github.com/trending?rows={rows}&of={name}"} | LISTING
-        for name, rows in (("protocol-a", 1), ("protocol-b", 3), ("protocol-c", 3), ("protocol-interest", 1))
+        for name, rows in (
+            ("protocol-a", 1),
+            ("protocol-b", 3),
+            ("protocol-c", 3),
+            ("protocol-interest", 1),
+            ("protocol-digest", 1),
+        )
     ),
     {
         "id": "feed",
