@@ -97,11 +97,12 @@ class OpenAICompatibleModels:
         base_url: str,
         api_key: SecretStr,
         judge_model: str,
-        embed_model: str,
+        embed_model: str | None,
         timeout_seconds: float,
         tracing: LangfuseProject | None,
     ) -> None:
-        """``tracing``: ``observability.tracing.TracingSettings.project()``; ``None`` traces nothing."""
+        """``tracing``: ``observability.tracing.TracingSettings.project()``; ``None`` traces nothing. ``embed_model``:
+        ``None`` where nothing is embedded (every embedding is then ``unavailable``)."""
         self._judge_model = judge_model
         self._embed_model = embed_model
         self._tracing = tracing
@@ -126,10 +127,13 @@ class OpenAICompatibleModels:
     async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]:
         if not texts:
             return Ok(())
+        if self._embed_model is None:
+            return Err("unavailable")
+        embed_model = self._embed_model
         reply = await self._ask(
             "embed",
             lambda: self._client.embeddings.create(
-                model=self._embed_model,
+                model=embed_model,
                 input=[readable(text) for text in texts],
                 encoding_format="float",  # the client's default is base64, which not every endpoint speaks
                 **self._trace,

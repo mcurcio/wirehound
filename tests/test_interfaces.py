@@ -13,6 +13,7 @@ from pydantic import TypeAdapter
 import author_tools
 import consumer_api
 import contracts
+import digest_desk
 import events
 import fetcher
 import interest_desk
@@ -48,6 +49,7 @@ ROOTS = (
     consumer_api,
     interest_desk,
     author_tools,
+    digest_desk,
     logins,
     launcher,
 )
@@ -157,6 +159,14 @@ def test_route_table_of_the_interest_desk() -> None:
         ("PUT", "/v1/profile"),
         ("POST", "/v1/feedback"),
         ("GET", "/v1/feedback"),
+        ("GET", "/metrics"),
+        ("GET", "/healthz"),
+    }
+
+
+def test_route_table_of_the_digest_desk() -> None:
+    assert _routes(intake_router, observability_router) == {
+        ("POST", "/v1/events"),
         ("GET", "/metrics"),
         ("GET", "/healthz"),
     }

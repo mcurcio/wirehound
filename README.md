@@ -143,11 +143,12 @@ fetches on `reads` still drains. `articles` is the raw layer: each item's articl
 
 | Topic | What is on it | Key | Written by | Read by |
 |---|---|---|---|---|
-| `ticks` | one tick a minute | `tick` | the clock | Sourcing, Interest desk |
+| `ticks` | one tick a minute | `tick` | the clock | Sourcing, Interest desk, Digest desk |
 | `reads` | reads due | source | Sourcing | Sourcing |
 | `fetches` | article reads due | item | Sourcing | Sourcing, by a hop of its own |
 | `items` | sightings and evidence | item | Sourcing | Story desk |
-| `articles` | the raw layer: each item's article, in reading order (state) | item | Sourcing | nothing yet |
+| `articles` | the raw layer: each item's article, in reading order (state) | item | Sourcing | Digest desk |
+| `digests` | each article revision's verified facts (state) | item | Digest desk | nothing yet |
 | `stories` | stories as told (state) | story | Story desk | Interest desk, Consumer API |
 | `interest` | each story's verdict against the reader's profile (state) | story | Interest desk | Consumer API |
 | `dead-letter` | events an app can never handle | the event's | every hop | the operator |
@@ -229,6 +230,32 @@ the desk's database, which Postgres makes by itself only on a new volume:
 docker compose --env-file local/.env up -d --wait postgres   # takes the new password into its environment
 docker compose --env-file local/.env exec -e ONLY=interest_desk postgres bash /docker-entrypoint-initdb.d/databases.sh
 ```
+
+## Digests
+
+The Digest desk reads `articles` and tells, for each article revision, its facts on `digests`: one short line of
+wirehound's own per fact, with its kind (`event`, `figure`, `quote`, ...), how the article holds it (`asserted`,
+`attributed`, `denied`, ...), who says it, when it holds, its figures, and the passages that state it. Nothing reads
+them yet: they are what stories will be told from.
+
+A fact is kept only when it passes every check, in order: the program's (each passage it names is the chunk's, a quote
+is word for word in one of them and within the page's `max-snippet`, every figure's number is written in them), the
+line filter of every published line, and then a second model, of another family than the one that stated it, which
+says whether its passages entail it. A page whose rules allow no snippet, that could not be read, that is gone, or that
+holds back part of itself (a teaser) is told with no fact and says why (`withheld`).
+
+Passages are digested in chunks of up to 500 words, each known by the hash of its text: a new revision re-digests only
+the chunks that changed, and the facts of the others keep their ids. A reply digests at most two chunks; a tick a minute
+takes the rest. A call that is rate-limited, or finds the endpoint answering nobody, waits for the next tick and costs
+no attempt; five failed calls park a revision until the next one comes.
+
+```bash
+DIGEST_MODEL=<a pinned model> VERIFY_MODEL=<another family's pinned model>   # in local/.env; the stand-in by default
+```
+
+Both models are named in each digest (`madeBy`), so a change of either shows in the data; name pinned versions, not
+aliases that move. An install from before the Digest desk: run `examples/setup.sh` again, then make its database as
+for the Interest desk (`ONLY=digest_desk`).
 
 ## Story desk's settings
 

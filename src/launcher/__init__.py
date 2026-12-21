@@ -11,9 +11,9 @@
 ``<cli> evals-check --hours H``                  score the headline rules on the last H hours' headlines, then exit
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``, ``interest-desk``,
-``author-tools``; the Fetcher and Author tools have no database, so ``migrate`` takes neither. Settings that cannot be
-used exit 1, naming each variable and never its value. So does a file they name, in one line that says what is wrong
-with it."""
+``author-tools``, ``digest-desk``; the Fetcher and Author tools have no database, so ``migrate`` takes neither.
+Settings that cannot be used exit 1, naming each variable and never its value. So does a file they name, in one line
+that says what is wrong with it."""
 
 import argparse
 import logging
@@ -35,8 +35,10 @@ from primitives.errors import Unavailable, UnusableFile
 if TYPE_CHECKING:
     from evals.project import Project
 
-type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api", "interest-desk", "author-tools"]
-type _MigratedService = Literal["sourcing", "story-desk", "consumer-api", "interest-desk"]
+type ServiceArg = Literal[
+    "sourcing", "fetcher", "story-desk", "consumer-api", "interest-desk", "author-tools", "digest-desk"
+]
+type _MigratedService = Literal["sourcing", "story-desk", "consumer-api", "interest-desk", "digest-desk"]
 
 _SETTINGS: Final[dict[ServiceArg, str]] = {
     "sourcing": "SourcingSettings",
@@ -45,6 +47,7 @@ _SETTINGS: Final[dict[ServiceArg, str]] = {
     "consumer-api": "ConsumerApiSettings",
     "interest-desk": "InterestDeskSettings",
     "author-tools": "AuthorToolsSettings",
+    "digest-desk": "DigestDeskSettings",
 }
 """Each service's settings class, in its ``main`` module beside ``create_app``."""
 

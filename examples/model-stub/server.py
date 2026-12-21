@@ -5,7 +5,8 @@ It reads no meaning, it compares the words of titles. ``POST /v1/embeddings``: a
 a candidate lead's share nearly all their words, a new story that follows it when they share about half, otherwise a
 new story (what happened: its first title); as the headline the first title, and as the summary's opening the text's
 first 18 words; a borderline story (``BorderlineAnswer``) is kept for the interest that shares most words with its
-headline. An empty title (the page of an
+headline; an article's chunk (``DigestAnswer``) states one fact per passage, its first words, and every one verifies
+(``VerifyAnswer``). An empty title (the page of an
 article that could not be read) says nothing and is left out. A word with a slash (``owner/name``) weighs most, so two
 repositories with one description stay apart. Good enough to see the parts work together, and for nothing else:
 point ``MODEL_BASE_URL`` at a real endpoint to have news judged."""
@@ -75,7 +76,29 @@ def borderline(data: dict[str, Any]) -> dict[str, Any]:
     return {"decision": "keep" if best else "drop", "interest": best["id"] if best else None}
 
 
-ANSWERS = {"PlaceAnswer": place, "HeadlineAnswer": headline, "BorderlineAnswer": borderline}
+def digest(data: dict[str, Any]) -> dict[str, Any]:
+    """One fact per passage: its first twelve words, held in the article's own voice."""
+    facts = []
+    for number, passage in enumerate(data.get("passages") or [], start=1):
+        said = " ".join(str(passage).split()[:12]).rstrip(".,:;!?")
+        if said:
+            fact = {"line": said, "kind": "statement", "stance": "asserted", "attributed_to": None, "as_of": None}
+            facts.append(fact | {"figures": [], "passages": [number], "quote": None})
+    return {"facts": facts}
+
+
+def verify(data: dict[str, Any]) -> dict[str, Any]:
+    """Every claim holds."""
+    return {"verdicts": [{"claim": number, "holds": True} for number in range(1, len(data.get("claims") or []) + 1)]}
+
+
+ANSWERS = {
+    "PlaceAnswer": place,
+    "HeadlineAnswer": headline,
+    "BorderlineAnswer": borderline,
+    "DigestAnswer": digest,
+    "VerifyAnswer": verify,
+}
 
 
 class Model(BaseHTTPRequestHandler):
