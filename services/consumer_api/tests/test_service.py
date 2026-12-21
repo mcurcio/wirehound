@@ -437,7 +437,8 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
     """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
     back)."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*", "0006*", "0007*", "0008*"))
+    later = ("0003*", "0004*", "0005*", "0006*", "0007*", "0008*")
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns(*later))
     said, silent = changed(1, "Said before"), changed(2, "Silent before")
     lines = ("What happened", "To whom", "When")
     with fresh_database() as url:
