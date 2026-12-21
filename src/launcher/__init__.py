@@ -9,6 +9,7 @@
 ``<cli> judge-version <directory>``              print the fingerprint of the judge version bundle there, then exit
 ``<cli> evals-setup``                            write the prompts' quality checks into the Langfuse project, then exit
 ``<cli> evals-check --hours H``                  score the headline rules on the last H hours' headlines, then exit
+``<cli> evals-queue --days D --size N``          queue up to N calls judged in the last D days for review
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``, ``interest-desk``,
 ``author-tools``, ``digest-desk``; the Fetcher and Author tools have no database, so ``migrate`` takes neither.
@@ -78,6 +79,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _evals_setup()
         case "evals-check":
             return _evals_check(timedelta(hours=arguments.hours))
+        case "evals-queue":
+            return _evals_queue(timedelta(days=arguments.days), size=arguments.size)
         case _:
             return _check_sources(arguments.file)
 
@@ -136,6 +139,12 @@ def _parser() -> argparse.ArgumentParser:
         "evals-check", help="score headline_rules on the headlines traced in the last hours, then exit"
     )
     evals_check.add_argument("--hours", type=_hours, default=2)
+    evals_queue = commands.add_parser(
+        "evals-queue",
+        help="put calls the judges graded in the last days in the owner's review queue, failed ones first, then exit",
+    )
+    evals_queue.add_argument("--days", type=_days, default=7)
+    evals_queue.add_argument("--size", type=_calls, default=15, help="the most calls to add (default: %(default)s)")
     return parser
 
 
@@ -151,6 +160,13 @@ def _days(text: str) -> int:
     if days < 1:
         raise ValueError("at least one day")
     return days
+
+
+def _calls(text: str) -> int:
+    calls = int(text)
+    if calls < 1:
+        raise ValueError("at least one call")
+    return calls
 
 
 def _instant(text: str) -> datetime:
@@ -340,6 +356,28 @@ def _evals_check(window: timedelta) -> int:
     print(
         f"evals-check: {report.scored} headlines scored, {report.broken} broke a rule, {report.unreadable} unreadable"
     )
+    return 0
+
+
+def _evals_queue(window: timedelta, *, size: int) -> int:
+    """Exit 1 when the queue is missing (``evals-setup`` makes it)."""
+    from random import Random
+
+    from evals.project import QueueMissingError
+    from primitives.system_clock import SystemClock
+
+    match _evals_project():
+        case str() as problem:
+            return _fail(problem)
+        case (project, close):
+            pass
+    try:
+        report = project.fill_queue(since=SystemClock().now() - window, size=size, rng=Random())  # noqa: S311 - a sample, not a secret
+    except QueueMissingError as error:
+        return _fail(f"evals-queue: {error}; run evals-setup")
+    finally:
+        close()
+    print(f"evals-queue: {report.judged} calls judged, {report.failed} failed a judge, {report.added} added")
     return 0
 
 

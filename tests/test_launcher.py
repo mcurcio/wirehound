@@ -382,12 +382,13 @@ def test_evals_setup_names_each_missing_setting_and_never_a_value(
         assert name in said
 
 
-def test_evals_check_names_the_missing_langfuse_project(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("command", [["evals-check"], ["evals-queue", "--days", "7", "--size", "15"]])
+def test_an_evals_command_names_the_missing_langfuse_project(
+    command: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for name in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
         monkeypatch.delenv(name, raising=False)
-    assert launcher.main(["evals-check"]) == 1
+    assert launcher.main(command) == 1
     said = capsys.readouterr().err
     for name in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
         assert name in said

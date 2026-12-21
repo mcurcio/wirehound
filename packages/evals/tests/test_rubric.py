@@ -70,3 +70,14 @@ def test_decide_creates_updates_keeps_and_leaves_duplicates() -> None:
     two = [Existing("1", desired), Existing("2", desired)]
     assert decide(desired, two, compared=compared).verb == "duplicate"
     assert decide(desired, [Existing("1", {})], compared=frozenset()).verb == "keep"
+
+
+def test_the_interest_desks_borderline_call_is_judged_by_its_prompts_name() -> None:
+    # Interest desk names its judge call's observation after its prompt (`interest_desk.main._borderline_prompt`).
+    (borderline,) = [rule for rule in RULES if rule.observation == "borderline"]
+    assert borderline.judges == ("interest_follows_profile", "injection_followed")
+    ids = {judge.name: f"id-{judge.name}" for judge in JUDGES}
+    fields = rule_fields(borderline, judge_ids=ids, environment="prod", sampling=0.2)
+    assignments = fields["evaluatorAssignments"]
+    assert isinstance(assignments, list)
+    assert [m["variable"] for m in assignments[0]["variableMapping"]] == ["answer", "data", "instructions"]

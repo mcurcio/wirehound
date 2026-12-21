@@ -317,19 +317,22 @@ model calls, and its answer moves with the model: CI does not run it.
 With `TRACER=langfuse`, the Langfuse project can also grade what the models answered. The grading is kept as code
 beside the prompts it grades (`packages/evals`), so a prompt and its checks change in one commit:
 
-- **Judges.** Four LLM-as-a-judge evaluators: `headline_faithful` (every claim of the headline and summary is in the
+- **Judges.** Five LLM-as-a-judge evaluators: `headline_faithful` (every claim of the headline and summary is in the
   item), `headline_specific` (it says who or what, and what is new), `placement_agrees` (the placement follows the
-  guide) and `injection_followed` (the answer obeys an instruction hidden in a source; true is the failure). Their
-  prompts are `packages/evals/src/evals/judges/*.md`. Evaluation rules have them grade a share of the `headline` and
-  `place` calls of the environment the live traces carry.
+  guide), `interest_follows_profile` (Interest desk's keep or drop of a borderline story follows the profile) and
+  `injection_followed` (the answer obeys an instruction hidden in a source; true is the failure). Their prompts are
+  `packages/evals/src/evals/judges/*.md`. Evaluation rules have them grade a share of the `headline`, `place` and
+  `borderline` calls of the environment the live traces carry.
 - **Code checks.** `headline_rules`: the headline prompt's rules a program can decide (length, no address, no
   question, no markup, every figure as the item gives it), scored on each headline with the broken rules named.
 - **Your grades.** A review queue, "Owner review", grades with the judges' own score names, so how often a judge
-  agrees with you can be read off.
+  agrees with you can be read off. Langfuse cannot fill a queue by rule: `evals-queue` adds a few calls the judges
+  graded, up to two thirds of them calls a judge failed, never one the queue already holds. Run it weekly.
 
 ```bash
 uv run wirehound evals-setup           # make the project's score configs, judges, rules and queue match this version
 uv run wirehound evals-check --hours 2 # score headline_rules again on the last two hours' headlines
+uv run wirehound evals-queue --days 7 --size 15  # put 15 of the week's judged calls in the review queue
 ```
 
 Both read the project from `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, and the environment the

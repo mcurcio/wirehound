@@ -4,12 +4,13 @@ them): setup writes the rubric once and then finds nothing to do; check scores e
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from random import Random
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from evals.project import JudgePausedError, Project
+from evals.project import JudgePausedError, Project, QueueMissingError
 from evals.rubric import HEADLINE_RULES, JUDGES, QUEUE_NAME, RULES, SCORE_CONFIGS
 
 SINCE = datetime(2026, 12, 20, tzinfo=UTC)
@@ -28,6 +29,9 @@ class FakeApi:
     rules: list[dict[str, Any]] = field(default_factory=list)
     calls: list[SimpleNamespace] = field(default_factory=list)
     scores: dict[str, Any] = field(default_factory=dict)
+    judged: list[SimpleNamespace] = field(default_factory=list)
+    items: list[SimpleNamespace] = field(default_factory=list)
+    score_queries: list[dict[str, Any]] = field(default_factory=list)
     writes: int = 0
     paused: bool = False
 
@@ -37,7 +41,10 @@ class FakeApi:
             get=lambda page, limit: _page(self.configs), create=self._config, update=self._update_config
         )
         self.annotation_queues = SimpleNamespace(
-            list_queues=lambda page, limit: _page(self.queues), create_queue=self._queue
+            list_queues=lambda page, limit: _page(self.queues),
+            create_queue=self._queue,
+            list_queue_items=lambda queue_id, page, limit: _page(self.items),
+            create_queue_item=self._item,
         )
         self.evaluators = SimpleNamespace(
             list=lambda limit, cursor: _page(self.judges), create=self._judge, update=self._update_judge
@@ -46,7 +53,7 @@ class FakeApi:
             list=lambda limit, cursor: _page(self.rules), create=self._rule, update=self._update_rule
         )
         self.observations = SimpleNamespace(get_many=lambda **kw: _page(self.calls))
-        self.scores = SimpleNamespace(create=self._score)  # type: ignore[assignment]
+        self.scores = SimpleNamespace(create=self._score, get_many=self._scores)  # type: ignore[assignment]
         self.written: dict[str, Any] = {}
 
     def _config(self, *, name: str, data_type: str, **fields: Any) -> SimpleNamespace:
@@ -94,6 +101,13 @@ class FakeApi:
 
     def _update_rule(self, rule_id: str, **fields: Any) -> None:
         self.writes += 1
+
+    def _item(self, queue_id: str, *, object_id: str, object_type: str) -> None:
+        self.items.append(SimpleNamespace(queue_id=queue_id, object_id=object_id, object_type=str(object_type)))
+
+    def _scores(self, **query: Any) -> SimpleNamespace:
+        self.score_queries.append(query)
+        return _page(self.judged)
 
     def _score(self, *, request: list[Any]) -> None:
         for score in request:
@@ -181,3 +195,37 @@ def test_check_scores_each_headline_once_naming_the_rules_it_breaks() -> None:
     assert (broke.value, broke.comment) == (0, "question, figures")
     project.check_headlines(since=SINCE)
     assert len(api.written) == 2, "checking again replaces a score, by its id"
+
+
+# --- queue -------------------------------------------------------------------------------------------------------
+
+
+def _judged(call: str, name: str, value: bool, kind: str = "observation") -> SimpleNamespace:
+    return SimpleNamespace(name=name, value=value, subject=SimpleNamespace(kind=kind, id=call))
+
+
+def test_the_queue_gets_failed_calls_first_and_never_a_call_twice() -> None:
+    api = FakeApi(queues=[SimpleNamespace(id="q", name=QUEUE_NAME)])
+    api.items.append(SimpleNamespace(object_id="held"))
+    api.judged = [
+        _judged("bad", "headline_faithful", False),
+        _judged("bad", "headline_specific", True),
+        _judged("steered", "injection_followed", True),
+        _judged("good", "headline_faithful", True),
+        _judged("held", "headline_faithful", False),
+        _judged("trace-level", "headline_faithful", False, kind="trace"),
+    ]
+    report = Project(api, environment="prod").fill_queue(since=SINCE, size=2, rng=Random(0))  # noqa: S311 - a sample, not a secret
+    assert (report.judged, report.failed, report.added) == (4, 3, 2)
+    added = {item.object_id for item in api.items} - {"held"}
+    assert added == {"bad", "steered"}
+    assert all(item.object_type == "OBSERVATION" for item in api.items[1:])
+    (query,) = api.score_queries
+    assert query["environment"] == "prod"
+    assert query["source"] == "EVAL"
+    assert "subject" in query["fields"]
+
+
+def test_without_its_queue_the_fill_asks_for_setup() -> None:
+    with pytest.raises(QueueMissingError):
+        Project(FakeApi(), environment="prod").fill_queue(since=SINCE, size=5, rng=Random(0))  # noqa: S311 - a sample, not a secret
