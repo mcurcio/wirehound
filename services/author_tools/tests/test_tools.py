@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from mcp.server.mcpserver.exceptions import ToolError
 
 from author_tools.adapters.server import server
 from author_tools.app.tools import AuthorTools, ChangesDiffer
@@ -30,7 +31,6 @@ from contracts.published import (
     ReportedStory,
     StoriesPage,
 )
-from mcp.server.mcpserver.exceptions import ToolError
 from primitives.result import Ok
 
 pytestmark = pytest.mark.anyio
