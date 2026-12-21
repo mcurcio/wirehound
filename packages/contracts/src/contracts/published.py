@@ -222,6 +222,113 @@ class StoryPicture(WireModel):
     """Members that show it, the earliest first."""
 
 
+type Outcome = Literal["kept", "dropped"]
+"""A story's verdict as served. ``gone`` is never served: a gone story is not in the view."""
+
+type ProfileChange = Literal["mute-added", "interest-removed", "publisher-avoided", "volume-changed"]
+"""The changes to a profile an install may gate behind a person's approval (owner, 2026-12-20, D3). ``PUT
+/v1/profile`` answers which of them it makes; nothing else in a profile change needs one."""
+
+MAX_INTERESTS: Final = 32
+MAX_MUTES: Final = 32
+MAX_PUBLISHER_LEANS: Final = 64
+MAX_EXEMPLARS: Final = 8
+
+
+@final
+class Interest(WireModel):
+    """One thing the reader cares about. Every line is the author's, held to a checked line's form: a profile is
+    prompt input for the Interest desk's borderline call, so it carries no links and no markup."""
+
+    id: OpenName
+    label: CheckedLine
+    about: CheckedLine
+    weight: float = Field(ge=0, le=1)
+    exemplars: tuple[CheckedLine, ...] = Field(default=(), max_length=MAX_EXEMPLARS)
+    """Headlines the reader cared about, as examples of the interest."""
+
+
+@final
+class Mute(WireModel):
+    """Something the reader never wants: a story that matches one is dropped whatever else it matches."""
+
+    id: OpenName
+    label: CheckedLine
+    about: CheckedLine
+
+
+@final
+class PublisherLean(WireModel):
+    host: Host
+    lean: Literal["prefer", "avoid"]
+
+
+@final
+class ProfileDraft(WireModel):
+    """What ``PUT /v1/profile`` takes (scope ``author``): a whole profile, replacing the one it names."""
+
+    based_on: int | None
+    """The version it replaces; ``None`` only for the first. Another version in its place: refused 409."""
+    interests: tuple[Interest, ...] = Field(default=(), max_length=MAX_INTERESTS)
+    mutes: tuple[Mute, ...] = Field(default=(), max_length=MAX_MUTES)
+    publishers: tuple[PublisherLean, ...] = Field(default=(), max_length=MAX_PUBLISHER_LEANS)
+    keep_at: float = Field(ge=0, le=1)
+    volume: int = Field(ge=0, le=50)
+    """How many stories a delivery should tell at most at once: stored and served, never applied here."""
+
+
+@final
+class Profile(WireModel):
+    """What ``GET /v1/profile`` answers: the current version, as its author last wrote it."""
+
+    version: int = Field(ge=1)
+    interests: tuple[Interest, ...] = Field(default=(), max_length=MAX_INTERESTS)
+    mutes: tuple[Mute, ...] = Field(default=(), max_length=MAX_MUTES)
+    publishers: tuple[PublisherLean, ...] = Field(default=(), max_length=MAX_PUBLISHER_LEANS)
+    keep_at: float = Field(ge=0, le=1)
+    volume: int = Field(ge=0, le=50)
+
+
+@final
+class ProfileWritten(WireModel):
+    """What ``PUT /v1/profile`` answers: the new version (or, with ``?dry-run=true``, the one it would be) and which
+    gated changes it makes."""
+
+    version: int = Field(ge=1)
+    changes: tuple[ProfileChange, ...]
+    dry_run: bool
+
+
+@final
+class Feedback(WireModel):
+    """What the reader said about a story, as its author heard it. Stored and served back, never applied: the author
+    revises the profile."""
+
+    story_id: StoryId
+    story_version: int
+    reaction: OpenName
+    """Known: ``more``, ``less``, ``starred``. Unknown: stored, read as nothing."""
+    said_via: OpenName
+    """Where it was said, such as ``imessage``."""
+    said_at: Instant
+
+
+@final
+class Verdict(WireModel):
+    """Whether a story version interests the reader, under which profile version, and why (IN1)."""
+
+    outcome: Outcome
+    story_version: int
+    profile_version: int = Field(ge=0)
+    """``0``: no profile yet, so every story is kept."""
+    score: float = Field(ge=0, le=1)
+    matched: tuple[OpenName, ...] = ()
+    """Interest ids, best first; for a drop by a mute, the mute's id."""
+    reason: CheckedLine
+    """wirehound's own words, never a model's: which interest or mute, or that nothing matched."""
+    judged_at: Instant
+
+
 @final
 class ReportedBy(WireModel):
     """Another original that reports a story: its address and its publisher."""
@@ -250,6 +357,8 @@ class ReportedStory(WireModel):
     pictures: tuple[StoryPicture, ...] = ()
     follows: StoryId | None = None
     """The story this one moves on from."""
+    verdict: Verdict | None = None
+    """Whether it interests the reader (IN1); ``None`` until the Interest desk has judged it."""
 
 
 @final

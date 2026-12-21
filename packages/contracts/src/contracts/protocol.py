@@ -19,7 +19,7 @@ type ServiceName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]
 """Who sent an event, under the sender's own name: checked for its form, never against a list, so that another program
 can take a service's place. It says who to ask about an event and decides nothing."""
 
-type LogicalTopic = Literal["ticks", "reads", "fetches", "items", "articles", "digests", "stories"]
+type LogicalTopic = Literal["ticks", "reads", "fetches", "items", "articles", "digests", "stories", "interest"]
 """Topics an app may emit to. Every topic is a change stream with a stated horizon, sized per topic: each service's
 database is the record (``articles``, ``digests`` and ``stories`` are also compacted). ``ticks`` carries the clock to
 every service that drains due work; ``fetches`` carries reads of the Reader apart from ``reads``, so a slow page never
@@ -36,6 +36,7 @@ type EventType = Literal[
     "news.article.digest.v1",
     "news.story.changed.v2",
     "news.story.gone.v1",
+    "news.story.judged.v1",
 ]
 """Every event type in use; a breaking change is a new type (rule 8), and a field added later is not one
 (:class:`~contracts._wire.WireModel`). ``contracts.catalog`` maps each to its model."""

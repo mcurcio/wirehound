@@ -11,6 +11,7 @@ from contracts.internal.events import (
     ReadDue,
     StoryChanged,
     StoryGone,
+    StoryJudged,
     Tick,
 )
 from contracts.protocol import EventPayload, EventType, RetiredEventType
@@ -25,6 +26,7 @@ EVENT_PAYLOADS: Final[tuple[type[EventPayload], ...]] = (
     ArticleDigest,
     StoryChanged,
     StoryGone,
+    StoryJudged,
 )
 """Exactly one model per ``EventType`` member (a totality test holds it)."""
 

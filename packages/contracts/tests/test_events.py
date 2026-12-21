@@ -26,6 +26,7 @@ from contracts.internal.events import (
     SourceTitle,
     StoryChanged,
     StoryGone,
+    StoryJudged,
     Tick,
 )
 from contracts.internal.fetch import GitHubRepo
@@ -199,6 +200,20 @@ EXAMPLES: tuple[tuple[EventPayload, str], ...] = (
         str(STORY),
     ),
     (StoryGone(story_id=STORY, revision=3, into=StoryId(UUID("01890000-0000-7000-8000-000000000003"))), str(STORY)),
+    (
+        StoryJudged(
+            story_id=STORY,
+            seq=4,
+            outcome="kept",
+            story_version=2,
+            profile_version=1,
+            score=0.8,
+            matched=("releases",),
+            reason=_line("matches software releases"),
+            judged_at=NOW,
+        ),
+        str(STORY),
+    ),
 )
 
 each_example = pytest.mark.parametrize(
@@ -321,6 +336,10 @@ FIRST_RELEASE: tuple[tuple[EventType, dict[str, Any]], ...] = (
         },
     ),
     ("news.story.gone.v1", {"storyId": str(STORY), "revision": 2}),
+    (
+        "news.story.judged.v1",
+        {"storyId": str(STORY), "seq": 1, "outcome": "gone", "storyVersion": 1, "profileVersion": 0, "judgedAt": AT},
+    ),
 )
 """The least each event said in the first release, as bytes may still say it on a topic. Never edit a row: an event that
 no longer decodes is a breaking change, which is a new event type; its row then moves to :data:`RETIRED_FORMS`."""
