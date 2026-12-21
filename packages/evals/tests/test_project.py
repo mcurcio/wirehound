@@ -229,3 +229,21 @@ def test_the_queue_gets_failed_calls_first_and_never_a_call_twice() -> None:
 def test_without_its_queue_the_fill_asks_for_setup() -> None:
     with pytest.raises(QueueMissingError):
         Project(FakeApi(), environment="prod").fill_queue(since=SINCE, size=5, rng=Random(0))  # noqa: S311 - a sample, not a secret
+
+
+def test_a_queue_made_by_an_earlier_version_names_the_scores_to_add_by_hand() -> None:
+    api = FakeApi()
+    project = Project(api, environment="prod")
+    _setup(project)
+    (queue,) = api.queues
+    queue.score_config_ids = queue.score_config_ids[:-1]  # as made before the last queue score existed
+    outcomes = {
+        o.step: o
+        for o in project.setup(
+            judge_model="judge-model", llm_base_url="http://llm", llm_key=lambda: "key", sampling=0.2
+        )
+    }
+    assert outcomes["queue"].status == "ok"
+    assert outcomes["queue"].note is not None
+    assert "verify_agrees" in outcomes["queue"].note
+    assert outcomes["judges"].note is None

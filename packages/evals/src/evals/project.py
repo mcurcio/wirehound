@@ -6,7 +6,8 @@ object: none touched) or ``skipped`` (a step it rests on did not end ok or chang
 - ``connection``: the LLM connection (``rubric.CONNECTION_PROVIDER``), upserted every time, since Langfuse never
   returns the stored key, so it cannot be compared;
 - ``score_configs``: created when absent, updated when the description or bounds differ;
-- ``queue``: the owner's review queue, created when absent (the API has no update);
+- ``queue``: the owner's review queue, created when absent. The API cannot change a queue, so one that lacks a score
+  this version grades with is kept, and the outcome's note names the scores to add in Langfuse's UI;
 - ``judges``: created when absent, updated when prompt, model, mapping or output differ. Langfuse checks the model
   with a live call on each write, so an unchanged judge is never rewritten. A judge Langfuse paused (billing,
   authentication, connectivity) fails the step with ``JudgePaused``; only its UI resumes one;
@@ -55,6 +56,8 @@ class JudgePausedError(Exception):
 class StepOutcome:
     step: str
     status: StepStatus
+    note: str | None = None
+    """What the owner has to do by hand, when anything."""
 
 
 @final
@@ -107,6 +110,7 @@ class Project:
         self._api = api
         self._environment = environment
         self._score_config_ids: dict[str, str] = {}
+        self._notes: dict[str, str] = {}
         self._judge_ids: dict[str, str] = {}
 
     # --- setup ----------------------------------------------------------------------------------------------------
@@ -119,6 +123,7 @@ class Project:
         Raises:
             JudgePausedError: after every judge is written, when Langfuse holds one paused."""
         outcomes: dict[str, StepStatus] = {}
+        self._notes = {}
 
         def run(step: str, needs: tuple[str, ...], do: Callable[[], StepStatus]) -> None:
             unmet = any(outcomes.get(before) not in ("ok", "changed") for before in needs)
@@ -129,7 +134,7 @@ class Project:
         run("queue", ("score_configs",), self._queue)
         run("judges", ("connection", "score_configs"), lambda: self._judges(judge_model))
         run("rules", ("judges",), lambda: self._rules(sampling))
-        return tuple(StepOutcome(step, status) for step, status in outcomes.items())
+        return tuple(StepOutcome(step, status, self._notes.get(step)) for step, status in outcomes.items())
 
     def _connection(self, base_url: str, model: str, key: Callable[[], str]) -> StepStatus:
         self._api.llm_connections.upsert(**connection_fields(base_url=base_url, model=model), secret_key=key())
@@ -171,6 +176,11 @@ class Project:
         if decision.verb == "duplicate":
             return "duplicate"
         if decision.verb == "keep":
+            (held,) = [q for q in queues if q.name == QUEUE_NAME]
+            graded = {str(config_id) for config_id in (getattr(held, "score_config_ids", None) or ())}
+            missing = sorted(name for name in QUEUE_SCORES if self._score_config_ids[name] not in graded)
+            if missing:
+                self._notes["queue"] = f"add the scores {', '.join(missing)} to {QUEUE_NAME!r} in Langfuse"
             return "ok"
         self._api.annotation_queues.create_queue(
             name=QUEUE_NAME,

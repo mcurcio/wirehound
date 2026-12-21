@@ -337,7 +337,7 @@ def _evals_setup() -> int:
     finally:
         close()
     for outcome in outcomes:
-        print(f"evals-setup: {outcome.step} {outcome.status}")
+        print(f"evals-setup: {outcome.step} {outcome.status}" + (f" ({outcome.note})" if outcome.note else ""))
     return 1 if any(outcome.status in ("duplicate", "skipped") for outcome in outcomes) else 0
 
 

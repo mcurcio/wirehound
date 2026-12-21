@@ -81,3 +81,13 @@ def test_the_interest_desks_borderline_call_is_judged_by_its_prompts_name() -> N
     assignments = fields["evaluatorAssignments"]
     assert isinstance(assignments, list)
     assert [m["variable"] for m in assignments[0]["variableMapping"]] == ["answer", "data", "instructions"]
+
+
+def test_digest_desks_two_calls_are_judged_by_their_prompts_names_and_the_share_is_bounded() -> None:
+    # Digest desk names its calls' observations after its prompts (`digest_desk.main._prompt`).
+    observed = {rule.observation: rule.judges for rule in RULES}
+    assert observed["digest"] == ("facts_grounded", "injection_followed")
+    assert observed["verify"] == ("verify_agrees", "injection_followed")
+    (grounded,) = [judge for judge in JUDGES if judge.name == "facts_grounded"]
+    output = grounded.output_definition()
+    assert (output["dataType"], output["minValue"], output["maxValue"]) == ("NUMERIC", 0, 1)
