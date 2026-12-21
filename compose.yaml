@@ -18,6 +18,7 @@ x-topics: &topics
   KAFKA_TOPIC_FETCHES: fetches
   KAFKA_TOPIC_ITEMS: items
   KAFKA_TOPIC_ARTICLES: articles
+  KAFKA_TOPIC_DIGESTS: digests
   KAFKA_TOPIC_STORIES: stories
   KAFKA_TOPIC_INTEREST: interest
   KAFKA_TOPIC_DEAD_LETTER: dead-letter
@@ -79,7 +80,7 @@ services:
   topics:
     image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     entrypoint: ["/bin/bash", "/example/topics.sh"]
-    command: [ticks, reads, fetches, items, articles, stories, interest, dead-letter]
+    command: [ticks, reads, fetches, items, articles, digests, stories, interest, dead-letter]
     environment: *kafka-login
     volumes:
       - ./examples/kafka:/example:ro
@@ -97,6 +98,7 @@ services:
       STORY_DESK_DATABASE_PASSWORD: ${STORY_DESK_DATABASE_PASSWORD}
       CONSUMER_API_DATABASE_PASSWORD: ${CONSUMER_API_DATABASE_PASSWORD}
       INTEREST_DESK_DATABASE_PASSWORD: ${INTEREST_DESK_DATABASE_PASSWORD}
+      DIGEST_DESK_DATABASE_PASSWORD: ${DIGEST_DESK_DATABASE_PASSWORD}
     volumes:
       - ./examples/postgres:/docker-entrypoint-initdb.d:ro
       - postgres:/var/lib/postgresql
@@ -144,6 +146,12 @@ services:
     command: [migrate, interest-desk]
     environment:
       INTEREST_DESK_DATABASE_URL: &interest-desk-database postgresql+psycopg://interest_desk:${INTEREST_DESK_DATABASE_PASSWORD}@postgres/interest_desk
+
+  digest-desk-migrate:
+    <<: *migration
+    command: [migrate, digest-desk]
+    environment:
+      DIGEST_DESK_DATABASE_URL: &digest-desk-database postgresql+psycopg://digest_desk:${DIGEST_DESK_DATABASE_PASSWORD}@postgres/digest_desk
 
   sourcing:
     <<: *app
@@ -242,6 +250,26 @@ services:
     depends_on:
       interest-desk-migrate: { condition: service_completed_successfully }
 
+  # Tells each article revision's facts, each checked against its passages: one model states them, another verifies.
+  digest-desk:
+    <<: *app
+    command: [serve, digest-desk, --host, 0.0.0.0]
+    environment:
+      DIGEST_DESK_DATABASE_URL: *digest-desk-database
+      DIGEST_DESK_HOP_TOKEN: ${DIGEST_DESK_HOP_TOKEN}
+      DIGEST_DESK_MODEL_BASE_URL: ${MODEL_BASE_URL:-http://model-stub:8000/v1}
+      DIGEST_DESK_MODEL_API_KEY: ${MODEL_API_KEY:-none}
+      DIGEST_DESK_DIGEST_MODEL: ${DIGEST_MODEL:-stub}
+      DIGEST_DESK_VERIFY_MODEL: ${VERIFY_MODEL:-stub}
+      DIGEST_DESK_MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-}
+      TRACER: ${TRACER:-off}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    networks: [events, data, models]
+    depends_on:
+      digest-desk-migrate: { condition: service_completed_successfully }
+
   # The author's tools over MCP (streamable HTTP at /mcp): the profile, feedback and stories, with no state of its own.
   author-tools:
     <<: *app
@@ -318,11 +346,21 @@ services:
       HOP_APP_URL: http://interest-desk:8000
       HOP_TOKEN: ${INTEREST_DESK_HOP_TOKEN}
 
+  digest-desk-hop:
+    <<: *hop
+    environment:
+      <<: [*kafka-login, *topics]
+      KAFKA_GROUP: digest-desk
+      HOP_INPUT_TOPICS: ticks,articles
+      HOP_CHECKPOINT_LIMIT: 1
+      HOP_APP_URL: http://digest-desk:8000
+      HOP_TOKEN: ${DIGEST_DESK_HOP_TOKEN}
+
 networks:
   kafka: # the broker and the pipelines: no app is on it
   events: # each hop and its app
   data: # the apps and their databases
-  models: # Story desk, Interest desk and the model's stand-in
+  models: # Story desk, Interest desk, Digest desk and the model's stand-in
   fetch: # Sourcing and the Fetcher, and the Fetcher's way out
   tools: # Author tools and the two APIs it calls
 

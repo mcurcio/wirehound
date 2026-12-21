@@ -14,6 +14,7 @@ dependencies = [
     "consumer-api",
     "interest-desk",
     "author-tools",
+    "digest-desk",
     "evals",
     "uvicorn==0.56.0",
 ]
@@ -62,6 +63,7 @@ evals = { workspace = true }
 logins = { workspace = true }
 interest-desk = { workspace = true }
 author-tools = { workspace = true }
+digest-desk = { workspace = true }
 
 [tool.uv.build-backend]
 # The import name stays neutral, so renaming the project never touches code.
@@ -127,6 +129,7 @@ mypy_path = [
     "services/consumer_api/src",
     "services/interest_desk/src",
     "services/author_tools/src",
+    "services/digest_desk/src",
 ]
 files = ["src", "packages", "services", "tests"]
 
@@ -167,6 +170,7 @@ root_packages = [
     "consumer_api",
     "interest_desk",
     "author_tools",
+    "digest_desk",
     "evals",
     "logins",
 ]
@@ -201,13 +205,13 @@ source_modules = [
     "evals",
     "logins",
 ]
-forbidden_modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk", "author_tools", "launcher"]
+forbidden_modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk", "author_tools", "digest_desk", "launcher"]
 
 [[tool.importlinter.contracts]]
 id = "services-independent"
 name = "no service imports another"
 type = "independence"
-modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk", "author_tools"]
+modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk", "author_tools", "digest_desk"]
 
 [[tool.importlinter.contracts]]
 id = "sourcing-layers"
@@ -242,6 +246,13 @@ id = "interest-desk-layers"
 name = "interest_desk: main > adapters > app > ports > domain"
 type = "layers"
 containers = ["interest_desk"]
+layers = ["main", "adapters", "app", "ports", "domain"]
+
+[[tool.importlinter.contracts]]
+id = "digest-desk-layers"
+name = "digest_desk: main > adapters > app > ports > domain"
+type = "layers"
+containers = ["digest_desk"]
 layers = ["main", "adapters", "app", "ports", "domain"]
 
 [[tool.importlinter.contracts]]
@@ -300,6 +311,9 @@ source_modules = [
     "interest_desk.domain",
     "interest_desk.ports",
     "interest_desk.app",
+    "digest_desk.domain",
+    "digest_desk.ports",
+    "digest_desk.app",
     "author_tools.ports",
     "author_tools.app",
 ]
@@ -361,6 +375,10 @@ source_modules = [
     "interest_desk.ports",
     "interest_desk.app",
     "interest_desk.main",
+    "digest_desk.domain",
+    "digest_desk.ports",
+    "digest_desk.app",
+    "digest_desk.main",
     "author_tools",
     "logins",
 ]
@@ -392,6 +410,7 @@ source_modules = [
     "story_desk",
     "consumer_api",
     "interest_desk",
+    "digest_desk",
     "logins",
 ]
 forbidden_modules = ["httpx"]
@@ -415,6 +434,7 @@ source_modules = [
     "story_desk",
     "consumer_api",
     "interest_desk",
+    "digest_desk",
     "author_tools",
     "logins",
 ]
@@ -445,6 +465,7 @@ source_modules = [
     "story_desk",
     "consumer_api",
     "interest_desk",
+    "digest_desk",
     "author_tools",
     "logins",
 ]

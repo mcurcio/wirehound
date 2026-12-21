@@ -35,8 +35,9 @@ YAML
 fi
 
 # Added by later releases: made once, on the first run that lacks them. Postgres makes each service's database only on
-# an empty volume, so an install from before 2.5.0 adds the Interest desk's by hand (README, "The reader's interests").
-for name in INTEREST_DESK_DATABASE_PASSWORD INTEREST_DESK_HOP_TOKEN AUTHOR_TOOLS_TOKEN; do
+# an empty volume, so an older install adds each new desk's by hand (README: "The reader's interests", "Digests").
+for name in INTEREST_DESK_DATABASE_PASSWORD INTEREST_DESK_HOP_TOKEN AUTHOR_TOOLS_TOKEN \
+    DIGEST_DESK_DATABASE_PASSWORD DIGEST_DESK_HOP_TOKEN; do
     grep -q "^$name=" "$dir/secrets.env" || echo "$name=$(secret)" >>"$dir/secrets.env"
 done
 if [ ! -f "$dir/authors.yaml" ]; then

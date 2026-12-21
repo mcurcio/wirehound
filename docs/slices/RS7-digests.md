@@ -2,7 +2,7 @@
 
 **Delivers:** the Digest desk reads `articles` and makes one `ArticleDigest` per article revision: facts with kind,
 stance, attribution, time and figures, each verified against its passages. Stories are still told from the lead.
-Release 2.4.0.
+Release after IN2 (expected 2.7.0).
 
 **After:** RS5. **Beside:** RS6, RS9. **Packages:** `digest_desk` (new service, same image), `models` (a role per
 task), evals.
@@ -22,6 +22,29 @@ request-count limit and an alert at 70%; a rate-limited call defers the work, ne
 
 **Evals in CI** on any prompt or pin change, and nightly against the live alias: unsupported facts at most 2%, figure
 errors 0, an injected line in wirehound's own voice 0.
+
+## As built
+
+- **Chunks** are content-defined: a chunk ends after a passage whose hash says so once it holds 120 words, and always
+  before 500. A changed passage re-digests its own chunk, and the next one only when it moves where a chunk ends; a
+  passage added at the top changes only the first. A chunk is reused only when the same two pinned models made it
+  (`made_by`), so a pin change re-digests each article at its next revision.
+- **Fact ids** are the smallest numbers no other fact of the revision holds: a fact of an unchanged chunk keeps its id,
+  and a receiver resolves a fact through `(item, revision, fact)` (`FactRef`), so a number reused for another fact in a
+  later revision is no clash.
+- **Order of the checks:** the program's checks and the line filter run before the entailment call, so the verifier
+  never reads a line that either refuses; each drops a fact, never mends it. A quote must also fit the page's
+  `max-snippet`. A figure's value is compared as written in the passage, thousands separators ignored; a number in
+  words is not a figure.
+- **Work per reply:** an `ArticleRendered` reply digests at most 2 chunks, and a tick at most 2 over every due article,
+  none started more than 5 s into the reply, so a reply ends inside the hop's call timeout. Progress is kept chunk by
+  chunk; the digest is told once no chunk of the revision waits.
+- **Failures:** `unavailable` (a 429 among them) defers with no attempt counted and stops the tick; any other failure
+  counts one attempt, and the fifth parks the revision (logged; no digest) until a newer one comes.
+- **Withheld:** `preview-rules` (`nosnippet` or `max-snippet: 0`), `unreadable` (also a withdrawn page), `partial`;
+  told at once, with no model call.
+- **Not in this slice:** the evals in CI and nightly, and the LiteLLM request-count limit with its 70 % alert (the
+  install's), follow as RS7b. A `republish` of the digest layer comes with its first consumer (RS8).
 
 ## Green when
 

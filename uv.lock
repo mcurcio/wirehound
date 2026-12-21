@@ -8,6 +8,7 @@ members = [
     "checked-line",
     "consumer-api",
     "contracts",
+    "digest-desk",
     "evals",
     "events",
     "fetcher",
@@ -407,6 +408,39 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/89/d9/d15e289b14dd41758bcc89ad41cab96647ed221e7d4fa8b0dc27bf089740/dateparser-1.5.1.tar.gz", hash = "sha256:1c3d4a568b4f4d615adfc2945b54596adffc14f955c9b435030b5236226a4366", size = 503120, upload-time = "2026-11-17T12:24:46.565Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/f0/1efe5925fb65ba58628656ae19bea27764f6e6817ecbc756c98746fce8e1/dateparser-1.5.1-py3-none-any.whl", hash = "sha256:1d312d2dbc3cddd61fe96d336af733b54bd01d7beb5657a432c7d1c2a144a5c8", size = 376770, upload-time = "2026-11-17T12:24:44.628Z" },
+]
+
+[[package]]
+name = "digest-desk"
+version = "0.0.0"
+source = { editable = "services/digest_desk" }
+dependencies = [
+    { name = "checked-line" },
+    { name = "contracts" },
+    { name = "events" },
+    { name = "fastapi" },
+    { name = "models" },
+    { name = "observability" },
+    { name = "persistence" },
+    { name = "primitives" },
+    { name = "prometheus-client" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "checked-line", editable = "packages/checked_line" },
+    { name = "contracts", editable = "packages/contracts" },
+    { name = "events", editable = "packages/events" },
+    { name = "fastapi", specifier = "==0.166.0" },
+    { name = "models", editable = "packages/models" },
+    { name = "observability", editable = "packages/observability" },
+    { name = "persistence", editable = "packages/persistence" },
+    { name = "primitives", editable = "packages/primitives" },
+    { name = "prometheus-client", specifier = "==0.26.0" },
+    { name = "pydantic", specifier = "==2.14.4" },
+    { name = "pydantic-settings", specifier = "==2.16.4" },
 ]
 
 [[package]]
@@ -2044,6 +2078,7 @@ source = { editable = "." }
 dependencies = [
     { name = "author-tools" },
     { name = "consumer-api" },
+    { name = "digest-desk" },
     { name = "evals" },
     { name = "fetcher" },
     { name = "interest-desk" },
@@ -2070,6 +2105,7 @@ dev = [
 requires-dist = [
     { name = "author-tools", editable = "services/author_tools" },
     { name = "consumer-api", editable = "services/consumer_api" },
+    { name = "digest-desk", editable = "services/digest_desk" },
     { name = "evals", editable = "packages/evals" },
     { name = "fetcher", editable = "services/fetcher" },
     { name = "interest-desk", editable = "services/interest_desk" },
