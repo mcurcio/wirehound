@@ -12,7 +12,8 @@ as an Atom feed. Releases follow semantic versioning.
 
 ## Shape
 
-Small Python services (Sourcing, Fetcher, Story desk, Interest desk, Consumer API), each with its own database,
+Small Python services (Sourcing, Fetcher, Story desk, Interest desk, Consumer API), each with its own database, and
+Author tools, an MCP face with none,
 behind one shared [Bento](https://warpstreamlabs.github.io/bento/) pipeline file that moves events
 between Kafka and each service's `POST /v1/events` route. The services never speak Kafka.
 
@@ -59,6 +60,7 @@ runs without them takes the defaults, and an `up` then makes the containers agai
 | `FETCHER_USER_AGENT` | what the sites you read are told; a contact address is customary | `my-news/1 (https://news.example/about)` |
 | `FEED_PORT` | the feed's port on this machine | `8090` |
 | `AUTHOR_PORT` | the Interest desk's author API on this machine | `8091` |
+| `TOOLS_PORT` | Author tools' MCP endpoint on this machine | `8092` |
 | `PUBLIC_URL` | the address readers use, when it is not `http://localhost:<FEED_PORT>` | `https://news.example` |
 | `FEED_ID` | the feed's permanent id; choose it once | `urn:example:my-news` |
 
@@ -212,6 +214,13 @@ changes an install may want a person to approve before they are made (`mute-adde
 `publisher-avoided`, `volume-changed`); with `?dry-run=true` nothing is stored. A new version re-judges every story told
 in the last 72 hours, a batch a minute. `POST /v1/feedback` keeps what the reader said about a story and
 `GET /v1/feedback?since=` reads it back; the desk never applies it, the author does, by revising the profile.
+
+**The author's tools.** An agent keeps the profile through Author tools, an MCP server (streamable HTTP) at
+`http://localhost:8082/mcp` that takes `Authorization: Bearer <AUTHOR_TOOLS_TOKEN>` (in `local/.env`). Its tools:
+`stories_list`, `story_get`, `profile_get`, `profile_preview`, `profile_set`, `feedback_record`, `feedback_list`.
+`profile_set` takes the `changes` that `profile_preview` answered for the same draft and is refused unless they are
+exactly the changes it makes, so an install's tool gate can ask a person before any call whose `changes` is not empty.
+It holds no state: it calls Consumer API (a login of scope `deliver`) and the Interest desk (scope `author`).
 
 An install from before 2.5.0: run `examples/setup.sh` again (it adds the new secrets and `authors.yaml`), then make
 the desk's database, which Postgres makes by itself only on a new volume:

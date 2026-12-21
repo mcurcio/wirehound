@@ -10,9 +10,10 @@
 ``<cli> evals-setup``                            write the prompts' quality checks into the Langfuse project, then exit
 ``<cli> evals-check --hours H``                  score the headline rules on the last H hours' headlines, then exit
 
-``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``, ``interest-desk``; the Fetcher
-has no database, so ``migrate`` does not take it. Settings that cannot be used exit 1, naming each variable and never
-its value. So does a file they name, in one line that says what is wrong with it."""
+``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``, ``interest-desk``,
+``author-tools``; the Fetcher and Author tools have no database, so ``migrate`` takes neither. Settings that cannot be
+used exit 1, naming each variable and never its value. So does a file they name, in one line that says what is wrong
+with it."""
 
 import argparse
 import logging
@@ -34,7 +35,7 @@ from primitives.errors import Unavailable, UnusableFile
 if TYPE_CHECKING:
     from evals.project import Project
 
-type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api", "interest-desk"]
+type ServiceArg = Literal["sourcing", "fetcher", "story-desk", "consumer-api", "interest-desk", "author-tools"]
 type _MigratedService = Literal["sourcing", "story-desk", "consumer-api", "interest-desk"]
 
 _SETTINGS: Final[dict[ServiceArg, str]] = {
@@ -43,6 +44,7 @@ _SETTINGS: Final[dict[ServiceArg, str]] = {
     "story-desk": "StoryDeskSettings",
     "consumer-api": "ConsumerApiSettings",
     "interest-desk": "InterestDeskSettings",
+    "author-tools": "AuthorToolsSettings",
 }
 """Each service's settings class, in its ``main`` module beside ``create_app``."""
 

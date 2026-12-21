@@ -102,6 +102,18 @@ class SqlView:
             await rows.close()
         return tuple(stories)
 
+    async def story(self, story_id: StoryId) -> ViewStory | None:
+        one = (
+            select(ViewStoryRow, VerdictRow)
+            .outerjoin(VerdictRow, VerdictRow.story_id == ViewStoryRow.story_id)
+            .where(ViewStoryRow.story_id == story_id)
+        )
+        found = (await self._session.execute(one)).one_or_none()
+        if found is None:
+            return None
+        story = _story(found[0], None, found[1])
+        return story if story is not None and in_feed(story) else None
+
     async def feed(self, limit: int, *, kept_only: bool = False) -> FeedPage:
         """Reads rows until ``limit`` of them are ``in_feed`` (and ``kept``): those rules stay in the domain, never in
         a WHERE."""

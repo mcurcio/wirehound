@@ -1,5 +1,6 @@
-"""``GET /feed.atom`` and ``GET /interest.atom`` (scope ``feed``) and ``GET /v1/stories`` (scope ``deliver``). Later
-milestones add ``/v1/candidates``, ``/v1/claims`` (M3), ``/v1/answers`` (M4), ``/c/{token}`` (M5) here."""
+"""``GET /feed.atom`` and ``GET /interest.atom`` (scope ``feed``), ``GET /v1/stories`` and ``GET /v1/stories/{id}``
+(scope ``deliver``). Later milestones add ``/v1/candidates``, ``/v1/claims`` (M3), ``/v1/answers`` (M4),
+``/c/{token}`` (M5) here."""
 
 from datetime import datetime
 from typing import Annotated, Final, assert_never
@@ -12,7 +13,8 @@ from pydantic import SecretStr
 from consumer_api.app.feed import FeedDocument, FeedQuery, NotModified
 from consumer_api.app.stories import MAX_PAGE, BadCursor, StoriesQuery, place_of, since
 from consumer_api.ports import ConsumerDirectory
-from contracts.published import StoriesPage
+from contracts.ids import StoryId
+from contracts.published import ReportedStory, StoriesPage
 from primitives.clock import Clock
 from primitives.errors import Unavailable
 
@@ -165,6 +167,35 @@ async def get_stories(
         raise _refused() from None
     except Unavailable:
         raise HTTPException(503, "unavailable") from None
+
+
+@router.get(
+    "/v1/stories/{story_id}",
+    responses={
+        401: {"description": "No or wrong credential, or a credential without scope ``deliver``"},
+        404: {"description": "No such story in the view"},
+        503: {"description": "The view's database is unavailable"},
+    },
+)
+async def get_story(
+    story_id: StoryId,
+    credentials: Annotated[HTTPBasicCredentials, Depends(basic)],
+    query: Annotated[StoriesQuery, Depends(current_stories_query)],
+    directory: Annotated[ConsumerDirectory, Depends(current_directory)],
+) -> ReportedStory:
+    """One story, as ``/v1/stories`` reports it."""
+    consumer = directory.by_basic(credentials.username, SecretStr(credentials.password))
+    if consumer is None:
+        raise _refused()
+    try:
+        story = await query.one(consumer, story_id)
+    except PermissionError:
+        raise _refused() from None
+    except Unavailable:
+        raise HTTPException(503, "unavailable") from None
+    if story is None:
+        raise HTTPException(404, "no such story")
+    return story
 
 
 def _refused() -> HTTPException:

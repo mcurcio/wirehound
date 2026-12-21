@@ -132,6 +132,11 @@ class MemoryView:
         )
         return tuple(later[:limit])
 
+    async def story(self, story_id: StoryId) -> ViewStory | None:
+        held = self._stories.get(story_id)
+        story = None if held is None else self._judged(held)
+        return story if story is not None and in_feed(story) else None
+
     async def feed(self, limit: int, *, kept_only: bool = False) -> FeedPage:
         rows = {story_id: self._judged(each.row) for story_id, each in self._stories.items()}
         held = [
@@ -683,6 +688,15 @@ async def test_only_a_deliver_credential_reads_stories() -> None:
             await StoriesQuery(units).page(READER, since(None), 10)
         with pytest.raises(ValueError, match="limit"):
             await StoriesQuery(units).page(AGENT, since(None), 0)
+
+
+async def test_one_story_is_read_as_a_page_reports_it(units: UnitOfWork[ConsumerApiScope]) -> None:
+    await handle(units, changed(1, "One"), changed(2, "Two"))
+    page = await StoriesQuery(units).page(AGENT, since(None), 10)
+    assert await StoriesQuery(units).one(AGENT, changed(2).story_id) == page.stories[1]
+    assert await StoriesQuery(units).one(AGENT, changed(3).story_id) is None
+    with pytest.raises(PermissionError):
+        await StoriesQuery(units).one(READER, changed(1).story_id)
 
 
 def test_a_cursor_reads_back_and_a_forged_one_is_refused() -> None:

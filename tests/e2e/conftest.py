@@ -317,6 +317,20 @@ class Stack:
             auth=("author", self._environment["AUTHOR_PASSWORD"]),
         )
 
+    def tool(self, name: str, arguments: Mapping[str, object]) -> Any:
+        """One MCP tool call on Author tools, as the install's gateway makes it: its structured result."""
+        answer = self._http.post(
+            f"{self.url('author-tools', 8000)}/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+            headers={
+                "accept": "application/json, text/event-stream",
+                "authorization": f"Bearer {self._environment['AUTHOR_TOOLS_TOKEN']}",
+                "mcp-protocol-version": "2025-06-18",
+            },
+        )
+        answer.raise_for_status()
+        return answer.json()["result"]
+
     def committed(self, group: str) -> dict[tuple[str, int], int]:
         """A consumer group's committed offsets, as the broker holds them."""
         described = self._kafka("kafka-consumer-groups.sh", "--describe", "--offsets", "--group", group)
@@ -393,7 +407,7 @@ def _prepare(directory: Path) -> dict[str, str]:
     served.write_bytes((web / "key.pem").read_bytes() + (web / "cert.pem").read_bytes())
     with (directory / ".env").open("a", encoding="utf-8") as env:
         env.write(
-            f"COMPOSE_PROJECT_NAME=e2e-{secrets.token_hex(4)}\nSOURCE_LIST={sources}\nFEED_PORT=0\nAUTHOR_PORT=0\n"
+            f"COMPOSE_PROJECT_NAME=e2e-{secrets.token_hex(4)}\nSOURCE_LIST={sources}\nFEED_PORT=0\nAUTHOR_PORT=0\nTOOLS_PORT=0\n"
         )
     for path in (web, sources, served, web / "cert.pem"):
         path.chmod(0o755 if path.is_dir() else 0o644)  # the containers run as another user

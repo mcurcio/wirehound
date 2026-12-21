@@ -10,7 +10,7 @@ from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import reported
 from consumer_api.ports import ConsumerApiScope, Told
 from contracts.ids import StoryId
-from contracts.published import StoriesPage
+from contracts.published import ReportedStory, StoriesPage
 from persistence.ports import Actor, ConsumerCause, UnitOfWork
 
 MAX_PAGE: Final = 500
@@ -50,6 +50,14 @@ def place_of(cursor: str) -> Told:
 class StoriesQuery:
     def __init__(self, units: UnitOfWork[ConsumerApiScope]) -> None:
         self._units = units
+
+    async def one(self, consumer: Consumer, story_id: StoryId) -> ReportedStory | None:
+        """Requires scope ``deliver`` (else ``PermissionError``): one story as ``page`` reports it, or ``None``."""
+        if consumer.scope != "deliver":
+            raise PermissionError(f"consumer {consumer.name} has no scope deliver")
+        actor = Actor("consumer-api", ConsumerCause(consumer.name))
+        story = await self._units.run(actor, lambda scope: scope.view.story(story_id))
+        return None if story is None else reported(story)
 
     async def page(self, consumer: Consumer, after: Told, limit: int, *, kept_only: bool = False) -> StoriesPage:
         """Requires scope ``deliver`` (else ``PermissionError``); ``ValueError`` for a ``limit`` out of bounds.

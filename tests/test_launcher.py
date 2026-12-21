@@ -49,6 +49,16 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     authors = tmp_path / "authors.yaml"
     authors.write_text(f"- {{name: hermes, scope: author, password_sha256: '{'0' * 64}'}}\n", encoding="utf-8")
     monkeypatch.setenv("INTEREST_DESK_CONSUMERS_FILE", str(authors))
+    for setting, value in {
+        "TOKEN": "a token",
+        "STORIES_URL": "http://consumer-api.example",
+        "STORIES_USER": "hermes",
+        "STORIES_PASSWORD": "a password",
+        "DESK_URL": "http://interest-desk.example",
+        "DESK_USER": "hermes",
+        "DESK_PASSWORD": "a password",
+    }.items():
+        monkeypatch.setenv(f"AUTHOR_TOOLS_{setting}", value)
     for service in ("SOURCING", "STORY_DESK", "CONSUMER_API", "INTEREST_DESK"):
         monkeypatch.setenv(f"{service}_DATABASE_URL", "postgresql+psycopg://nobody@localhost:1/none")
         monkeypatch.setenv(f"{service}_HOP_TOKEN", "a token")
@@ -63,7 +73,9 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("settings")
-@pytest.mark.parametrize("service", ["sourcing", "fetcher", "story-desk", "consumer-api", "interest-desk"])
+@pytest.mark.parametrize(
+    "service", ["sourcing", "fetcher", "story-desk", "consumer-api", "interest-desk", "author-tools"]
+)
 def test_serve_runs_the_named_service(service: str, served: list[dict[str, Any]]) -> None:
     assert launcher.main(["serve", service, "--host", "192.0.2.1", "--port", "81"]) == 0
 

@@ -10,6 +10,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
 from pydantic import TypeAdapter
 
+import author_tools
 import consumer_api
 import contracts
 import events
@@ -46,6 +47,7 @@ ROOTS = (
     story_desk,
     consumer_api,
     interest_desk,
+    author_tools,
     logins,
     launcher,
 )
@@ -115,7 +117,9 @@ def test_the_openapi_document_names_only_what_a_caller_of_the_service_uses() -> 
         "/feed.atom",
         "/interest.atom",
         "/v1/stories",
+        "/v1/stories/{story_id}",
     }
+    assert _published(intake_router, author_router, observability_router) == {"/v1/profile", "/v1/feedback"}
 
 
 def test_route_table_of_the_apps_with_an_event_route() -> None:
@@ -140,6 +144,7 @@ def test_route_table_of_the_consumer_api() -> None:
         ("GET", "/feed.atom"),
         ("GET", "/interest.atom"),
         ("GET", "/v1/stories"),
+        ("GET", "/v1/stories/{story_id}"),
         ("GET", "/metrics"),
         ("GET", "/healthz"),
     }
