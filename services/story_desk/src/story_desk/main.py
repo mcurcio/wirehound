@@ -16,7 +16,7 @@ from events.emitter import Emitter
 from events.handler import Route
 from events.intake import HopToken, Intake, install
 from models.openai_compatible import OpenAICompatibleModels
-from models.port import ModelPort, PromptRef
+from models.port import ModelPort, PromptRef, TraceNotes
 from observability.http import refresh_on_scrape
 from observability.http import router as observability_router
 from observability.tracing import TracingSettings
@@ -176,11 +176,13 @@ def _placing(
     models: ModelPort,
     units: SqlUnitOfWork[SqlStoryDeskScope],
     clock: Clock,
+    notes: TraceNotes | None = None,
 ) -> Placing:
-    """The one placing core, as the service and the store eval both build it."""
+    """The one placing core, as the service and the store eval both build it. ``notes``: where the headline rules are
+    scored (the service's traced models); the store eval scores nothing."""
     return Placing(
         judge=SamenessJudge(models=models, mechanics=files.mechanics(), judge_model=settings.judge_model),
-        words=WordsJudge(models=models, prompt=_headline_prompt()),
+        words=WordsJudge(models=models, prompt=_headline_prompt(), notes=notes),
         vectors=CachedReadingVectors(models=models, units=units, embed_model=settings.embed_model),
         version=version,
         units=units,
@@ -199,7 +201,7 @@ def create_app(settings: StoryDeskSettings) -> FastAPI:
     units = _units(database, settings, settings.waiting_max_attempts)
     models = settings.models(tracing)
     clock = SystemClock()
-    placing = _placing(settings, version, models=models, units=units, clock=clock)
+    placing = _placing(settings, version, models=models, units=units, clock=clock, notes=models)
     emitter = Emitter("story-desk", clock)
     intake = Intake[StoryDeskScope](
         service="story-desk",

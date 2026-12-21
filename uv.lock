@@ -1552,6 +1552,7 @@ source = { editable = "services/story_desk" }
 dependencies = [
     { name = "checked-line" },
     { name = "contracts" },
+    { name = "evals" },
     { name = "events" },
     { name = "fastapi" },
     { name = "models" },
@@ -1569,6 +1570,7 @@ dependencies = [
 requires-dist = [
     { name = "checked-line", editable = "packages/checked_line" },
     { name = "contracts", editable = "packages/contracts" },
+    { name = "evals", editable = "packages/evals" },
     { name = "events", editable = "packages/events" },
     { name = "fastapi", specifier = "==0.166.0" },
     { name = "models", editable = "packages/models" },

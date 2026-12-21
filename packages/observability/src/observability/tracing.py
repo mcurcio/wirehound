@@ -83,3 +83,25 @@ def _holds_no_reply(record: logging.LogRecord) -> bool:
     """The drop-in logs a failed call as the exception itself, with what the endpoint said; the models adapter logs it
     without."""
     return not isinstance(record.msg, Exception)
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def trace_score(project: LangfuseProject, *, trace_id: str, name: str, kept: bool, comment: str | None) -> None:
+    """A boolean score ``name`` on trace ``trace_id`` (32 lowercase hex digits), in the client ``trace_openai`` made for
+    ``project``; its id is ``<name>-<trace_id>``, so a repeated note replaces the first. Queued and sent with the
+    traces; never raises (a lost score is logged, the call it grades goes on)."""
+    from langfuse import get_client
+
+    try:
+        get_client(public_key=project.public_key).create_score(
+            name=name,
+            value=1.0 if kept else 0.0,
+            data_type="BOOLEAN",
+            trace_id=trace_id,
+            score_id=f"{name}-{trace_id}",
+            comment=comment,
+        )
+    except Exception:  # a grade must never fail the work it grades
+        _LOG.warning("score %s not recorded", name, exc_info=True)
