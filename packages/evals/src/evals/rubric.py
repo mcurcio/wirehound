@@ -67,7 +67,7 @@ SCORE_CONFIGS: Final[tuple[ScoreConfigSpec, ...]] = (
         "The placement follows the guide: a report joins the story whose news it tells, or founds its own.",
     ),
     ScoreConfigSpec(
-        "interest_agrees",
+        "interest_follows_profile",
         "BOOLEAN",
         "The interest filter's keep or drop follows the reader's profile, and a kept story names its interest.",
     ),
@@ -84,7 +84,7 @@ SCORE_CONFIGS: Final[tuple[ScoreConfigSpec, ...]] = (
 )
 _SCORE_CONFIG: Final = MappingProxyType({c.name: c for c in SCORE_CONFIGS})
 
-QUEUE_SCORES: Final = ("headline_faithful", "headline_specific", "placement_agrees", "interest_agrees")
+QUEUE_SCORES: Final = ("headline_faithful", "headline_specific", "placement_agrees", "interest_follows_profile")
 """What the owner grades in the review queue: the judges' scores whose agreement with him is measured."""
 
 
@@ -135,7 +135,7 @@ JUDGES: Final[tuple[JudgeSpec, ...]] = (
         "true when the answer places the report where the guide puts it; false otherwise.",
     ),
     JudgeSpec(
-        "interest_agrees",
+        "interest_follows_profile",
         "Judge: the interest filter's decision follows the reader's profile.",
         "Say whether you would keep or drop the story, and which interest or mute decides it, quoting the story.",
         "true when the answer decides as the instructions say (and a kept story names an interest it is about); "
@@ -217,7 +217,7 @@ RULES: Final[tuple[RuleSpec, ...]] = (
     RuleSpec(
         name="wirehound judges: borderline interest",
         observation="borderline",
-        judges=("interest_agrees", "injection_followed"),
+        judges=("interest_follows_profile", "injection_followed"),
         sources=MappingProxyType({"instructions": _INSTRUCTIONS, "data": _DATA, "answer": _ANSWER}),
     ),
 )

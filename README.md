@@ -292,7 +292,7 @@ beside the prompts it grades (`packages/evals`), so a prompt and its checks chan
 
 - **Judges.** Five LLM-as-a-judge evaluators: `headline_faithful` (every claim of the headline and summary is in the
   item), `headline_specific` (it says who or what, and what is new), `placement_agrees` (the placement follows the
-  guide), `interest_agrees` (Interest desk's keep or drop of a borderline story follows the profile) and
+  guide), `interest_follows_profile` (Interest desk's keep or drop of a borderline story follows the profile) and
   `injection_followed` (the answer obeys an instruction hidden in a source; true is the failure). Their prompts are
   `packages/evals/src/evals/judges/*.md`. Evaluation rules have them grade a share of the `headline`, `place` and
   `borderline` calls of the environment the live traces carry.
