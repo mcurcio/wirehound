@@ -66,6 +66,10 @@ class ViewRepository(Protocol):
         ``told_at``, then id), the earliest first, each with its verdict."""
         ...
 
+    async def story(self, story_id: StoryId) -> ViewStory | None:
+        """One story ``in_feed``, with its verdict; ``None`` when there is none (or it is not ``in_feed``)."""
+        ...
+
     async def feed(self, limit: int, *, kept_only: bool = False) -> FeedPage:
         """Stories ``in_feed`` (and, with ``kept_only``, ``kept``), newest ``first_seen`` first, each with the headline
         of the one it follows and its verdict."""

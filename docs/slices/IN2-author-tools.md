@@ -10,7 +10,7 @@ stories with their verdicts, keep the profile and record what its reader said. R
 | Tool | Calls | Changes |
 |---|---|---|
 | `stories_list` | `GET /v1/stories` (`since` or `after`, `kept`) | nothing |
-| `story_get` | one story with its key points, pictures and members | nothing |
+| `story_get` | `GET /v1/stories/{id}` (new in Consumer API, scope `deliver`): one story as a page reports it | nothing |
 | `profile_get` | `GET /v1/profile` | nothing |
 | `profile_preview` | `PUT /v1/profile?dry-run=true` | nothing; answers the gated changes it would make |
 | `profile_set` | `PUT /v1/profile` | the profile |
@@ -21,6 +21,9 @@ stories with their verdicts, keep the profile and record what its reader said. R
 are the changes the call makes. A tool gate in the install matches that argument: a call whose changes are empty can run
 without a person, any other needs one. wirehound holds no approval of its own.
 
+**Callers.** `/mcp` (streamable HTTP, stateless, JSON answers) takes `Authorization: Bearer <token>`, one token per
+install, held by its MCP gateway. The service never decides who a person is.
+
 **Outside text.** Every story field is a checked line or a publisher's caption typed as theirs; the tools label the
 publisher's fields as outside content in their descriptions. No tool returns raw article text.
 
@@ -30,4 +33,4 @@ publisher's fields as outside content in their descriptions. No tool returns raw
 |---|---|
 | 1 | `profile_set` with a `changes` argument that differs from what the call makes is refused, and stores nothing |
 | 2 | Each tool's result validates against the published models |
-| 3 | The service holds no state and no secret but its two logins |
+| 3 | The service holds no state and no secret but its two logins and the bearer token its callers present |

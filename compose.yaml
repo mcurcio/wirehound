@@ -1,4 +1,4 @@
-# The whole service on one machine: Kafka, Postgres, the five apps, and one Bento per hop plus the clock.
+# The whole service on one machine: Kafka, Postgres, the six apps, and one Bento per hop plus the clock.
 # A stand-in answers for the language model until MODEL_BASE_URL and the names below it are set (`examples/model-stub`).
 # `examples/setup.sh` first (it makes the passwords and certificates), then:
 #
@@ -214,7 +214,7 @@ services:
     ports: ["127.0.0.1:${FEED_PORT:-8080}:8000"]
     volumes:
       - ${STACK_DIR}/consumers.yaml:/config/consumers.yaml:ro
-    networks: [events, data]
+    networks: [events, data, tools]
     depends_on:
       consumer-api-migrate: { condition: service_completed_successfully }
 
@@ -238,9 +238,27 @@ services:
     ports: ["127.0.0.1:${AUTHOR_PORT:-8081}:8000"]
     volumes:
       - ${STACK_DIR}/authors.yaml:/config/authors.yaml:ro
-    networks: [events, data, models]
+    networks: [events, data, models, tools]
     depends_on:
       interest-desk-migrate: { condition: service_completed_successfully }
+
+  # The author's tools over MCP (streamable HTTP at /mcp): the profile, feedback and stories, with no state of its own.
+  author-tools:
+    <<: *app
+    command: [serve, author-tools, --host, 0.0.0.0]
+    environment:
+      AUTHOR_TOOLS_TOKEN: ${AUTHOR_TOOLS_TOKEN}
+      AUTHOR_TOOLS_STORIES_URL: http://consumer-api:8000
+      AUTHOR_TOOLS_STORIES_USER: author-tools
+      AUTHOR_TOOLS_STORIES_PASSWORD: ${AUTHOR_TOOLS_STORIES_PASSWORD}
+      AUTHOR_TOOLS_DESK_URL: http://interest-desk:8000
+      AUTHOR_TOOLS_DESK_USER: author
+      AUTHOR_TOOLS_DESK_PASSWORD: ${AUTHOR_PASSWORD}
+    ports: ["127.0.0.1:${TOOLS_PORT:-8082}:8000"]
+    networks: [tools]
+    depends_on:
+      consumer-api: { condition: service_healthy }
+      interest-desk: { condition: service_healthy }
 
   clock:
     <<: *pipeline
@@ -306,6 +324,7 @@ networks:
   data: # the apps and their databases
   models: # Story desk, Interest desk and the model's stand-in
   fetch: # Sourcing and the Fetcher, and the Fetcher's way out
+  tools: # Author tools and the two APIs it calls
 
 volumes:
   kafka:

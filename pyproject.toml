@@ -13,6 +13,7 @@ dependencies = [
     "story-desk",
     "consumer-api",
     "interest-desk",
+    "author-tools",
     "evals",
     "uvicorn==0.56.0",
 ]
@@ -60,6 +61,7 @@ consumer-api = { workspace = true }
 evals = { workspace = true }
 logins = { workspace = true }
 interest-desk = { workspace = true }
+author-tools = { workspace = true }
 
 [tool.uv.build-backend]
 # The import name stays neutral, so renaming the project never touches code.
@@ -124,6 +126,7 @@ mypy_path = [
     "services/story_desk/src",
     "services/consumer_api/src",
     "services/interest_desk/src",
+    "services/author_tools/src",
 ]
 files = ["src", "packages", "services", "tests"]
 
@@ -163,6 +166,7 @@ root_packages = [
     "story_desk",
     "consumer_api",
     "interest_desk",
+    "author_tools",
     "evals",
     "logins",
 ]
@@ -197,13 +201,13 @@ source_modules = [
     "evals",
     "logins",
 ]
-forbidden_modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk", "launcher"]
+forbidden_modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk", "author_tools", "launcher"]
 
 [[tool.importlinter.contracts]]
 id = "services-independent"
 name = "no service imports another"
 type = "independence"
-modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk"]
+modules = ["sourcing", "fetcher", "story_desk", "consumer_api", "interest_desk", "author_tools"]
 
 [[tool.importlinter.contracts]]
 id = "sourcing-layers"
@@ -239,6 +243,20 @@ name = "interest_desk: main > adapters > app > ports > domain"
 type = "layers"
 containers = ["interest_desk"]
 layers = ["main", "adapters", "app", "ports", "domain"]
+
+[[tool.importlinter.contracts]]
+id = "author-tools-layers"
+name = "author_tools: main > adapters > app > ports"
+type = "layers"
+containers = ["author_tools"]
+layers = ["main", "adapters", "app", "ports"]
+
+[[tool.importlinter.contracts]]
+id = "author-tools-stateless"
+name = "Author tools hold no records and no event route: they never import persistence or events"
+type = "forbidden"
+source_modules = ["author_tools"]
+forbidden_modules = ["persistence", "events", "models", "sameness"]
 
 [[tool.importlinter.contracts]]
 id = "pure-no-io"
@@ -282,6 +300,8 @@ source_modules = [
     "interest_desk.domain",
     "interest_desk.ports",
     "interest_desk.app",
+    "author_tools.ports",
+    "author_tools.app",
 ]
 forbidden_modules = [
     "sqlalchemy",
@@ -341,6 +361,7 @@ source_modules = [
     "interest_desk.ports",
     "interest_desk.app",
     "interest_desk.main",
+    "author_tools",
     "logins",
 ]
 forbidden_modules = ["sqlalchemy", "psycopg", "alembic", "pgvector"]
@@ -394,6 +415,7 @@ source_modules = [
     "story_desk",
     "consumer_api",
     "interest_desk",
+    "author_tools",
     "logins",
 ]
 forbidden_modules = ["feedparser", "trafilatura", "selectolax", "lxml", "bs4"]
@@ -423,6 +445,7 @@ source_modules = [
     "story_desk",
     "consumer_api",
     "interest_desk",
+    "author_tools",
     "logins",
 ]
 forbidden_modules = ["checked_line._witness"]

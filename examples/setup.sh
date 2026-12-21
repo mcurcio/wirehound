@@ -36,7 +36,7 @@ fi
 
 # Added by later releases: made once, on the first run that lacks them. Postgres makes each service's database only on
 # an empty volume, so an install from before 2.5.0 adds the Interest desk's by hand (README, "The reader's interests").
-for name in INTEREST_DESK_DATABASE_PASSWORD INTEREST_DESK_HOP_TOKEN; do
+for name in INTEREST_DESK_DATABASE_PASSWORD INTEREST_DESK_HOP_TOKEN AUTHOR_TOOLS_TOKEN; do
     grep -q "^$name=" "$dir/secrets.env" || echo "$name=$(secret)" >>"$dir/secrets.env"
 done
 if [ ! -f "$dir/authors.yaml" ]; then
@@ -47,6 +47,15 @@ if [ ! -f "$dir/authors.yaml" ]; then
   password_sha256: "$(printf %s "$author_password" | openssl dgst -sha256 | sed 's/.* //')"
 YAML
     echo "AUTHOR_PASSWORD=$author_password" >>"$dir/secrets.env"
+fi
+if ! grep -q "^AUTHOR_TOOLS_STORIES_PASSWORD=" "$dir/secrets.env"; then
+    tools_password=$(secret)
+    cat >>"$dir/consumers.yaml" <<YAML
+- name: author-tools
+  scope: deliver
+  password_sha256: "$(printf %s "$tools_password" | openssl dgst -sha256 | sed 's/.* //')"
+YAML
+    echo "AUTHOR_TOOLS_STORIES_PASSWORD=$tools_password" >>"$dir/secrets.env"
 fi
 
 if [ ! -f "$dir/certs/kafka.pem" ]; then

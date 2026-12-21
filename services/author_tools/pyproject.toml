@@ -1,0 +1,21 @@
+[project]
+name = "author-tools"
+version = "0.0.0"
+description = "Author tools: an MCP face over the Interest desk's author API and Consumer API's stories"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "primitives",
+    "checked-line",
+    "contracts",
+    "observability",
+    "fastapi==0.166.0",
+    "httpx==0.29.0",
+    "mcp==2.4.0",
+    "mcp-types==2.4.0",
+    "pydantic-settings==2.16.4",
+    "pydantic==2.14.4",
+]
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"
