@@ -1,5 +1,6 @@
 """The Interest desk in the published stack: a story is kept before any profile, and a profile that wants none of it
-drops it at the next tick; Consumer API's interest feed follows (IN1 criteria 9 and 10)."""
+drops it at the next tick; Consumer API's interest feed follows (IN1 criteria 9 and 10). Its source's name starts
+``protocol-`` so that the tracer, which counts every other repository in the feed, leaves its story out."""
 
 from typing import TYPE_CHECKING
 
@@ -14,8 +15,8 @@ COOKING = {"id": "cooking", "label": "Cooking", "about": "slow cooked bean stew 
 
 
 def test_a_story_is_kept_before_any_profile_and_dropped_by_one_that_wants_none_of_it(stack: "Stack") -> None:
-    stack.open_list("interest")
-    _, read_id = stack.read("interest", "2026-01-01T00:00Z")
+    stack.open_list("protocol-interest")
+    _, read_id = stack.read("protocol-interest", "2026-01-01T00:00Z")
     item_id = stack.tap.until(1, "items", "news.item.seen.v1", readId=read_id)[0].data["itemId"]
     story_id = stack.tap.until(1, "stories", "news.story.changed.v2", leadItemId=item_id)[0].data["storyId"]
 
