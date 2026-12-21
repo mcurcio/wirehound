@@ -17,12 +17,14 @@ import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from random import Random
 from typing import Any, Final, Literal, Protocol, final
 
-from langfuse.api import CreateScoreRequest, ScoreDataType
+from langfuse.api import AnnotationQueueObjectType, CreateScoreRequest, ScoreDataType
 
 from evals.headline_rules import check, headline_of, sources_of
 from evals.reconcile import Decision, Existing, decide, json_read_back
+from evals.review import READ_SCORES, JudgeScore, judged_calls, pick
 from evals.rubric import (
     HEADLINE_RULES,
     JUDGE_TYPE,
@@ -63,6 +65,20 @@ class CheckReport:
     scored: int
     broken: int
     unreadable: int
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class QueueReport:
+    """``evals-queue``: calls judged in the window, of them those a judge failed, and the calls added to the queue."""
+
+    judged: int
+    failed: int
+    added: int
+
+
+class QueueMissingError(Exception):
+    """The owner's review queue is not in the project (or is there twice): run ``evals-setup``."""
 
 
 class LangfuseApi(Protocol):
@@ -219,6 +235,55 @@ class Project:
                 status = "changed"
         return status
 
+    # --- queue ----------------------------------------------------------------------------------------------------
+
+    def fill_queue(self, *, since: datetime, size: int, rng: Random) -> QueueReport:
+        """Add up to ``size`` calls judged since ``since`` to the owner's review queue, failed ones first
+        (``evals.review``). A call the queue already holds, graded or not, is never added again.
+
+        Raises:
+            QueueMissingError: no queue named ``rubric.QUEUE_NAME``, or more than one."""
+        queues = [
+            q
+            for q in _pages(lambda page: self._api.annotation_queues.list_queues(page=page, limit=_PAGE))
+            if q.name == QUEUE_NAME
+        ]
+        if len(queues) != 1:
+            raise QueueMissingError(f"{len(queues)} queues are named {QUEUE_NAME!r}")
+        queue_id = str(queues[0].id)
+        held = frozenset(
+            str(item.object_id)
+            for item in _pages(
+                lambda page: self._api.annotation_queues.list_queue_items(queue_id, page=page, limit=_PAGE)
+            )
+        )
+        calls = judged_calls(self._judge_scores(since))
+        chosen = pick(calls, held=held, size=size, rng=rng)
+        for call in chosen:
+            self._api.annotation_queues.create_queue_item(
+                queue_id, object_id=call.observation_id, object_type=AnnotationQueueObjectType.OBSERVATION
+            )
+        return QueueReport(judged=len(calls), failed=sum(1 for c in calls if c.failed), added=len(chosen))
+
+    def _judge_scores(self, since: datetime) -> Iterator[JudgeScore]:
+        """The read judges' boolean scores on calls since ``since``; a score on a whole trace has no call, so none."""
+        for score in _cursors(
+            lambda cursor: self._api.scores.get_many(
+                fields="subject",
+                name=",".join(sorted(READ_SCORES)),
+                source="EVAL",
+                data_type="BOOLEAN",
+                environment=self._environment,
+                from_timestamp=since,
+                limit=_PAGE,
+                cursor=cursor,
+            )
+        ):
+            subject = getattr(score, "subject", None)
+            observation = getattr(subject, "id", None) if getattr(subject, "kind", None) == "observation" else None
+            if score.name in READ_SCORES and isinstance(observation, str) and isinstance(score.value, bool):
+                yield JudgeScore(observation_id=observation, name=score.name, value=score.value)
+
     # --- check ----------------------------------------------------------------------------------------------------
 
     def check_headlines(self, *, since: datetime) -> CheckReport:
@@ -343,4 +408,12 @@ def _cursors(fetch: Callable[[str | None], Any]) -> Iterator[Any]:
             return
 
 
-__all__: Sequence[str] = ("CheckReport", "JudgePausedError", "LangfuseApi", "Project", "StepOutcome")
+__all__: Sequence[str] = (
+    "CheckReport",
+    "JudgePausedError",
+    "LangfuseApi",
+    "Project",
+    "QueueMissingError",
+    "QueueReport",
+    "StepOutcome",
+)

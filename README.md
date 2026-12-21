@@ -299,11 +299,13 @@ beside the prompts it grades (`packages/evals`), so a prompt and its checks chan
 - **Code checks.** `headline_rules`: the headline prompt's rules a program can decide (length, no address, no
   question, no markup, every figure as the item gives it), scored on each headline with the broken rules named.
 - **Your grades.** A review queue, "Owner review", grades with the judges' own score names, so how often a judge
-  agrees with you can be read off.
+  agrees with you can be read off. Langfuse cannot fill a queue by rule: `evals-queue` adds a few calls the judges
+  graded, up to two thirds of them calls a judge failed, never one the queue already holds. Run it weekly.
 
 ```bash
 uv run wirehound evals-setup           # make the project's score configs, judges, rules and queue match this version
 uv run wirehound evals-check --hours 2 # score headline_rules again on the last two hours' headlines
+uv run wirehound evals-queue --days 7 --size 15  # put 15 of the week's judged calls in the review queue
 ```
 
 Both read the project from `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, and the environment the
