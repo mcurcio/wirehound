@@ -1,5 +1,5 @@
-"""``GET /feed.atom`` (scope ``feed``) and ``GET /v1/stories`` (scope ``deliver``). Later milestones add
-``/v1/candidates``, ``/v1/claims`` (M3), ``/v1/answers`` (M4), ``/c/{token}`` (M5) here."""
+"""``GET /feed.atom`` and ``GET /interest.atom`` (scope ``feed``) and ``GET /v1/stories`` (scope ``deliver``). Later
+milestones add ``/v1/candidates``, ``/v1/claims`` (M3), ``/v1/answers`` (M4), ``/c/{token}`` (M5) here."""
 
 from datetime import datetime
 from typing import Annotated, Final, assert_never
@@ -25,10 +25,18 @@ _FEED_FETCHED: Final = Gauge(
 
 
 def install(
-    app: FastAPI, *, query: FeedQuery, stories: StoriesQuery, directory: ConsumerDirectory, clock: Clock
+    app: FastAPI,
+    *,
+    query: FeedQuery,
+    interest: FeedQuery,
+    stories: StoriesQuery,
+    directory: ConsumerDirectory,
+    clock: Clock,
 ) -> None:
-    """Mount :data:`router` on ``app`` and bind what its dependencies answer."""
+    """Mount :data:`router` on ``app`` and bind what its dependencies answer. ``interest`` answers
+    ``/interest.atom``."""
     app.state.feed_query = query
+    app.state.interest_query = interest
     app.state.stories_query = stories
     app.state.consumer_directory = directory
     app.state.clock = clock
@@ -37,6 +45,11 @@ def install(
 
 async def current_feed_query(request: Request) -> FeedQuery:
     query: FeedQuery = request.app.state.feed_query
+    return query
+
+
+async def current_interest_query(request: Request) -> FeedQuery:
+    query: FeedQuery = request.app.state.interest_query
     return query
 
 
@@ -58,22 +71,44 @@ async def current_clock(request: Request) -> Clock:
 router = APIRouter()
 
 
-@router.get(
-    "/feed.atom",
-    response_class=Response,
-    responses={
-        200: {"content": {"application/atom+xml": {}}, "description": "The feed"},
-        304: {"description": "Not modified (``If-None-Match`` matched the ``ETag``)"},
-        401: {"description": "No or wrong credential, or a credential without scope ``feed``"},
-        503: {"description": "The view's database is unavailable"},
-    },
-)
+_FEED_RESPONSES: Final[dict[int | str, dict[str, object]]] = {
+    200: {"content": {"application/atom+xml": {}}, "description": "The feed"},
+    304: {"description": "Not modified (``If-None-Match`` matched the ``ETag``)"},
+    401: {"description": "No or wrong credential, or a credential without scope ``feed``"},
+    503: {"description": "The view's database is unavailable"},
+}
+
+
+@router.get("/feed.atom", response_class=Response, responses=_FEED_RESPONSES)
 async def get_feed(
     credentials: Annotated[HTTPBasicCredentials, Depends(basic)],
     query: Annotated[FeedQuery, Depends(current_feed_query)],
     directory: Annotated[ConsumerDirectory, Depends(current_directory)],
     clock: Annotated[Clock, Depends(current_clock)],
     if_none_match: Annotated[str | None, Header()] = None,
+) -> Response:
+    """Every story."""
+    return await _feed(credentials, query, directory, clock, if_none_match)
+
+
+@router.get("/interest.atom", response_class=Response, responses=_FEED_RESPONSES)
+async def get_interest_feed(
+    credentials: Annotated[HTTPBasicCredentials, Depends(basic)],
+    query: Annotated[FeedQuery, Depends(current_interest_query)],
+    directory: Annotated[ConsumerDirectory, Depends(current_directory)],
+    clock: Annotated[Clock, Depends(current_clock)],
+    if_none_match: Annotated[str | None, Header()] = None,
+) -> Response:
+    """The stories the Interest desk kept."""
+    return await _feed(credentials, query, directory, clock, if_none_match)
+
+
+async def _feed(
+    credentials: HTTPBasicCredentials,
+    query: FeedQuery,
+    directory: ConsumerDirectory,
+    clock: Clock,
+    if_none_match: str | None,
 ) -> Response:
     consumer = directory.by_basic(credentials.username, SecretStr(credentials.password))
     if consumer is None:
@@ -111,6 +146,7 @@ async def get_stories(
         datetime | None, Query(alias="since", description="Start at stories told at this time or later")
     ] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 100,
+    kept: Annotated[bool, Query(description="Only the stories the Interest desk kept")] = False,
 ) -> StoriesPage:
     """The stories told after ``after`` (or since ``since``, or from the first), by ``told_at`` then id."""
     consumer = directory.by_basic(credentials.username, SecretStr(credentials.password))
@@ -122,7 +158,7 @@ async def get_stories(
         raise HTTPException(400, "since needs its offset")
     try:
         place = place_of(after) if after is not None else since(told_since)
-        return await query.page(consumer, place, limit)
+        return await query.page(consumer, place, limit, kept_only=kept)
     except BadCursor:
         raise HTTPException(400, "not a cursor of this service") from None
     except PermissionError:

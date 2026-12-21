@@ -9,12 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from checked_line.line import CheckedLine
-from consumer_api.adapters.tables import SHARED, GoneStoryRow, ViewStoryRow
-from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
+from consumer_api.adapters.tables import SHARED, GoneStoryRow, VerdictRow, ViewStoryRow
+from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, kept, viewed
 from consumer_api.ports import FeedPage, Told
 from contracts.ids import StoryId
-from contracts.internal.events import StoryChanged, StoryGone
-from contracts.published import Lead, StoryPicture, Summary
+from contracts.internal.events import StoryChanged, StoryGone, StoryJudged
+from contracts.published import Lead, StoryPicture, Summary, Verdict
 from persistence.ports import StoredReplies, UpsertResult
 from persistence.sqlalchemy.repositories import SqlStoredReplies
 from persistence.sqlalchemy.stored import rechecked
@@ -62,10 +62,27 @@ class SqlView:
             )
         return written
 
-    async def told_after(self, after: Told, limit: int) -> tuple[ViewStory, ...]:
-        """Keyset by ``(told_at, story_id)``; ``in_feed`` stays in the domain, as for :meth:`feed`."""
+    async def apply_verdict(self, judged: StoryJudged) -> UpsertResult:
+        return await upsert_if_newer(
+            self._session,
+            VerdictRow(
+                story_id=judged.story_id,
+                version=judged.seq,
+                outcome=judged.outcome,
+                story_version=judged.story_version,
+                profile_version=judged.profile_version,
+                score=judged.score,
+                matched=list(judged.matched),
+                reason=judged.reason,
+                judged_at=judged.judged_at,
+            ),
+        )
+
+    async def told_after(self, after: Told, limit: int, *, kept_only: bool = False) -> tuple[ViewStory, ...]:
+        """Keyset by ``(told_at, story_id)``; ``in_feed`` and ``kept`` stay in the domain, as for :meth:`feed`."""
         later = (
-            select(ViewStoryRow)
+            select(ViewStoryRow, VerdictRow)
+            .outerjoin(VerdictRow, VerdictRow.story_id == ViewStoryRow.story_id)
             .where(
                 tuple_(ViewStoryRow.told_at, ViewStoryRow.story_id)
                 > tuple_(literal(after.told_at), literal(after.story_id))
@@ -73,11 +90,11 @@ class SqlView:
             .order_by(ViewStoryRow.told_at, ViewStoryRow.story_id)
         )
         stories: list[ViewStory] = []
-        rows = await self._session.stream_scalars(later)
+        rows = await self._session.stream(later)
         try:
-            async for row in rows:
-                story = _story(row, None)
-                if story is not None and in_feed(story):
+            async for row, verdict in rows:
+                story = _story(row, None, verdict)
+                if story is not None and in_feed(story) and (kept(story) or not kept_only):
                     stories.append(story)
                 if len(stories) == limit:
                     break
@@ -85,20 +102,22 @@ class SqlView:
             await rows.close()
         return tuple(stories)
 
-    async def feed(self, limit: int) -> FeedPage:
-        """Reads rows until ``limit`` of them are ``in_feed``: that rule stays in the domain, never in a WHERE."""
+    async def feed(self, limit: int, *, kept_only: bool = False) -> FeedPage:
+        """Reads rows until ``limit`` of them are ``in_feed`` (and ``kept``): those rules stay in the domain, never in
+        a WHERE."""
         followed = aliased(ViewStoryRow)
         newest = (
-            select(ViewStoryRow, followed.headline)
+            select(ViewStoryRow, followed.headline, VerdictRow)
             .outerjoin(followed, ViewStoryRow.follows == followed.story_id)
+            .outerjoin(VerdictRow, VerdictRow.story_id == ViewStoryRow.story_id)
             .order_by(ViewStoryRow.first_seen.desc(), ViewStoryRow.story_id.desc())
         )
         stories: list[ViewStory] = []
         rows = await self._session.stream(newest)
         try:
-            async for row, earlier in rows:
-                story = _story(row, earlier)
-                if story is not None and in_feed(story):
+            async for row, earlier, verdict in rows:
+                story = _story(row, earlier, verdict)
+                if story is not None and in_feed(story) and (kept(story) or not kept_only):
                     stories.append(story)
                 if len(stories) == limit:
                     break
@@ -107,7 +126,28 @@ class SqlView:
         return FeedPage.of(stories)
 
 
-def _story(row: ViewStoryRow, earlier: str | None) -> ViewStory | None:
+def _verdict(row: VerdictRow | None) -> Verdict | None:
+    """``None`` for no verdict, a ``gone`` one, or one that no longer passes its checks (the story is then read as not
+    judged yet, never dropped)."""
+    if row is None or row.outcome not in ("kept", "dropped"):
+        return None
+    return rechecked(
+        f"verdict {row.story_id}",
+        lambda: Verdict.model_validate(
+            {
+                "outcome": row.outcome,
+                "story_version": row.story_version,
+                "profile_version": row.profile_version,
+                "score": row.score,
+                "matched": row.matched,
+                "reason": row.reason,
+                "judged_at": row.judged_at,
+            }
+        ),
+    )
+
+
+def _story(row: ViewStoryRow, earlier: str | None, verdict: VerdictRow | None = None) -> ViewStory | None:
     """``None`` when a stored line or link no longer passes its check: it is not published, and the rest of the feed
     still is. When only the headline of the story it follows does not, the story is published without it."""
     story = rechecked(
@@ -123,6 +163,7 @@ def _story(row: ViewStoryRow, earlier: str | None) -> ViewStory | None:
             folded_in=_FOLDED_IN.validate_python(row.folded_in),
             told_at=row.told_at,
             pictures=tuple(StoryPicture.model_validate(each) for each in row.pictures),
+            verdict=_verdict(verdict),
         ),
     )
     if story is None or earlier is None:

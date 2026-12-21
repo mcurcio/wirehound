@@ -1,12 +1,13 @@
 """Consumer API's tables (``consumer_api/migrations``), with audit columns: ``view_stories`` (story_id pk, version,
 headline, summary, lead, the other reports, the story it follows, first seen, told at) · ``gone_stories`` (story_id
-pk, version, merged into) · the shared tables."""
+pk, version, merged into) · ``story_verdicts`` (story_id pk, version = the verdict's ``seq``, outcome, what it was
+judged from, score, matched, reason) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, ClassVar, Final
 from uuid import UUID
 
-from sqlalchemy import DateTime, Index, MetaData
+from sqlalchemy import BigInteger, DateTime, Float, Index, MetaData, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -55,3 +56,20 @@ class GoneStoryRow(ConsumerApiBase, AuditMixin, VersionedMixin):
     story_id: Mapped[UUID] = mapped_column(primary_key=True)
     merged_into: Mapped[UUID | None]
     """The story that took its members; no foreign key, as for ``follows``."""
+
+
+class VerdictRow(ConsumerApiBase, AuditMixin, VersionedMixin):
+    """The Interest desk's latest verdict on a story (``StoryJudged``). ``version`` holds its ``seq``."""
+
+    __tablename__ = "story_verdicts"
+
+    story_id: Mapped[UUID] = mapped_column(primary_key=True)
+    """No foreign key: a verdict can arrive before its story."""
+    outcome: Mapped[str] = mapped_column(String(16))
+    """``kept``, ``dropped`` or ``gone``."""
+    story_version: Mapped[int] = mapped_column(BigInteger)
+    profile_version: Mapped[int] = mapped_column(BigInteger)
+    score: Mapped[float] = mapped_column(Float)
+    matched: Mapped[list[str]] = mapped_column(JSONB)
+    reason: Mapped[str | None]
+    judged_at: Mapped[datetime]

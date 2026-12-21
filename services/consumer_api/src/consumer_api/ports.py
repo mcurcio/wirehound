@@ -11,7 +11,7 @@ from pydantic import SecretStr
 from consumer_api.domain.consumers import Consumer
 from consumer_api.domain.view import ViewStory
 from contracts.ids import StoryId
-from contracts.internal.events import StoryChanged, StoryGone
+from contracts.internal.events import StoryChanged, StoryGone, StoryJudged
 from persistence.ports import TransactionScope, UpsertResult
 
 ETag = NewType("ETag", str)
@@ -57,12 +57,18 @@ class ViewRepository(Protocol):
         from now on. ``"stale"`` when a gone record at that revision or a later one is held."""
         ...
 
-    async def told_after(self, after: Told, limit: int) -> tuple[ViewStory, ...]:
-        """Up to ``limit`` stories ``in_feed`` told after ``after`` (by ``told_at``, then id), the earliest first."""
+    async def apply_verdict(self, judged: StoryJudged) -> UpsertResult:
+        """``upsert_if_newer`` by the verdict's ``seq``: the latest verdict is kept, whatever order they came in."""
         ...
 
-    async def feed(self, limit: int) -> FeedPage:
-        """Stories ``in_feed``, newest ``first_seen`` first, each with the headline of the one it follows."""
+    async def told_after(self, after: Told, limit: int, *, kept_only: bool = False) -> tuple[ViewStory, ...]:
+        """Up to ``limit`` stories ``in_feed`` (and, with ``kept_only``, ``kept``) told after ``after`` (by
+        ``told_at``, then id), the earliest first, each with its verdict."""
+        ...
+
+    async def feed(self, limit: int, *, kept_only: bool = False) -> FeedPage:
+        """Stories ``in_feed`` (and, with ``kept_only``, ``kept``), newest ``first_seen`` first, each with the headline
+        of the one it follows and its verdict."""
         ...
 
 

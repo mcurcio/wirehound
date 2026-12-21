@@ -51,14 +51,15 @@ class StoriesQuery:
     def __init__(self, units: UnitOfWork[ConsumerApiScope]) -> None:
         self._units = units
 
-    async def page(self, consumer: Consumer, after: Told, limit: int) -> StoriesPage:
-        """Requires scope ``deliver`` (else ``PermissionError``); ``ValueError`` for a ``limit`` out of bounds."""
+    async def page(self, consumer: Consumer, after: Told, limit: int, *, kept_only: bool = False) -> StoriesPage:
+        """Requires scope ``deliver`` (else ``PermissionError``); ``ValueError`` for a ``limit`` out of bounds.
+        ``kept_only``: only the stories the Interest desk kept; ``more`` and ``next`` then count those."""
         if consumer.scope != "deliver":
             raise PermissionError(f"consumer {consumer.name} has no scope deliver")
         if not 1 <= limit <= MAX_PAGE:
             raise ValueError(f"limit is from 1 to {MAX_PAGE}")
         actor = Actor("consumer-api", ConsumerCause(consumer.name))
-        stories = await self._units.run(actor, lambda scope: scope.view.told_after(after, limit))
+        stories = await self._units.run(actor, lambda scope: scope.view.told_after(after, limit, kept_only=kept_only))
         place = Told(stories[-1].told_at, stories[-1].story_id) if stories else after
         return StoriesPage(
             stories=tuple(reported(story) for story in stories), next=cursor_of(place), more=len(stories) == limit

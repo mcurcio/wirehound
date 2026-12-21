@@ -34,16 +34,16 @@ from consumer_api.adapters.consumers import ConfiguredConsumers, ConsumerCredent
 from consumer_api.adapters.repositories import SqlConsumerApiScope
 from consumer_api.adapters.tables import ConsumerApiBase, ViewStoryRow
 from consumer_api.app.feed import FeedDocument, FeedQuery, NotModified
-from consumer_api.app.handlers import StoryChangedHandler, StoryGoneHandler
+from consumer_api.app.handlers import StoryChangedHandler, StoryGoneHandler, StoryJudgedHandler
 from consumer_api.app.stories import StoriesQuery, cursor_of, place_of, since
 from consumer_api.domain.consumers import Consumer
-from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, viewed
+from consumer_api.domain.view import FoldedIn, ViewStory, in_feed, kept, viewed
 from consumer_api.main import ConsumerApiSettings, create_app
 from consumer_api.ports import ConsumerApiScope, FeedPage, Told
 from contracts.ids import ConsumerName, EventId, Host, ItemId, SourceId, StoryId
-from contracts.internal.events import Member, StoryChanged, StoryGone
+from contracts.internal.events import Member, StoryChanged, StoryGone, StoryJudged
 from contracts.protocol import Envelope
-from contracts.published import CitedLine, KeyPoint, Lead, StoriesPage, Summary
+from contracts.published import CitedLine, KeyPoint, Lead, StoriesPage, Summary, Verdict
 from events.handler import Applied
 from persistence.ports import Actor, EventCause, StoredReplies, UnitOfWork, UpsertResult
 from persistence.sqlalchemy.database import connect
@@ -70,12 +70,14 @@ READER = Consumer(ConsumerName("a-reader"), "feed")
 
 VIEW: Final = Table[StoryId, ViewStory]("view_stories")
 GONE: Final = Table[StoryId, int]("gone_stories")
+VERDICTS: Final = Table[StoryId, StoryJudged]("story_verdicts")
 
 
 class MemoryView:
     def __init__(self, transaction: MemoryTransaction) -> None:
         self._stories = transaction.rows(VIEW)
         self._gone = transaction.rows(GONE)
+        self._verdicts = transaction.rows(VERDICTS)
 
     async def apply_story(self, story: StoryChanged) -> UpsertResult:
         """``upsert_if_newer``, by the revision as the table orders by it; a story gone at that revision is stale."""
@@ -96,17 +98,46 @@ class MemoryView:
             self._stories.delete(gone.story_id)
         return "applied"
 
-    async def told_after(self, after: Told, limit: int) -> tuple[ViewStory, ...]:
-        rows = [each.row for _, each in self._stories.items()]
-        later = sorted((row for row in rows if Told(row.told_at, row.story_id) > after and in_feed(row)), key=_place)
+    async def apply_verdict(self, judged: StoryJudged) -> UpsertResult:
+        held = self._verdicts.get(judged.story_id)
+        if held is not None and held.seq >= judged.seq:
+            return "stale"
+        self._verdicts.put(judged.story_id, judged)
+        return "applied"
+
+    def _judged(self, story: ViewStory) -> ViewStory:
+        judged = self._verdicts.get(story.story_id)
+        if judged is None or judged.outcome == "gone" or judged.reason is None:
+            return story
+        verdict = Verdict(
+            outcome=judged.outcome,
+            story_version=judged.story_version,
+            profile_version=judged.profile_version,
+            score=judged.score,
+            matched=judged.matched,
+            reason=judged.reason,
+            judged_at=judged.judged_at,
+        )
+        return replace(story, verdict=verdict)
+
+    async def told_after(self, after: Told, limit: int, *, kept_only: bool = False) -> tuple[ViewStory, ...]:
+        rows = [self._judged(each.row) for _, each in self._stories.items()]
+        later = sorted(
+            (
+                row
+                for row in rows
+                if Told(row.told_at, row.story_id) > after and in_feed(row) and (kept(row) or not kept_only)
+            ),
+            key=_place,
+        )
         return tuple(later[:limit])
 
-    async def feed(self, limit: int) -> FeedPage:
-        rows = {story_id: each.row for story_id, each in self._stories.items()}
+    async def feed(self, limit: int, *, kept_only: bool = False) -> FeedPage:
+        rows = {story_id: self._judged(each.row) for story_id, each in self._stories.items()}
         held = [
             replace(row, earlier=rows[row.follows].headline) if row.follows in rows else row
             for row in rows.values()
-            if in_feed(row)
+            if in_feed(row) and (kept(row) or not kept_only)
         ]
         return FeedPage.of(sorted(held, key=lambda each: (each.first_seen, each.story_id), reverse=True)[:limit])
 
@@ -185,13 +216,20 @@ def changed(number: int, headline: str = "A headline", *, version: int = 1, hour
     )
 
 
-async def handle(units: UnitOfWork[ConsumerApiScope], *stories: StoryChanged | StoryGone, at: datetime = NOW) -> None:
+async def handle(
+    units: UnitOfWork[ConsumerApiScope], *stories: StoryChanged | StoryGone | StoryJudged, at: datetime = NOW
+) -> None:
     for story in stories:
         await units.run(ACTOR, partial(_applied, story=story, at=at))
 
 
-async def _applied(scope: ConsumerApiScope, *, story: StoryChanged | StoryGone, at: datetime) -> None:
-    if isinstance(story, StoryGone):
+async def _applied(scope: ConsumerApiScope, *, story: StoryChanged | StoryGone | StoryJudged, at: datetime) -> None:
+    if isinstance(story, StoryJudged):
+        judged = Envelope[StoryJudged](
+            id=EVENT, source="interest-desk", type=story.event_type, subject=story.subject(), time=at, data=story
+        )
+        assert await StoryJudgedHandler().apply(judged, None, scope) == Applied(emit=())
+    elif isinstance(story, StoryGone):
         gone = Envelope[StoryGone](
             id=EVENT, source="story-desk", type=story.event_type, subject=story.subject(), time=at, data=story
         )
@@ -377,7 +415,7 @@ def test_the_revisions_make_the_mapped_tables() -> None:
 async def test_stories_held_before_an_entry_said_more_stay_in_the_feed(tmp_path: Path) -> None:
     first = tmp_path / "migrations"
     shutil.copytree(
-        MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*", "0005*", "0006*", "0007*")
+        MIGRATIONS, first, ignore=shutil.ignore_patterns("0002*", "0003*", "0004*", "0005*", "0006*", "0007*", "0008*")
     )
     held = changed(1, "Told before")
     with fresh_database() as url:
@@ -399,7 +437,7 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
     """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
     back)."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*", "0006*", "0007*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*", "0006*", "0007*", "0008*"))
     said, silent = changed(1, "Said before"), changed(2, "Silent before")
     lines = ("What happened", "To whom", "When")
     with fresh_database() as url:
@@ -432,7 +470,7 @@ async def test_what_a_story_said_before_is_read_in_the_new_shape(tmp_path: Path)
 async def test_other_reports_stored_as_links_are_read_with_their_publishers(tmp_path: Path) -> None:
     """Revision 0004: each link becomes a report by its host, lower-case, without ``www.``; none stays none."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*", "0005*", "0006*", "0007*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0004*", "0005*", "0006*", "0007*", "0008*"))
     reported, alone = changed(1, "Reported widely"), changed(2, "Reported once")
     others = ("https://www.example.org/b?x=1", "https://news.example.net/c", "https://wwwexample.com/d")
     with fresh_database() as url:
@@ -505,6 +543,7 @@ async def test_a_wrong_login_gets_401(authorization: str | None) -> None:
         routes.install(
             app,
             query=FeedQuery(units, Titles()),
+            interest=FeedQuery(units, Titles("interest"), kept_only=True),
             stories=StoriesQuery(units),
             directory=ConfiguredConsumers(CREDENTIALS),
             clock=ManualClock(NOW),
@@ -525,6 +564,7 @@ async def test_a_database_down_is_503() -> None:
     routes.install(
         app,
         query=FeedQuery(units, Titles()),
+        interest=FeedQuery(units, Titles("interest"), kept_only=True),
         stories=StoriesQuery(units),
         directory=ConfiguredConsumers(CREDENTIALS),
         clock=ManualClock(NOW),
@@ -659,6 +699,7 @@ async def test_the_route_serves_pages_and_refuses_what_it_cannot_read() -> None:
         routes.install(
             app,
             query=FeedQuery(units, Titles()),
+            interest=FeedQuery(units, Titles("interest"), kept_only=True),
             stories=StoriesQuery(units),
             directory=ConfiguredConsumers(CREDENTIALS),
             clock=ManualClock(NOW),
@@ -680,3 +721,90 @@ async def test_the_route_serves_pages_and_refuses_what_it_cannot_read() -> None:
     for answer in (second, since_two):
         assert [s.story_id for s in StoriesPage.model_validate(answer.json()).stories] == [changed(2).story_id]
     assert [each.status_code for each in (both, forged, naive, reader, too_many)] == [400, 400, 400, 401, 422]
+
+
+# -- verdicts (IN1) ---------------------------------------------------------------------------------------------------
+
+
+def judged(story: StoryChanged, outcome: str, *, seq: int, profile: int = 1) -> StoryJudged:
+    return StoryJudged.model_validate(
+        {
+            "story_id": story.story_id,
+            "seq": seq,
+            "outcome": outcome,
+            "story_version": story.version,
+            "profile_version": profile,
+            "score": 0 if outcome == "gone" else 0.7,
+            "matched": [] if outcome == "gone" else ["releases"],
+            "reason": None if outcome == "gone" else "matches software releases",
+            "judged_at": NOW,
+        }
+    )
+
+
+async def test_the_latest_verdict_is_kept_whatever_order_they_came_in(units: UnitOfWork[ConsumerApiScope]) -> None:
+    story = changed(1)
+    await handle(units, story, judged(story, "dropped", seq=3), judged(story, "kept", seq=2))
+    (held,) = (await page(units)).stories
+    assert held.verdict is not None
+    assert (held.verdict.outcome, held.verdict.matched) == ("dropped", ("releases",))
+
+
+async def test_a_verdict_before_its_story_is_kept_for_it(units: UnitOfWork[ConsumerApiScope]) -> None:
+    story = changed(1)
+    await handle(units, judged(story, "kept", seq=1), story)
+    page_of = await stories(units, since(None))
+    (reported,) = page_of.stories
+    assert reported.verdict is not None
+    assert reported.verdict.reason == "matches software releases"
+
+
+async def test_kept_stories_only_leave_out_dropped_and_unjudged_ones(units: UnitOfWork[ConsumerApiScope]) -> None:
+    liked, disliked, unjudged = changed(1, "Liked", hours=1), changed(2, "Disliked", hours=2), changed(3, "New")
+    await handle(units, liked, disliked, unjudged, judged(liked, "kept", seq=1), judged(disliked, "dropped", seq=1))
+    every = await units.run(ACTOR, lambda scope: scope.view.feed(200))
+    interesting = await units.run(ACTOR, lambda scope: scope.view.feed(200, kept_only=True))
+    assert {story.headline for story in every.stories} == {"Liked", "Disliked", "New"}
+    assert [story.headline for story in interesting.stories] == ["Liked"]
+    told = await units.run(ACTOR, lambda scope: scope.view.told_after(since(None), 100, kept_only=True))
+    assert [story.headline for story in told] == ["Liked"]
+
+
+async def test_a_story_dropped_after_a_profile_change_leaves_the_kept_stories(
+    units: UnitOfWork[ConsumerApiScope],
+) -> None:
+    story = changed(1)
+    await handle(units, story, judged(story, "kept", seq=1), judged(story, "dropped", seq=2, profile=2))
+    interesting = await units.run(ACTOR, lambda scope: scope.view.feed(200, kept_only=True))
+    assert interesting.stories == ()
+
+
+async def test_a_gone_verdict_is_no_verdict(units: UnitOfWork[ConsumerApiScope]) -> None:
+    story = changed(1)
+    await handle(units, story, judged(story, "kept", seq=1), judged(story, "gone", seq=2))
+    (held,) = (await page(units)).stories
+    assert held.verdict is None
+    assert not kept(held)
+
+
+async def test_the_interest_feed_and_kept_stories_over_http() -> None:
+    app = FastAPI()
+    async with in_memory() as units:
+        liked, disliked = changed(1, "Liked", hours=1), changed(2, "Disliked", hours=2)
+        await handle(units, liked, disliked, judged(liked, "kept", seq=1), judged(disliked, "dropped", seq=1))
+        routes.install(
+            app,
+            query=FeedQuery(units, Titles()),
+            interest=FeedQuery(units, Titles("interest"), kept_only=True),
+            stories=StoriesQuery(units),
+            directory=ConfiguredConsumers(CREDENTIALS),
+            clock=ManualClock(NOW),
+        )
+        async with _client(app) as client:
+            every = await client.get("/feed.atom", auth=("a-reader", PASSWORD))
+            interest = await client.get("/interest.atom", auth=("a-reader", PASSWORD))
+            delivered = await client.get("/v1/stories", params={"kept": "true"}, auth=("an-agent", PASSWORD))
+    assert set(every.content.decode().splitlines()) == {"Liked", "Disliked"}
+    assert interest.content.decode().splitlines() == ["Liked"]
+    assert interest.headers["etag"] != every.headers["etag"]
+    assert [story.headline for story in StoriesPage.model_validate(delivered.json()).stories] == ["Liked"]
