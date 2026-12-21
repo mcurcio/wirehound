@@ -12,7 +12,7 @@ as an Atom feed. Releases follow semantic versioning.
 
 ## Shape
 
-Small Python services (Sourcing, Fetcher, Story desk, Consumer API), each with its own database,
+Small Python services (Sourcing, Fetcher, Story desk, Interest desk, Consumer API), each with its own database,
 behind one shared [Bento](https://warpstreamlabs.github.io/bento/) pipeline file that moves events
 between Kafka and each service's `POST /v1/events` route. The services never speak Kafka.
 
@@ -58,6 +58,7 @@ runs without them takes the defaults, and an `up` then makes the containers agai
 | `SOURCE_LIST` | your own source list (see below) | `./my-sources.yaml` |
 | `FETCHER_USER_AGENT` | what the sites you read are told; a contact address is customary | `my-news/1 (https://news.example/about)` |
 | `FEED_PORT` | the feed's port on this machine | `8090` |
+| `AUTHOR_PORT` | the Interest desk's author API on this machine | `8091` |
 | `PUBLIC_URL` | the address readers use, when it is not `http://localhost:<FEED_PORT>` | `https://news.example` |
 | `FEED_ID` | the feed's permanent id; choose it once | `urn:example:my-news` |
 
@@ -140,12 +141,13 @@ fetches on `reads` still drains. `articles` is the raw layer: each item's articl
 
 | Topic | What is on it | Key | Written by | Read by |
 |---|---|---|---|---|
-| `ticks` | one tick a minute | `tick` | the clock | Sourcing |
+| `ticks` | one tick a minute | `tick` | the clock | Sourcing, Interest desk |
 | `reads` | reads due | source | Sourcing | Sourcing |
 | `fetches` | article reads due | item | Sourcing | Sourcing, by a hop of its own |
 | `items` | sightings and evidence | item | Sourcing | Story desk |
 | `articles` | the raw layer: each item's article, in reading order (state) | item | Sourcing | nothing yet |
-| `stories` | stories as told (state) | story | Story desk | Consumer API |
+| `stories` | stories as told (state) | story | Story desk | Interest desk, Consumer API |
+| `interest` | each story's verdict against the reader's profile (state) | story | Interest desk | Consumer API |
 | `dead-letter` | events an app can never handle | the event's | every hop | the operator |
 
 Each service's database is the record; a topic is a change stream with the horizon its retention gives it. A topic of
@@ -185,6 +187,39 @@ curl --user "agent:$AGENT_PASSWORD" 'http://localhost:8080/v1/stories?since=2026
 Each page holds up to `limit` stories (at most 500) and `next`, an opaque cursor; ask again with `?after=<next>` while
 `more` is true, and keep the last `next` to start from next time. A story comes again only when it is told anew (a new
 `told_at`): a quiet join changes its record, not what it tells. Scope `feed` reads `/feed.atom` and nothing else.
+
+## The reader's interests
+
+The Interest desk judges every told story against one reader's profile and tells its verdict on `interest`: kept or
+dropped, the score, the interests it matched and why, in wirehound's own words. Consumer API adds the verdict to each
+story of `/v1/stories`, answers `?kept=true` with the kept stories only, and serves `/interest.atom`, the feed of kept
+stories. Until the first profile is written every story is kept.
+
+The profile's author (the reader's agent) writes it over HTTP with a login of scope `author` (`authors.yaml`; the
+example's is `author`, with `AUTHOR_PASSWORD` in `local/.env`):
+
+```bash
+auth="author:$(sed -n 's/^AUTHOR_PASSWORD=//p' local/.env)"
+curl --user "$auth" http://localhost:8081/v1/profile                     # 404 until the first write
+curl --user "$auth" -X PUT 'http://localhost:8081/v1/profile?dry-run=true' -H 'content-type: application/json' -d '{
+  "basedOn": null, "keepAt": 0.5, "volume": 5,
+  "interests": [{"id": "robots", "label": "Robots", "about": "robots and the people who build them", "weight": 1}]
+}'
+```
+
+A write names the version it replaces (`basedOn`) and is refused 409 when another came first. Its answer names the
+changes an install may want a person to approve before they are made (`mute-added`, `interest-removed`,
+`publisher-avoided`, `volume-changed`); with `?dry-run=true` nothing is stored. A new version re-judges every story told
+in the last 72 hours, a batch a minute. `POST /v1/feedback` keeps what the reader said about a story and
+`GET /v1/feedback?since=` reads it back; the desk never applies it, the author does, by revising the profile.
+
+An install from before 2.5.0: run `examples/setup.sh` again (it adds the new secrets and `authors.yaml`), then make
+the desk's database, which Postgres makes by itself only on a new volume:
+
+```bash
+docker compose --env-file local/.env up -d --wait postgres   # takes the new password into its environment
+docker compose --env-file local/.env exec -e ONLY=interest_desk postgres bash /docker-entrypoint-initdb.d/databases.sh
+```
 
 ## Story desk's settings
 

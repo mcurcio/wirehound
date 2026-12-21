@@ -25,6 +25,12 @@ MODEL_SETTINGS = {
     "STORY_DESK_JUDGE_MODEL": "judge-1",
     "STORY_DESK_EMBED_MODEL": "embed-1",
 }
+INTEREST_MODEL_SETTINGS = {
+    "INTEREST_DESK_MODEL_BASE_URL": "http://127.0.0.1:9/v1",
+    "INTEREST_DESK_MODEL_API_KEY": "a key",
+    "INTEREST_DESK_JUDGE_MODEL": "judge-1",
+    "INTEREST_DESK_EMBED_MODEL": "embed-1",
+}
 
 
 @pytest.fixture
@@ -40,13 +46,16 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The environment of every service."""
     consumers = tmp_path / "consumers.yaml"
     consumers.write_text(f"- {{name: reader, scope: feed, password_sha256: '{'0' * 64}'}}\n", encoding="utf-8")
-    for service in ("SOURCING", "STORY_DESK", "CONSUMER_API"):
+    authors = tmp_path / "authors.yaml"
+    authors.write_text(f"- {{name: hermes, scope: author, password_sha256: '{'0' * 64}'}}\n", encoding="utf-8")
+    monkeypatch.setenv("INTEREST_DESK_CONSUMERS_FILE", str(authors))
+    for service in ("SOURCING", "STORY_DESK", "CONSUMER_API", "INTEREST_DESK"):
         monkeypatch.setenv(f"{service}_DATABASE_URL", "postgresql+psycopg://nobody@localhost:1/none")
         monkeypatch.setenv(f"{service}_HOP_TOKEN", "a token")
     monkeypatch.setenv("SOURCING_FETCHER_URL", "http://fetcher.example")
     monkeypatch.setenv("SOURCING_SOURCE_LIST", str(EXAMPLES / "sources.yaml"))
     monkeypatch.setenv("FETCHER_USER_AGENT", "a test")
-    for setting, value in MODEL_SETTINGS.items():
+    for setting, value in (MODEL_SETTINGS | INTEREST_MODEL_SETTINGS).items():
         monkeypatch.setenv(setting, value)
     monkeypatch.setenv("CONSUMER_API_CONSUMERS_FILE", str(consumers))
     monkeypatch.setenv("CONSUMER_API_FEED_ID", "urn:example:news")
@@ -54,7 +63,7 @@ def settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("settings")
-@pytest.mark.parametrize("service", ["sourcing", "fetcher", "story-desk", "consumer-api"])
+@pytest.mark.parametrize("service", ["sourcing", "fetcher", "story-desk", "consumer-api", "interest-desk"])
 def test_serve_runs_the_named_service(service: str, served: list[dict[str, Any]]) -> None:
     assert launcher.main(["serve", service, "--host", "192.0.2.1", "--port", "81"]) == 0
 
@@ -81,7 +90,7 @@ def test_unusable_settings_are_named_and_never_shown(
 
 
 @pytest.mark.usefixtures("settings")
-@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api"])
+@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api", "interest-desk"])
 def test_an_empty_hop_token_is_named(
     service: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], served: list[dict[str, Any]]
 ) -> None:
@@ -143,7 +152,7 @@ def test_an_unusable_file_is_told_in_one_line(
     assert "hunter" not in said
 
 
-@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api"])
+@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api", "interest-desk"])
 def test_migrate_makes_the_tables_and_may_run_again(service: str, monkeypatch: pytest.MonkeyPatch) -> None:
     with fresh_database() as url:
         monkeypatch.setenv(f"{service.replace('-', '_').upper()}_DATABASE_URL", url.get_secret_value())
@@ -153,7 +162,7 @@ def test_migrate_makes_the_tables_and_may_run_again(service: str, monkeypatch: p
             assert connection.execute("SELECT to_regclass('stored_replies') IS NOT NULL").fetchone() == (True,)
 
 
-@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api"])
+@pytest.mark.parametrize("service", ["sourcing", "story-desk", "consumer-api", "interest-desk"])
 def test_prune_replies_forgets_the_old_ones(
     service: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

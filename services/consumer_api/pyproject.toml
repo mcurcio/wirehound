@@ -10,12 +10,12 @@ dependencies = [
     "events",
     "persistence",
     "observability",
+    "logins",
     "fastapi==0.166.0",
     "feedgen==1.0.0",
     "pydantic-settings==2.16.4",
     "prometheus-client==0.26.0",
     "pydantic==2.14.4",
-    "pyyaml==6.0.4",
 ]
 
 [build-system]

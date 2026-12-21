@@ -1,0 +1,23 @@
+[project]
+name = "interest-desk"
+version = "0.0.0"
+description = "Interest desk: keeps one reader's interest profile and judges every story against it"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "primitives",
+    "checked-line",
+    "contracts",
+    "events",
+    "persistence",
+    "models",
+    "observability",
+    "logins",
+    "fastapi==0.166.0",
+    "pydantic-settings==2.16.4",
+    "prometheus-client==0.26.0",
+    "pydantic==2.14.4",
+]
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"

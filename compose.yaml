@@ -1,4 +1,4 @@
-# The whole service on one machine: Kafka, Postgres, the four apps, and one Bento per hop plus the clock.
+# The whole service on one machine: Kafka, Postgres, the five apps, and one Bento per hop plus the clock.
 # A stand-in answers for the language model until MODEL_BASE_URL and the names below it are set (`examples/model-stub`).
 # `examples/setup.sh` first (it makes the passwords and certificates), then:
 #
@@ -19,6 +19,7 @@ x-topics: &topics
   KAFKA_TOPIC_ITEMS: items
   KAFKA_TOPIC_ARTICLES: articles
   KAFKA_TOPIC_STORIES: stories
+  KAFKA_TOPIC_INTEREST: interest
   KAFKA_TOPIC_DEAD_LETTER: dead-letter
 
 x-pipeline: &pipeline
@@ -78,7 +79,7 @@ services:
   topics:
     image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     entrypoint: ["/bin/bash", "/example/topics.sh"]
-    command: [ticks, reads, fetches, items, articles, stories, dead-letter]
+    command: [ticks, reads, fetches, items, articles, stories, interest, dead-letter]
     environment: *kafka-login
     volumes:
       - ./examples/kafka:/example:ro
@@ -95,6 +96,7 @@ services:
       SOURCING_DATABASE_PASSWORD: ${SOURCING_DATABASE_PASSWORD}
       STORY_DESK_DATABASE_PASSWORD: ${STORY_DESK_DATABASE_PASSWORD}
       CONSUMER_API_DATABASE_PASSWORD: ${CONSUMER_API_DATABASE_PASSWORD}
+      INTEREST_DESK_DATABASE_PASSWORD: ${INTEREST_DESK_DATABASE_PASSWORD}
     volumes:
       - ./examples/postgres:/docker-entrypoint-initdb.d:ro
       - postgres:/var/lib/postgresql
@@ -136,6 +138,12 @@ services:
     command: [migrate, consumer-api]
     environment:
       CONSUMER_API_DATABASE_URL: &consumer-api-database postgresql+psycopg://consumer_api:${CONSUMER_API_DATABASE_PASSWORD}@postgres/consumer_api
+
+  interest-desk-migrate:
+    <<: *migration
+    command: [migrate, interest-desk]
+    environment:
+      INTEREST_DESK_DATABASE_URL: &interest-desk-database postgresql+psycopg://interest_desk:${INTEREST_DESK_DATABASE_PASSWORD}@postgres/interest_desk
 
   sourcing:
     <<: *app
@@ -210,6 +218,30 @@ services:
     depends_on:
       consumer-api-migrate: { condition: service_completed_successfully }
 
+  # Judges each story against the reader's profile; its author (the reader's agent) writes the profile over HTTP.
+  interest-desk:
+    <<: *app
+    command: [serve, interest-desk, --host, 0.0.0.0]
+    environment:
+      INTEREST_DESK_DATABASE_URL: *interest-desk-database
+      INTEREST_DESK_HOP_TOKEN: ${INTEREST_DESK_HOP_TOKEN}
+      INTEREST_DESK_CONSUMERS_FILE: /config/authors.yaml
+      INTEREST_DESK_MODEL_BASE_URL: ${MODEL_BASE_URL:-http://model-stub:8000/v1}
+      INTEREST_DESK_MODEL_API_KEY: ${MODEL_API_KEY:-none}
+      INTEREST_DESK_JUDGE_MODEL: ${JUDGE_MODEL:-stub}
+      INTEREST_DESK_EMBED_MODEL: ${EMBED_MODEL:-stub}
+      INTEREST_DESK_MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-}
+      TRACER: ${TRACER:-off}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    ports: ["127.0.0.1:${AUTHOR_PORT:-8081}:8000"]
+    volumes:
+      - ${STACK_DIR}/authors.yaml:/config/authors.yaml:ro
+    networks: [events, data, models]
+    depends_on:
+      interest-desk-migrate: { condition: service_completed_successfully }
+
   clock:
     <<: *pipeline
     command: ["-c", "/pipelines/clock.v2.yaml"]
@@ -253,16 +285,26 @@ services:
     environment:
       <<: [*kafka-login, *topics]
       KAFKA_GROUP: consumer-api
-      HOP_INPUT_TOPICS: stories
+      HOP_INPUT_TOPICS: stories,interest
       HOP_CHECKPOINT_LIMIT: 1
       HOP_APP_URL: http://consumer-api:8000
       HOP_TOKEN: ${CONSUMER_API_HOP_TOKEN}
+
+  interest-desk-hop:
+    <<: *hop
+    environment:
+      <<: [*kafka-login, *topics]
+      KAFKA_GROUP: interest-desk
+      HOP_INPUT_TOPICS: ticks,stories
+      HOP_CHECKPOINT_LIMIT: 1
+      HOP_APP_URL: http://interest-desk:8000
+      HOP_TOKEN: ${INTEREST_DESK_HOP_TOKEN}
 
 networks:
   kafka: # the broker and the pipelines: no app is on it
   events: # each hop and its app
   data: # the apps and their databases
-  models: # Story desk and the model's stand-in
+  models: # Story desk, Interest desk and the model's stand-in
   fetch: # Sourcing and the Fetcher, and the Fetcher's way out
 
 volumes:

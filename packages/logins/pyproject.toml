@@ -1,0 +1,15 @@
+[project]
+name = "logins"
+version = "0.0.0"
+description = "Logins from a file: a name, a scope and a password hash, for every service that serves HTTP to readers"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "primitives",
+    "contracts",
+    "pydantic==2.14.4",
+    "pyyaml==6.0.4",
+]
+
+[build-system]
+requires = ["uv_build==0.8.18"]
+build-backend = "uv_build"
