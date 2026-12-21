@@ -8,7 +8,7 @@ from checked_line.line import CheckedLine
 from checked_line.link import CheckedLink
 from contracts.ids import Host, StoryId
 from contracts.internal.events import StoryChanged
-from contracts.published import Lead, ReportedBy, ReportedStory, StoryPicture, Summary
+from contracts.published import Lead, ReportedBy, ReportedStory, StoryPicture, Summary, Verdict
 
 FEED_LIMIT: Final = 200
 """Entries per feed document (placeholder)."""
@@ -42,6 +42,8 @@ class ViewStory:
     """In the story's order."""
     earlier: CheckedLine | None = None
     """The headline of the story it follows, as of now: joined in when the feed is read, never kept."""
+    verdict: Verdict | None = None
+    """The Interest desk's latest verdict, joined in when read; ``None`` until it has judged the story."""
 
 
 def viewed(story: StoryChanged) -> ViewStory:
@@ -69,6 +71,12 @@ def in_feed(story: ViewStory) -> bool:
     return True
 
 
+def kept(story: ViewStory) -> bool:
+    """Whether the Interest desk kept the story (IN1). A story it has not judged yet is not kept: a reader of kept
+    stories meets it once it is."""
+    return story.verdict is not None and story.verdict.outcome == "kept"
+
+
 def reported(story: ViewStory) -> ReportedStory:
     """What a delivering consumer reads of a story (scope ``deliver``)."""
     return ReportedStory(
@@ -82,4 +90,5 @@ def reported(story: ViewStory) -> ReportedStory:
         reported_by=tuple(ReportedBy(link=other.link, publisher=other.publisher) for other in story.folded_in),
         pictures=story.pictures,
         follows=story.follows,
+        verdict=story.verdict,
     )

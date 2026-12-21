@@ -23,16 +23,18 @@ class NotModified:
 
 
 class FeedQuery:
-    def __init__(self, units: UnitOfWork[ConsumerApiScope], renderer: FeedRenderer) -> None:
+    def __init__(self, units: UnitOfWork[ConsumerApiScope], renderer: FeedRenderer, *, kept_only: bool = False) -> None:
+        """``kept_only``: the feed of the stories the Interest desk kept (``/interest.atom``)."""
         self._units = units
         self._renderer = renderer
+        self._kept_only = kept_only
 
     async def feed(self, consumer: Consumer, if_none_match: str | None) -> FeedDocument | NotModified:
         """Requires scope ``feed`` (else ``PermissionError``). ``if_none_match`` is the header's value as it came."""
         if consumer.scope != "feed":
             raise PermissionError(f"consumer {consumer.name} has no scope feed")
         actor = Actor("consumer-api", ConsumerCause(consumer.name))
-        page = await self._units.run(actor, lambda scope: scope.view.feed(FEED_LIMIT))
+        page = await self._units.run(actor, lambda scope: scope.view.feed(FEED_LIMIT, kept_only=self._kept_only))
         etag = page.document_etag(self._renderer)
         if if_none_match is not None and _matches(if_none_match, etag):
             return NotModified(etag)

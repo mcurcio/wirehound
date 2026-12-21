@@ -108,6 +108,7 @@ def test_the_openapi_document_names_only_what_a_caller_of_the_service_uses() -> 
     assert _published(fetch_router, observability_router) == {"/v1/fetch"}
     assert _published(intake_router, consumer_router, observability_router) == {
         "/feed.atom",
+        "/interest.atom",
         "/v1/stories",
     }
 
@@ -132,6 +133,7 @@ def test_route_table_of_the_consumer_api() -> None:
     assert _routes(intake_router, consumer_router, observability_router) == {
         ("POST", "/v1/events"),
         ("GET", "/feed.atom"),
+        ("GET", "/interest.atom"),
         ("GET", "/v1/stories"),
         ("GET", "/metrics"),
         ("GET", "/healthz"),
