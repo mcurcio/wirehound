@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "Instant": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "Outcome": {
+      "enum": [
+        "kept",
+        "dropped"
+      ],
+      "type": "string"
+    }
+  },
+  "description": "State: the Interest desk's verdict on a story's latest told version (IN1). Key: ``storyId``, on ``interest``\n(compacted). A receiver keeps the highest ``seq``; ``gone`` replaces the story's last verdict when it was merged\naway or is no more.",
+  "properties": {
+    "judgedAt": {
+      "$ref": "#/$defs/Instant"
+    },
+    "matched": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Matched",
+      "type": "array"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Outcome"
+        },
+        {
+          "const": "gone",
+          "type": "string"
+        }
+      ],
+      "title": "Outcome"
+    },
+    "profileVersion": {
+      "minimum": 0,
+      "title": "Profileversion",
+      "type": "integer"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
+    },
+    "score": {
+      "default": 0,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Score",
+      "type": "number"
+    },
+    "seq": {
+      "title": "Seq",
+      "type": "integer"
+    },
+    "storyId": {
+      "format": "uuid",
+      "title": "Storyid",
+      "type": "string"
+    },
+    "storyVersion": {
+      "title": "Storyversion",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "storyId",
+    "seq",
+    "outcome",
+    "storyVersion",
+    "profileVersion",
+    "judgedAt"
+  ],
+  "title": "StoryJudged",
+  "type": "object"
+}

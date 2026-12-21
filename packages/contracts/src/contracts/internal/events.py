@@ -19,6 +19,7 @@ from contracts.published import (
     FactRef,
     Lead,
     OpenName,
+    Outcome,
     Passage,
     PreviewRules,
     StoryPicture,
@@ -375,6 +376,37 @@ class StoryGone(EventPayload):
     """Greater than the story's last ``StoryChanged.revision``."""
     into: StoryId | None = None
     """The story that took its members; ``None`` when none did."""
+
+    def subject(self) -> str:
+        return str(self.story_id)
+
+
+@final
+class StoryJudged(EventPayload):
+    """State: the Interest desk's verdict on a story's latest told version (IN1). Key: ``storyId``, on ``interest``
+    (compacted). A receiver keeps the highest ``seq``; ``gone`` replaces the story's last verdict when it was merged
+    away or is no more."""
+
+    event_type: ClassVar[EventType] = "news.story.judged.v1"
+    event_topic: ClassVar[LogicalTopic] = "interest"
+    story_id: StoryId
+    seq: int
+    """Only grows per story, in milliseconds of the clock, as a story's ``version`` does."""
+    outcome: Outcome | Literal["gone"]
+    story_version: int
+    profile_version: int = Field(ge=0)
+    """``0``: no profile yet (every story kept)."""
+    score: float = Field(default=0, ge=0, le=1)
+    matched: tuple[str, ...] = ()
+    reason: CheckedLine | None = None
+    """``None`` only for ``gone``."""
+    judged_at: Instant
+
+    @model_validator(mode="after")
+    def _reasoned(self) -> Self:
+        if (self.reason is None) != (self.outcome == "gone"):
+            raise ValueError("a kept or dropped story has a reason; a gone one has none")
+        return self
 
     def subject(self) -> str:
         return str(self.story_id)
