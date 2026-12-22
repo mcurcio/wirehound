@@ -181,6 +181,11 @@ JUDGES: Final[tuple[JudgeSpec, ...]] = (
 _JUDGE: Final = MappingProxyType({j.name: j for j in JUDGES})
 
 
+def judge_prompt(name: str) -> str:
+    """The prompt of the judge ``name``, with its ``{{variables}}``. Raises ``KeyError`` for a judge there is not."""
+    return _JUDGE[name].prompt_text()
+
+
 def judge_variables(prompt_text: str) -> frozenset[str]:
     """The ``{{variables}}`` of a judge prompt, as Langfuse extracts them."""
     return frozenset(_PROMPT_VARIABLE.findall(prompt_text))

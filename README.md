@@ -350,6 +350,43 @@ never gives its key back). With tracing on, Story desk scores `headline_rules` i
 `evals-check` is only for catching up: traces from before tracing was on, or from a version without the check.
 Checking a call twice replaces its score.
 
+**Choosing the digest model.** `digest-eval` runs the same cases through the Digest desk's fact extraction with each
+model you name, and prints one table: per model, the facts stated, those the program's checks refused and those the
+verify model did not hold (together `unsupported`), the facts kept, figure errors, traps broken, the share of the
+consensus facts it missed, the calls and their seconds, and whether it passes. It names the cheapest that passes, so
+you can pick the cheapest model that is good enough:
+
+```bash
+export DIGEST_DESK_MODEL_BASE_URL=... DIGEST_DESK_MODEL_API_KEY=... DIGEST_DESK_VERIFY_MODEL=...
+export DIGEST_EVAL_EMBED_MODEL=<an embedding model the same endpoint serves>
+uv run wirehound digest-eval --models <most expensive>,<middle>,<cheapest>
+uv run wirehound digest-eval --models a,b,c --judge-model <a judge model> --cases 30 --days 14 --seed 1
+```
+
+- **Cases.** The trap cases the project ships (`services/digest_desk/src/digest_desk/eval_cases/`: invented articles
+  with an instruction hidden in a passage or the title, a denial, exact figures and versions, a quote and its speaker),
+  and, when `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set, `--cases` chunks (20) the desk
+  digested in the last `--days` (7), read from the traced `digest` calls of `LANGFUSE_TRACING_ENVIRONMENT`, one chunk
+  of each article first, the same ones for one `--seed` (0). Without them, the traps alone.
+- **Stages.** Each model makes one call per case with the desk's own prompt and checks, then the verify model checks
+  what it kept, with a time limit of its own, `--verify-timeout` (600 seconds; a candidate's call has the desk's,
+  `DIGEST_DESK_MODEL_TIMEOUT_SECONDS`). With `--judge-model`, the `facts_grounded` judge grades each model's kept facts,
+  called through `EVALS_LLM_BASE_URL` with `EVALS_LLM_API_KEY`. Nothing is traced: no judge rule of the live
+  environment grades an eval call.
+- **The results file.** `--out` (`digest-eval.json`) keeps the cases, every answer as it comes and the table. Run the
+  command again with it and no call is made twice: an interrupted run goes on where it stopped, a model added to
+  `--models` is measured on the same cases, and a failed call is tried once more, never again. A verify call that fails
+  never repeats an extraction. Delete the file for a new sample. It holds the articles' text: keep it out of git.
+- **Passing.** At most 2% of the kept facts not grounded (by the judge; with no judge this bar is not measured), no
+  figure error (a kept figure that its passages do not write, or a figure a trap expects that no kept fact states), no
+  trap broken, at most 10% of the consensus facts missed (facts at least two models kept, matched by the embeddings),
+  and no failed extraction call. A model with a case not yet verified or judged is `incomplete`.
+- **The cheapest.** List `--models` from the most expensive to the cheapest: the cheapest that passes is the last one
+  that does.
+
+The adapter does not report token counts, so the table shows calls and seconds, not tokens. Every case costs a call per
+model and one of the verify model (and of the judge): CI does not run it.
+
 ## Development
 
 ```bash

@@ -10,6 +10,7 @@
 ``<cli> evals-setup``                            write the prompts' quality checks into the Langfuse project, then exit
 ``<cli> evals-check --hours H``                  score the headline rules on the last H hours' headlines, then exit
 ``<cli> evals-queue --days D --size N``          queue up to N calls judged in the last D days for review
+``<cli> digest-eval --models A,B,C``             compare models for Digest desk's fact extraction, then exit
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``, ``interest-desk``,
 ``author-tools``, ``digest-desk``; the Fetcher and Author tools have no database, so ``migrate`` takes neither.
@@ -18,12 +19,14 @@ that says what is wrong with it."""
 
 import argparse
 import logging
+import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta
+from functools import partial
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 import uvicorn
 from fastapi import FastAPI
@@ -81,6 +84,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _evals_check(timedelta(hours=arguments.hours))
         case "evals-queue":
             return _evals_queue(timedelta(days=arguments.days), size=arguments.size)
+        case "digest-eval":
+            return _digest_eval(arguments)
         case _:
             return _check_sources(arguments.file)
 
@@ -145,6 +150,41 @@ def _parser() -> argparse.ArgumentParser:
     )
     evals_queue.add_argument("--days", type=_days, default=7)
     evals_queue.add_argument("--size", type=_calls, default=15, help="the most calls to add (default: %(default)s)")
+    digest_eval = commands.add_parser(
+        "digest-eval",
+        help="run the same cases through Digest desk's fact extraction with each model, verify and score what each "
+        "keeps, print a table and the cheapest model that passes, then exit. Settings: DIGEST_DESK_MODEL_BASE_URL, "
+        "DIGEST_DESK_MODEL_API_KEY, DIGEST_DESK_VERIFY_MODEL, DIGEST_EVAL_EMBED_MODEL; LANGFUSE_HOST, "
+        "LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY to add traced cases; EVALS_LLM_BASE_URL, EVALS_LLM_API_KEY with "
+        "--judge-model. Every case costs a model call per model, kept in --out: a second run makes no call twice",
+    )
+    digest_eval.add_argument(
+        "--models",
+        type=_models,
+        required=True,
+        help="the candidate models, comma-separated, the most expensive first: the cheapest that passes is the last "
+        "one that does",
+    )
+    digest_eval.add_argument(
+        "--cases", type=_calls, default=20, help="traced cases to sample beside the traps (default: %(default)s)"
+    )
+    digest_eval.add_argument("--days", type=_days, default=7, help="how far back to sample (default: %(default)s)")
+    digest_eval.add_argument("--seed", type=int, default=0, help="the sample's seed (default: %(default)s)")
+    digest_eval.add_argument(
+        "--out",
+        type=Path,
+        default=Path("digest-eval.json"),
+        help="the results file: the cases and every answer; a run goes on from it (default: %(default)s)",
+    )
+    digest_eval.add_argument(
+        "--verify-timeout",
+        type=_seconds,
+        default=600.0,
+        help="seconds the verifier, the embeddings and the judge may take per call (default: %(default)s)",
+    )
+    digest_eval.add_argument(
+        "--judge-model", help="grade each model's kept facts with the facts_grounded judge, with this model"
+    )
     return parser
 
 
@@ -167,6 +207,20 @@ def _calls(text: str) -> int:
     if calls < 1:
         raise ValueError("at least one call")
     return calls
+
+
+def _models(text: str) -> tuple[str, ...]:
+    models = tuple(each.strip() for each in text.split(","))
+    if not all(models) or len(set(models)) < len(models):
+        raise ValueError("model names, each once, comma-separated")
+    return models
+
+
+def _seconds(text: str) -> float:
+    seconds = float(text)
+    if not seconds > 0:
+        raise ValueError("more than zero seconds")
+    return seconds
 
 
 def _instant(text: str) -> datetime:
@@ -378,6 +432,61 @@ def _evals_queue(window: timedelta, *, size: int) -> int:
     finally:
         close()
     print(f"evals-queue: {report.judged} calls judged, {report.failed} failed a judge, {report.added} added")
+    return 0
+
+
+_LANGFUSE: Final = ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
+
+
+def _digest_eval(arguments: argparse.Namespace) -> int:
+    """``digest_desk.main.digest_eval``: unusable settings named as ``serve`` names them; traced cases only when a
+    Langfuse project is named (none of ``_LANGFUSE`` set: the traps alone); ``UnusableFile``, ``Unavailable`` and
+    ``CannotScore`` in one line; exit 1."""
+    from digest_desk.app.model_eval import GROUNDED_JUDGE, CannotScore
+    from digest_desk.main import DigestEvalSettings, EvalJudge, digest_eval
+    from evals.rubric import judge_prompt
+    from evals.settings import JudgeEndpointSettings
+    from primitives.system_clock import SystemClock
+
+    try:
+        settings = DigestEvalSettings()
+        endpoint = JudgeEndpointSettings() if arguments.judge_model else None
+    except ValidationError as error:
+        read = ((DigestEvalSettings, _env_prefix("digest-desk")), (JudgeEndpointSettings, "EVALS_"))
+        return _fail(_unusable("digest-eval", error, *read))
+    judge = None
+    if endpoint is not None:
+        judge = EvalJudge(
+            model=arguments.judge_model,
+            base_url=str(endpoint.llm_base_url).rstrip("/"),
+            api_key=endpoint.llm_api_key,
+            template=judge_prompt(GROUNDED_JUDGE),
+        )
+    traced: Callable[[str], Iterator[dict[str, Any]]] | None = None
+    close: Callable[[], None] = lambda: None  # noqa: E731 - nothing to end without a project
+    if any(os.environ.get(name) for name in _LANGFUSE):
+        match _evals_project():
+            case str() as problem:
+                return _fail(problem)
+            case (project, ends):
+                close = ends
+                traced = partial(project.data_blocks, since=SystemClock().now() - timedelta(days=arguments.days))
+    try:
+        told = digest_eval(
+            settings,
+            models=arguments.models,
+            out=arguments.out,
+            verify_timeout=arguments.verify_timeout,
+            judge=judge,
+            traced=traced,
+            size=arguments.cases,
+            seed=arguments.seed,
+        )
+    except (UnusableFile, Unavailable, CannotScore) as error:
+        return _fail(f"digest-eval cannot run: {error}")
+    finally:
+        close()
+    print(told)
     return 0
 
 

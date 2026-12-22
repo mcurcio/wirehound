@@ -247,3 +247,22 @@ def test_a_queue_made_by_an_earlier_version_names_the_scores_to_add_by_hand() ->
     assert outcomes["queue"].note is not None
     assert "verify_agrees" in outcomes["queue"].note
     assert outcomes["judges"].note is None
+
+
+# --- data blocks -------------------------------------------------------------------------------------------------
+
+
+def test_data_blocks_reads_each_calls_data_block_of_the_live_environment() -> None:
+    api, asked = FakeApi(), list[dict[str, Any]]()
+    api.calls = [_call("a", "Harbor DB 3.1 adds row-level locks"), SimpleNamespace(id="b", input="not JSON")]
+
+    def get_many(**query: Any) -> SimpleNamespace:
+        asked.append(query)
+        return _page(api.calls)
+
+    api.observations = SimpleNamespace(get_many=get_many)
+    blocks = list(Project(api, environment="prod").data_blocks("digest", since=SINCE))
+    assert blocks == [{"title_1": "Harbor DB 3.1 released", "text": "Harbor DB 3.1 adds row-level locks."}]
+    assert [(each["name"], each["environment"], each["from_start_time"]) for each in asked] == [
+        ("digest", "prod", SINCE)
+    ]

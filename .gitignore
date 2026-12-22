@@ -12,3 +12,5 @@ build/
 *.egg-info/
 .env
 node_modules/
+# digest-eval's results file: it holds the install's article text
+digest-eval.json

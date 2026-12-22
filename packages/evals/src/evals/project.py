@@ -296,20 +296,31 @@ class Project:
 
     # --- check ----------------------------------------------------------------------------------------------------
 
-    def check_headlines(self, *, since: datetime) -> CheckReport:
-        """Score ``headline_rules`` on every ``headline`` call traced since ``since``. A score's id is derived from its
-        call's, so checking a call again replaces its score rather than adding one."""
-        scored = broken = unreadable = 0
-        for observation in _cursors(
+    def data_blocks(self, observation: str, *, since: datetime) -> Iterator[dict[str, Any]]:
+        """The data block of each call named ``observation`` traced since ``since`` in the live environment, as the
+        call sent it; a call whose input cannot be read is left out."""
+        for each in self._calls(observation, since):
+            if (data := _data_block(each.input)) is not None:
+                yield data
+
+    def _calls(self, observation: str, since: datetime) -> Iterator[Any]:
+        """Each call named ``observation`` traced since ``since`` in the live environment, with its input and output."""
+        return _cursors(
             lambda cursor: self._api.observations.get_many(
-                name=_HEADLINE,
+                name=observation,
                 environment=self._environment,
                 from_start_time=since,
                 fields="core,basic,io",
                 limit=_PAGE,
                 cursor=cursor,
             )
-        ):
+        )
+
+    def check_headlines(self, *, since: datetime) -> CheckReport:
+        """Score ``headline_rules`` on every ``headline`` call traced since ``since``. A score's id is derived from its
+        call's, so checking a call again replaces its score rather than adding one."""
+        scored = broken = unreadable = 0
+        for observation in self._calls(_HEADLINE, since):
             read = _headline_call(observation.input, observation.output)
             if read is None:
                 unreadable += 1
@@ -335,17 +346,27 @@ class Project:
         return CheckReport(scored=scored, broken=broken, unreadable=unreadable)
 
 
-def _headline_call(raw_input: object, raw_output: object) -> tuple[str, str] | None:
-    """The headline a call answered and the sources it was written from, or ``None`` when either cannot be read. The
-    observation's input is the messages sent (``[1]`` the data block, as JSON text), its output the model's message."""
+def _data_block(raw_input: object) -> dict[str, Any] | None:
+    """The data block a call was sent, or ``None`` when it cannot be read: the observation's input is the messages
+    sent, ``[1]`` the data block, as JSON text."""
     try:
         messages: Any = json.loads(raw_input) if isinstance(raw_input, str) else raw_input
         data = json.loads(messages[1]["content"])
+    except (ValueError, TypeError, LookupError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _headline_call(raw_input: object, raw_output: object) -> tuple[str, str] | None:
+    """The headline a call answered and the sources it was written from, or ``None`` when either cannot be read. The
+    observation's output is the model's message."""
+    data = _data_block(raw_input)
+    try:
         output: Any = json.loads(raw_output) if isinstance(raw_output, str) else raw_output
         content = output["content"]
     except (ValueError, TypeError, LookupError):
         return None
-    if not isinstance(data, dict) or not isinstance(content, str):
+    if data is None or not isinstance(content, str):
         return None
     headline = headline_of(content)
     return None if headline is None else (headline, sources_of(data))
