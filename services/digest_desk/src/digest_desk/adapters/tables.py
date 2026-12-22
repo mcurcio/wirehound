@@ -2,7 +2,7 @@
 ``AuditMixin``.
 
 ``articles`` (item_id pk: the newest revision as read, whether chunks are due, the last digest told) · ``chunks``
-((item_id, key) pk: a chunk's verified facts and the models that made them) · the shared tables."""
+((item_id, key) pk: a chunk's facts, stated or verified, and the models pinned when kept) · the shared tables."""
 
 from datetime import datetime
 from typing import Any, Final
@@ -40,11 +40,12 @@ class ArticleRow(DigestDeskBase, AuditMixin):
 
 
 class ChunkRow(DigestDeskBase, AuditMixin):
-    """One chunk of an item's newest revision, digested."""
+    """One chunk of an item's newest revision: its facts as stated, or once verified those that hold."""
 
     __tablename__ = "chunks"
 
     item_id: Mapped[str] = mapped_column(primary_key=True)
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     made_by: Mapped[str] = mapped_column(String(128))
+    verified: Mapped[bool]
     facts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
