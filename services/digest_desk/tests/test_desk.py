@@ -555,6 +555,19 @@ async def test_a_new_verify_model_verifies_the_stated_facts_without_stating_agai
     assert lines(digest) == ["The bridge reopened on Sunday."]
 
 
+async def test_a_new_verify_model_verifies_a_verified_chunk_without_stating_again(
+    units: UnitOfWork[DigestDeskScope],
+) -> None:
+    before = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
+    await before.digested(article("The bridge reopened on Sunday."))
+    after = Desk(units, DigestModel(), Verifier(failing=["unanswered"]), ManualClock(NOW), verify_model="verify-c")
+    assert await after.article(article("The bridge reopened on Sunday.", revision=2)) == []  # its verify call fails
+    (digest,) = await after.ticks()
+    assert (after.digest.asked, after.verify.asked) == ([], 1)
+    assert (digest.made_by, lines(digest)) == ("digest=digest-a;verify=verify-c", ["The bridge reopened on Sunday."])
+    assert [fact.id for fact in digest.facts] == ["f1"]
+
+
 async def test_a_new_digest_model_states_a_stated_chunk_again(units: UnitOfWork[DigestDeskScope]) -> None:
     before = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
     await before.article(article("The bridge reopened on Sunday."))

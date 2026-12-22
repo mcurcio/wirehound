@@ -1,8 +1,8 @@
 """What the desk holds of an article (its newest revision, whether a digest is due) and of each chunk of it, and the
 one step that moves an article on. A chunk is worked in two steps, each one model call and each kept: **state** (the
 digest model's facts, checked and numbered) and **verify** (those the verify model finds entailed). A retry of a failed
-verify call repeats only that step, never the digest model's. Once every chunk of the revision is verified by the
-models now pinned, its digest is told. Pure."""
+verify call repeats only that step, never the digest model's, and so does a new verify model. Once every chunk of the
+revision is verified by the models now pinned, its digest is told. Pure."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -121,17 +121,27 @@ def withheld(article: ArticleRendered) -> OpenName | None:
 
 def steps(article: ArticleRendered, stored: Mapping[str, StoredChunk], makers: Makers) -> tuple[Step, ...]:
     """The next step of each chunk of the revision not yet verified by the models now pinned, once per chunk, in
-    reading order: ``Verify`` for a chunk the digest model now pinned stated, ``State`` for any other."""
+    reading order: ``Verify`` for a chunk the digest model now pinned stated (a stated chunk with its stated facts, a
+    chunk verified under another verify model with the facts that verifier kept), so a new verify model never buys the
+    digest model's call again; ``State`` for any other."""
+    held = _current(stored, makers)
     found: dict[str, Step] = {}
     for chunk in chunked(article.body):
-        held = stored.get(chunk.key)
-        if chunk.key in found or (held is not None and held.verified and held.made_by == makers.made_by):
+        each = held.get(chunk.key)
+        if chunk.key in found or (each is not None and each.verified):
             continue
-        if held is not None and not held.verified and makers.stated(held.made_by):
-            found[chunk.key] = Verify(chunk, held.facts)
-        else:
-            found[chunk.key] = State(chunk)
+        found[chunk.key] = State(chunk) if each is None else Verify(chunk, each.facts)
     return tuple(found.values())
+
+
+def _current(stored: Mapping[str, StoredChunk], makers: Makers) -> dict[str, StoredChunk]:
+    """The stored chunks the digest model now pinned stated, by key; one verified under another verify model counts
+    as stated, its kept facts waiting to be verified again."""
+    return {
+        key: each if not each.verified or each.made_by == makers.made_by else replace(each, verified=False)
+        for key, each in stored.items()
+        if makers.stated(each.made_by)
+    }
 
 
 @final
@@ -164,11 +174,7 @@ def progressed(
         return _told(held, (), (), reason=reason, made_by=made_by)
     chunks = chunked(article.body)
     keys = {chunk.key for chunk in chunks}
-    kept = {
-        key: each
-        for key, each in stored.items()
-        if key in keys and (each.made_by == made_by if each.verified else makers.stated(each.made_by))
-    }
+    kept = {key: each for key, each in _current(stored, makers).items() if key in keys}
     used = {_number(fact) for each in kept.values() for fact in each.facts}
     for key, facts in verified.items():
         if key in keys:
