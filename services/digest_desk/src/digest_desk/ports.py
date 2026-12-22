@@ -1,7 +1,8 @@
 """Digest desk's ports: its records (the source of truth, D1): each item's newest article revision with the last
-digest told, and the facts of each chunk, stated or verified."""
+digest told, the facts of each chunk, stated or verified, and the digest-model calls each UTC day has taken."""
 
 from collections.abc import Collection, Mapping, Sequence
+from datetime import date
 from typing import Protocol
 
 from contracts.ids import ItemId
@@ -17,7 +18,7 @@ class ArticleRepository(Protocol):
         ...
 
     async def due(self, limit: int) -> Sequence[HeldArticle]:
-        """Articles whose chunks wait for a step, the earliest read first, at most ``limit``."""
+        """Articles whose chunks wait for a step, the newest read first, at most ``limit``."""
         ...
 
 
@@ -31,9 +32,19 @@ class ChunkRepository(Protocol):
         ...
 
 
+class AllowanceRepository(Protocol):
+    async def take(self, day: date, limit: int) -> bool:
+        """One more digest-model call counted for ``day`` (UTC) and ``True``, while fewer than ``limit`` are; else
+        ``False``, counting nothing. Atomic: two transactions at once never count past ``limit``."""
+        ...
+
+
 class DigestDeskScope(TransactionScope, Protocol):
     @property
     def articles(self) -> ArticleRepository: ...
 
     @property
     def chunks(self) -> ChunkRepository: ...
+
+    @property
+    def allowance(self) -> AllowanceRepository: ...

@@ -252,8 +252,15 @@ tried again by itself, without asking the first model again. A call that is rate
 answering nobody, waits for the next tick and costs no attempt; five failed calls park a revision until the next one
 comes.
 
+The first model's calls are capped per UTC day (`DIGEST_DAILY_STATE_CALLS`, 200 by default), for a model a provider
+limits: each call is counted in the desk's database before it is made, so a call that fails still counts and a restart
+starts nothing over. Once the day's calls are spent, chunks wait for the next day with no attempt counted, the newest
+read article first; checks by the second model go on. `digest_desk_state_calls_today` on `/metrics` says how many the
+day has taken, for an alert near the cap.
+
 ```bash
 DIGEST_MODEL=<a pinned model> VERIFY_MODEL=<another family's pinned model>   # in local/.env; the stand-in by default
+DIGEST_DAILY_STATE_CALLS=<first-model calls a day>                            # in local/.env; 200 by default
 ```
 
 Both models are named in each digest (`madeBy`), so a change of either shows in the data; name pinned versions, not

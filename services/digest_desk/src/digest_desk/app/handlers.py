@@ -1,7 +1,10 @@
 """Digest desk's event handlers. ``ArticleRendered`` holds the item's newest revision and takes the first steps of its
-chunks (``domain.article.steps``: state, then verify); ``Tick`` takes the steps still due, the earliest read article
+chunks (``domain.article.steps``: state, then verify); ``Tick`` takes the steps still due, the newest read article
 first. Either tells the revision's ``ArticleDigest`` once every chunk of it is verified. A withheld article is told at
 once, with no model call.
+
+A state step runs only while the day's allowance of digest-model calls lasts (``app.allowance``); once it is spent,
+state steps wait (no attempt counted, the article still due) and verify steps still run.
 
 Each step is one model call, and a reply takes at most a few steps (:data:`EVENT_STEPS`, :data:`TICK_STEPS`) and at
 most one per chunk, so it stays well inside the hop's call timeout; an article is digested over several replies, each
@@ -20,6 +23,7 @@ from typing import Final, final
 from contracts.internal.events import ArticleRendered, Tick
 from contracts.protocol import Envelope, EventPayload, OutgoingEvent
 from contracts.published import Fact
+from digest_desk.app.allowance import DailyAllowance, ReplyAllowance
 from digest_desk.app.digesting import Digesting
 from digest_desk.domain.article import HeldArticle, State, Step, StoredChunk, Verify, progressed, steps, taken, withheld
 from digest_desk.ports import DigestDeskScope
@@ -70,16 +74,29 @@ async def _read(scope: DigestDeskScope, held: HeldArticle | None) -> _Read:
     return _Read(held, {} if held is None else dict(await scope.chunks.of(held.item_id)))
 
 
-async def _digest(digesting: Digesting, due: Sequence[Step], held: HeldArticle, started: float) -> _Work:
-    """Each step in turn, up to the first call that fails, starting none past :data:`START_WITHIN_SECONDS` after
-    ``started`` (``time.monotonic``)."""
+async def _digest(
+    digesting: Digesting,
+    due: Sequence[Step],
+    held: HeldArticle,
+    started: float,
+    *,
+    budget: int,
+    allowance: ReplyAllowance,
+) -> _Work:
+    """Each step in turn, at most ``budget`` calls, up to the first call that fails, starting none past
+    :data:`START_WITHIN_SECONDS` after ``started`` (``time.monotonic``); a state step the day's allowance refuses is
+    passed over."""
     stated: dict[str, tuple[Fact, ...]] = {}
     verified: dict[str, tuple[Fact, ...]] = {}
     for step in due:
+        if len(stated) + len(verified) == budget:
+            break
         if (stated or verified) and time.monotonic() - started > START_WITHIN_SECONDS:
             break
         match step:
             case State(chunk=chunk):
+                if not await allowance.take():
+                    continue
                 done, into = await digesting.state(chunk, held.article), stated
             case Verify(chunk=chunk, facts=facts):
                 done, into = await digesting.verify(chunk, facts, held.article), verified
@@ -128,8 +145,11 @@ class ArticlePlan:
 
 
 class ArticleRenderedHandler:
-    def __init__(self, digesting: Digesting, units: UnitOfWork[DigestDeskScope], emitter: Emitter) -> None:
+    def __init__(
+        self, digesting: Digesting, allowance: DailyAllowance, units: UnitOfWork[DigestDeskScope], emitter: Emitter
+    ) -> None:
         self._digesting = digesting
+        self._allowance = allowance
         self._units = units
         self._emitter = emitter
 
@@ -139,15 +159,24 @@ class ArticleRenderedHandler:
         async def read(scope: DigestDeskScope) -> _Read:
             return await _read(scope, await scope.articles.get(article.item_id))
 
-        read_now = await self._units.run(Actor(_SERVICE, EventCause(event.id)), read)
+        actor = Actor(_SERVICE, EventCause(event.id))
+        read_now = await self._units.run(actor, read)
         if read_now.held is not None and article.revision <= read_now.held.revision:
             return ArticlePlan(read_now, None, _NOTHING)
         held = taken(article, read_now.held)
         stored = read_now.stored if read_now.held is not None else {}
         if withheld(article) is not None:
             return ArticlePlan(read_now, held, _NOTHING)
-        due = steps(article, stored, self._digesting.makers)[:EVENT_STEPS]
-        return ArticlePlan(read_now, held, await _digest(self._digesting, due, held, time.monotonic()))
+        due = steps(article, stored, self._digesting.makers)
+        work = await _digest(
+            self._digesting,
+            due,
+            held,
+            time.monotonic(),
+            budget=EVENT_STEPS,
+            allowance=self._allowance.for_reply(actor),
+        )
+        return ArticlePlan(read_now, held, work)
 
     async def apply(
         self, event: Envelope[ArticleRendered], prepared: ArticlePlan, scope: DigestDeskScope
@@ -177,11 +206,14 @@ class TickPlan:
 
 
 class TickHandler:
-    """Takes up to :data:`TICK_STEPS` steps of the due articles, the earliest read first. A rate limit or an endpoint
-    that answers nobody stops the tick: the next one tries again."""
+    """Takes up to :data:`TICK_STEPS` steps of the due articles, the newest read first, so the day's allowance goes to
+    fresh news. A rate limit or an endpoint that answers nobody stops the tick: the next one tries again."""
 
-    def __init__(self, digesting: Digesting, units: UnitOfWork[DigestDeskScope], emitter: Emitter) -> None:
+    def __init__(
+        self, digesting: Digesting, allowance: DailyAllowance, units: UnitOfWork[DigestDeskScope], emitter: Emitter
+    ) -> None:
         self._digesting = digesting
+        self._allowance = allowance
         self._units = units
         self._emitter = emitter
 
@@ -189,7 +221,9 @@ class TickHandler:
         async def read(scope: DigestDeskScope) -> tuple[_Read, ...]:
             return tuple([await _read(scope, held) for held in await scope.articles.due(TICK_ARTICLES)])
 
-        due = await self._units.run(Actor(_SERVICE, EventCause(event.id)), read)
+        actor = Actor(_SERVICE, EventCause(event.id))
+        due = await self._units.run(actor, read)
+        allowance = self._allowance.for_reply(actor)
         planned: list[tuple[_Read, _Work]] = []
         budget, started = TICK_STEPS, time.monotonic()
         for each in due:
@@ -201,7 +235,9 @@ class TickHandler:
                 continue
             if budget == 0 or (budget < TICK_STEPS and time.monotonic() - started > START_WITHIN_SECONDS):
                 continue
-            work = await _digest(self._digesting, left[:budget], held, started)
+            work = await _digest(self._digesting, left, held, started, budget=budget, allowance=allowance)
+            if work == _NOTHING:  # its state steps wait for the day's allowance
+                continue
             planned.append((each, work))
             budget -= work.calls
             if work.failure == "unavailable":

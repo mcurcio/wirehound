@@ -6,12 +6,14 @@ from pathlib import Path
 from typing import Final, Self
 
 from fastapi import FastAPI
-from pydantic import AnyHttpUrl, PositiveFloat, SecretStr, model_validator
+from pydantic import AnyHttpUrl, PositiveFloat, PositiveInt, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from contracts.internal.events import ArticleRendered, Tick
+from digest_desk.adapters.metrics import DigestDeskMetrics
 from digest_desk.adapters.repositories import SqlDigestDeskScope
 from digest_desk.adapters.tables import SHARED
+from digest_desk.app.allowance import DailyAllowance
 from digest_desk.app.digesting import MAX_MADE_BY, Digesting, Roles
 from digest_desk.app.handlers import ArticleRenderedHandler, TickHandler
 from digest_desk.ports import DigestDeskScope
@@ -46,6 +48,9 @@ class DigestDeskSettings(BaseSettings):
     verify_model: str
     """Checks each fact against its passages: a model of another family than ``digest_model``, pinned too."""
     model_timeout_seconds: PositiveFloat = 25.0
+    daily_state_calls: PositiveInt = 200
+    """Digest-model calls (one per chunk stated) a UTC day allows; once spent, chunks wait for the next day, the newest
+    read article first. Verify-model calls are not counted."""
 
     @model_validator(mode="after")
     def _names_fit(self) -> Self:
@@ -94,12 +99,13 @@ def create_app(settings: DigestDeskSettings) -> FastAPI:
         clock,
     )
     emitter = Emitter("digest-desk", clock)
+    allowance = DailyAllowance(units, clock, settings.daily_state_calls)
     intake = Intake[DigestDeskScope](
         service="digest-desk",
         token=settings.hop_token,
         routes=[
-            Route(ArticleRendered, ArticleRenderedHandler(digesting, units, emitter)),
-            Route(Tick, TickHandler(digesting, units, emitter)),
+            Route(ArticleRendered, ArticleRenderedHandler(digesting, allowance, units, emitter)),
+            Route(Tick, TickHandler(digesting, allowance, units, emitter)),
         ],
         unit_of_work=units,
         clock=clock,
@@ -118,4 +124,5 @@ def create_app(settings: DigestDeskSettings) -> FastAPI:
     install(app, intake)
     app.include_router(observability_router)
     refresh_on_scrape(app, WaitingWorkMetrics(database, SHARED).refresh)
+    refresh_on_scrape(app, DigestDeskMetrics(database).refresh)
     return app

@@ -6,7 +6,7 @@ import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, cast
 from uuid import UUID
@@ -14,6 +14,7 @@ from uuid import UUID
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from prometheus_client import REGISTRY
 from pydantic import BaseModel
 from sqlalchemy import create_engine
 
@@ -24,8 +25,10 @@ from contracts.ids import EventId, Host, ItemId
 from contracts.internal.events import ArticleDigest, ArticleRendered, Tick
 from contracts.protocol import Envelope, EventPayload
 from contracts.published import BodyPart, Passage, Picture, PreviewRules
+from digest_desk.adapters.metrics import DigestDeskMetrics
 from digest_desk.adapters.repositories import SqlDigestDeskScope
 from digest_desk.adapters.tables import DigestDeskBase
+from digest_desk.app.allowance import DailyAllowance
 from digest_desk.app.digesting import Digesting, Roles, Verdict, VerifyAnswer
 from digest_desk.app.handlers import ArticleRenderedHandler, TickHandler
 from digest_desk.domain.article import MAX_ATTEMPTS, HeldArticle, StoredChunk
@@ -62,6 +65,7 @@ pytestmark = pytest.mark.anyio
 
 ARTICLES: Final = Table[ItemId, HeldArticle]("articles")
 CHUNKS: Final = Table[ItemId, Mapping[str, StoredChunk]]("chunks")
+ALLOWANCE: Final = Table[date, int]("allowance")
 
 
 class MemoryArticles:
@@ -76,7 +80,7 @@ class MemoryArticles:
 
     async def due(self, limit: int) -> Sequence[HeldArticle]:
         held = [row.row for _, row in self._rows.items() if row.row.due]
-        return sorted(held, key=lambda each: each.read_at)[:limit]
+        return sorted(held, key=lambda each: each.read_at, reverse=True)[:limit]
 
 
 class MemoryChunks:
@@ -90,15 +94,33 @@ class MemoryChunks:
         self._rows.put(item_id, {each.key: each for each in chunks})
 
 
+class MemoryAllowance:
+    def __init__(self, transaction: MemoryTransaction) -> None:
+        self._rows = transaction.rows(ALLOWANCE)
+
+    async def take(self, day: date, limit: int) -> bool:
+        taken = self._rows.get(day) or 0
+        if taken >= limit:
+            return False
+        self._rows.put(day, taken + 1)
+        return True
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryScope:
     replies: StoredReplies
     articles: MemoryArticles
     chunks: MemoryChunks
+    allowance: MemoryAllowance
 
 
 def memory_scope(transaction: MemoryTransaction) -> DigestDeskScope:
-    return MemoryScope(InMemoryStoredReplies(transaction), MemoryArticles(transaction), MemoryChunks(transaction))
+    return MemoryScope(
+        InMemoryStoredReplies(transaction),
+        MemoryArticles(transaction),
+        MemoryChunks(transaction),
+        MemoryAllowance(transaction),
+    )
 
 
 @asynccontextmanager
@@ -160,12 +182,16 @@ class DigestModel:
     states: Callable[[Sequence[str]], list[FactAnswer]] = first_words
     fails: ModelError | None = None
     asked: list[tuple[str, ...]] = field(default_factory=list)
+    """The passages of each call that was answered."""
+    calls: int = 0
+    """Every call, failed or answered."""
 
     async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]:
         raise AssertionError("the desk embeds nothing")
 
     async def judge[A: BaseModel](self, task: JudgeTask[A]) -> Result[A, ModelError]:
         assert task.answer is DigestAnswer
+        self.calls += 1
         if self.fails:
             return Err(self.fails)
         passages = tuple(
@@ -216,6 +242,7 @@ class Desk:
     clock: ManualClock
     digest_model: str = "digest-a"
     verify_model: str = "verify-b"
+    daily_state_calls: int = 200
     told: list[ArticleDigest] = field(default_factory=list)
     events: int = 0
 
@@ -230,8 +257,9 @@ class Desk:
         )
         digesting = Digesting(roles, self.clock)
         emitter = Emitter("digest-desk", self.clock)
-        self.rendered = ArticleRenderedHandler(digesting, self.units, emitter)
-        self.tick = TickHandler(digesting, self.units, emitter)
+        allowance = DailyAllowance(self.units, self.clock, self.daily_state_calls)
+        self.rendered = ArticleRenderedHandler(digesting, allowance, self.units, emitter)
+        self.tick = TickHandler(digesting, allowance, self.units, emitter)
 
     async def deliver[D: EventPayload, P](
         self, handler: EventHandler[D, P, DigestDeskScope], payload: D
@@ -277,11 +305,11 @@ class Desk:
             told = await self.ticks()
         raise AssertionError(f"revision {rendered.revision} was never told")
 
-    async def held(self) -> HeldArticle | None:
-        return await self.units.run(LOOK, lambda scope: scope.articles.get(ITEM))
+    async def held(self, item_id: ItemId = ITEM) -> HeldArticle | None:
+        return await self.units.run(LOOK, lambda scope: scope.articles.get(item_id))
 
-    async def chunks(self) -> Mapping[str, StoredChunk]:
-        return await self.units.run(LOOK, lambda scope: scope.chunks.of(ITEM))
+    async def chunks(self, item_id: ItemId = ITEM) -> Mapping[str, StoredChunk]:
+        return await self.units.run(LOOK, lambda scope: scope.chunks.of(item_id))
 
 
 @pytest.fixture
@@ -290,7 +318,13 @@ async def desk(units: UnitOfWork[DigestDeskScope]) -> Desk:
 
 
 def article(
-    *passages: str, revision: int = 1, rules: PreviewRules | None = None, pictures: int = 0, **changes: Any
+    *passages: str,
+    revision: int = 1,
+    rules: PreviewRules | None = None,
+    pictures: int = 0,
+    item_id: ItemId = ITEM,
+    read_at: datetime = NOW,
+    **changes: Any,
 ) -> ArticleRendered:
     link = check_link("https://example.com/news/1")
     assert isinstance(link, Ok)
@@ -298,7 +332,7 @@ def article(
     for _ in range(pictures):
         body.insert(0, Picture(url=link.value))
     return ArticleRendered(
-        item_id=ITEM,
+        item_id=item_id,
         seq=revision,
         revision=revision,
         link=link.value,
@@ -313,7 +347,7 @@ def article(
         reader="http",
         reader_version="1",
         extractor_version="1",
-        read_at=NOW,
+        read_at=read_at,
         **changes,
     )
 
@@ -555,6 +589,19 @@ async def test_a_new_verify_model_verifies_the_stated_facts_without_stating_agai
     assert lines(digest) == ["The bridge reopened on Sunday."]
 
 
+async def test_a_new_verify_model_verifies_a_verified_chunk_without_stating_again(
+    units: UnitOfWork[DigestDeskScope],
+) -> None:
+    before = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
+    await before.digested(article("The bridge reopened on Sunday."))
+    after = Desk(units, DigestModel(), Verifier(failing=["unanswered"]), ManualClock(NOW), verify_model="verify-c")
+    assert await after.article(article("The bridge reopened on Sunday.", revision=2)) == []  # its verify call fails
+    (digest,) = await after.ticks()
+    assert (after.digest.asked, after.verify.asked) == ([], 1)
+    assert (digest.made_by, lines(digest)) == ("digest=digest-a;verify=verify-c", ["The bridge reopened on Sunday."])
+    assert [fact.id for fact in digest.facts] == ["f1"]
+
+
 async def test_a_new_digest_model_states_a_stated_chunk_again(units: UnitOfWork[DigestDeskScope]) -> None:
     before = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
     await before.article(article("The bridge reopened on Sunday."))
@@ -562,6 +609,114 @@ async def test_a_new_digest_model_states_a_stated_chunk_again(units: UnitOfWork[
     assert await after.ticks() == []
     (digest,) = await after.ticks()
     assert (len(after.digest.asked), digest.made_by) == (1, "digest=digest-d;verify=verify-b")
+
+
+# --- A daily allowance of digest-model calls, the newest read first
+
+
+DAY: Final = timedelta(days=1)
+
+
+def item(letter: str) -> ItemId:
+    return ItemId(letter * 64)
+
+
+async def test_the_days_digest_calls_stop_at_the_allowance_and_the_next_day_takes_the_newest_first(
+    units: UnitOfWork[DigestDeskScope],
+) -> None:
+    desk = Desk(units, DigestModel(), Verifier(), ManualClock(NOW), daily_state_calls=1)
+    first = await desk.digested(article("The bridge reopened on Sunday.", item_id=item("a")))
+    await desk.article(article("The dam held in the storm.", item_id=item("b"), read_at=NOW - timedelta(hours=1)))
+    await desk.article(article("The ferry runs again from Monday.", item_id=item("c")))
+    for _ in range(3):
+        assert await desk.ticks() == []
+    assert (desk.digest.calls, first.revision) == (1, 1)
+    for each in ("b", "c"):
+        held = await desk.held(item(each))
+        assert held is not None
+        assert (held.due, held.attempts, await desk.chunks(item(each))) == (True, 0, {})
+    desk.clock.advance(DAY)
+    assert await desk.ticks() == []
+    assert desk.digest.asked[-1] == ("The ferry runs again from Monday.",)  # the newest read first
+    (told,) = await desk.ticks()
+    assert (told.item_id, desk.digest.calls) == (item("c"), 2)
+    assert await desk.ticks() == []
+    assert desk.digest.calls == 2
+    desk.clock.advance(DAY)
+    await desk.ticks()
+    (told,) = await desk.ticks()
+    assert (told.item_id, desk.digest.calls) == (item("b"), 3)
+
+
+async def test_a_failed_digest_call_still_spends_the_allowance(units: UnitOfWork[DigestDeskScope]) -> None:
+    desk = Desk(units, DigestModel(fails="malformed"), Verifier(), ManualClock(NOW), daily_state_calls=1)
+    assert await desk.article(article("The bridge reopened on Sunday.")) == []
+    desk.digest.fails = None
+    for _ in range(3):
+        assert await desk.ticks() == []
+    held = await desk.held()
+    assert held is not None
+    assert (desk.digest.calls, held.due, held.attempts) == (1, True, 1)
+    desk.clock.advance(DAY)
+    await desk.ticks()
+    (digest,) = await desk.ticks()
+    assert lines(digest) == ["The bridge reopened on Sunday."]
+
+
+async def test_verify_steps_run_when_the_days_digest_calls_are_spent(units: UnitOfWork[DigestDeskScope]) -> None:
+    passages = [_long(each) for each in range(12)]
+    chunks = chunked(article(*passages).body)
+    assert len(chunks) >= 3
+    before = Desk(units, DigestModel(), Verifier(), ManualClock(NOW), daily_state_calls=len(chunks))
+    await before.article(article(*passages))
+    await _until_told(before, 1)
+    after = Desk(units, DigestModel(), Verifier(), ManualClock(NOW), verify_model="verify-c", daily_state_calls=1)
+    # the first chunk changed (a State step first), the others to verify again under the new verify model
+    assert await after.article(article(*_changed(passages, 0), revision=2)) == []
+    assert (after.digest.calls, after.verify.asked) == (0, 2)
+    held = await after.held()
+    assert held is not None
+    assert (held.due, held.attempts) == (True, 0)
+
+
+async def test_due_articles_come_newest_read_first(units: UnitOfWork[DigestDeskScope]) -> None:
+    held = [
+        HeldArticle(article(item_id=item(letter), read_at=NOW + timedelta(minutes=minutes)), True, 0, None)
+        for letter, minutes in (("a", 0), ("b", 2), ("c", 1))
+    ]
+
+    async def save(scope: DigestDeskScope) -> None:
+        for each in held:
+            await scope.articles.save(each)
+
+    await units.run(LOOK, save)
+    due = await units.run(LOOK, lambda scope: scope.articles.due(2))
+    assert [each.item_id for each in due] == [item("b"), item("c")]
+
+
+async def test_the_allowance_counts_up_to_its_limit_each_day(units: UnitOfWork[DigestDeskScope]) -> None:
+    async def take(day: date) -> bool:
+        return await units.run(LOOK, lambda scope: scope.allowance.take(day, 2))
+
+    today, tomorrow = NOW.date(), (NOW + DAY).date()
+    assert [await take(today) for _ in range(3)] == [True, True, False]
+    assert await take(tomorrow)
+
+
+async def test_the_days_digest_calls_are_on_metrics() -> None:
+    with fresh_database() as url:
+        upgrade_to_head(url, MIGRATIONS)
+        database = connect(url)
+        units = SqlUnitOfWork[DigestDeskScope](database, SqlDigestDeskScope)
+        metrics = DigestDeskMetrics(database)
+        await metrics.refresh()
+        assert REGISTRY.get_sample_value("digest_desk_state_calls_today") == 0
+        today = datetime.now(UTC).date()  # noqa: TID251 - the gauge reads the database's own day
+        for _ in range(2):
+            await units.run(LOOK, lambda scope: scope.allowance.take(today, 5))
+        await metrics.refresh()
+        assert REGISTRY.get_sample_value("digest_desk_state_calls_today") == 2
+        await database.dispose()
 
 
 # --- Chunks

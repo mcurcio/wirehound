@@ -2,12 +2,13 @@
 ``AuditMixin``.
 
 ``articles`` (item_id pk: the newest revision as read, whether chunks are due, the last digest told) · ``chunks``
-((item_id, key) pk: a chunk's facts, stated or verified, and the models pinned when kept) · the shared tables."""
+((item_id, key) pk: a chunk's facts, stated or verified, and the models pinned when kept) · ``allowance`` (day pk: the
+digest-model calls that UTC day took) · the shared tables."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Final
 
-from sqlalchemy import BigInteger, DateTime, Index, MetaData, String
+from sqlalchemy import BigInteger, Date, DateTime, Index, MetaData, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -49,3 +50,12 @@ class ChunkRow(DigestDeskBase, AuditMixin):
     made_by: Mapped[str] = mapped_column(String(128))
     verified: Mapped[bool]
     facts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+
+
+class AllowanceRow(DigestDeskBase, AuditMixin):
+    """The digest-model calls (state steps) one UTC day took, each counted before its call."""
+
+    __tablename__ = "allowance"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    state_calls: Mapped[int]
