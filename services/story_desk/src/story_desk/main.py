@@ -2,21 +2,28 @@
 (``app.placing.Placing``) from the same settings."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections import Counter
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Final, Self
+from random import Random
+from typing import Final, Self, final
 
 from fastapi import FastAPI
 from pydantic import AnyHttpUrl, Field, PositiveFloat, PositiveInt, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from contracts.internal.events import ItemEvidence, ItemSeen
+from evals import picks
+from evals.eval_sets import EvalSets, RecordedCall
+from evals.settings import JudgeEndpointSettings, LangfuseSettings
 from events.emitter import Emitter
 from events.handler import Route
 from events.intake import HopToken, Intake, install
 from models.openai_compatible import OpenAICompatibleModels
-from models.port import ModelPort, PromptRef, TraceNotes
+from models.port import ModelPort, PromptRef, ReplayPort, TraceNotes
 from observability.http import refresh_on_scrape
 from observability.http import router as observability_router
 from observability.tracing import TracingSettings
@@ -33,6 +40,7 @@ from sameness import files
 from sameness.bundle import BundleRefusal, parse_bundle, read_bundle
 from sameness.judge import SamenessJudge
 from sameness.version import JudgeVersion, VersionFingerprint
+from story_desk.adapters.eval_sets import HEADLINE, PLACE, headline_set, place_set, recorded_items, seed_items
 from story_desk.adapters.finder import FinderSettings
 from story_desk.adapters.metrics import StoryDeskMetrics
 from story_desk.adapters.repositories import SqlStoryDeskScope
@@ -270,3 +278,113 @@ def bundle_fingerprint(directory: Path) -> str:
     """The fingerprint of the bundle in ``directory`` (``sameness.bundle.parse_bundle``), for an operator to name in
     ``STORY_DESK_JUDGE_VERSION``. Raises ``primitives.errors.UnusableFile`` naming the directory and the refusal."""
     return _version(str(directory), parse_bundle(files.read_bundle_dir(directory))).fingerprint
+
+
+# --- story-eval: the eval sets of Story desk's calls, run on candidate models ---------------------------------------
+
+EVAL_ENVIRONMENT: Final = "eval"
+"""The Langfuse environment of the candidates' traced calls: never the live one, whose judge rules would grade them."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class StoryEvalPlan:
+    """What ``story-eval`` runs: ``models`` the cheapest first, the judges' model, the window the desk's own calls are
+    sampled from (when a set is made), how many of each, the sample's seed, the desk's time limit for a call (graded as
+    ``in_time``), how long a call may take before it counts as unanswered, and how many calls run at once."""
+
+    models: tuple[str, ...]
+    judge_model: str
+    since: datetime
+    until: datetime
+    recorded_places: int
+    seed_places_per_label: int
+    headlines: int
+    seed: int
+    time_limit: float
+    call_timeout: float
+    concurrency: int
+
+
+def story_eval(plan: StoryEvalPlan, *, project: LangfuseSettings, endpoint: JudgeEndpointSettings) -> str:
+    """Make Story desk's eval sets in Langfuse when they do not exist yet (``app.eval_sets``), run every model of
+    ``plan`` on each as an experiment, and answer each set's table (``evals.picks.report``) with the experiments'
+    links. Every call goes through ``endpoint``: the candidates' and the judges'.
+
+    Raises ``ValueError`` when the live environment is :data:`EVAL_ENVIRONMENT`, and
+    ``evals.eval_sets.IncompleteRunError``."""
+    if project.tracing_environment == EVAL_ENVIRONMENT:
+        raise ValueError(f"the live traces' environment cannot be {EVAL_ENVIRONMENT!r}: the eval's calls go there")
+    import langfuse.openai  # noqa: F401 - the import makes each candidate's and judge's call traced
+    from langfuse import Langfuse
+
+    client = Langfuse(
+        base_url=str(project.host).rstrip("/"),
+        public_key=project.public_key,
+        secret_key=project.secret_key.get_secret_value(),
+        environment=EVAL_ENVIRONMENT,
+    )
+    sets = EvalSets(client)
+    place_prompt, headline_prompt = files.mechanics().place, _headline_prompt()
+    version = _version("the shipped default bundle", read_bundle(files.default_bundle(), named=files.DEFAULT_VERSION))
+    rng = Random(plan.seed)  # noqa: S311 - a sample, not a secret
+
+    def recorded(observation: str) -> list[RecordedCall]:
+        return list(
+            sets.recorded(observation, environment=project.tracing_environment, since=plan.since, until=plan.until)
+        )
+
+    place, headline = place_set(place_prompt), headline_set(headline_prompt)
+    stocked = {
+        place.name: lambda: [
+            *recorded_items(recorded(PLACE), plan.recorded_places, rng, prefer_candidates=True),
+            *seed_items(files.seed_cases(), plan.seed_places_per_label, place_prompt, version),
+        ],
+        headline.name: lambda: recorded_items(recorded(HEADLINE), plan.headlines, rng, prefer_candidates=False),
+    }
+
+    def opened(model: str) -> Callable[[], AbstractAsyncContextManager[ReplayPort]]:
+        @asynccontextmanager
+        async def models() -> AsyncIterator[ReplayPort]:
+            adapter = OpenAICompatibleModels(
+                base_url=str(endpoint.llm_base_url),
+                api_key=endpoint.llm_api_key,
+                judge_model=model,
+                embed_model=None,
+                timeout_seconds=plan.call_timeout,
+                tracing=None,
+            )
+            try:
+                yield adapter
+            finally:
+                await adapter.aclose()
+
+        return models
+
+    told: list[str] = []
+    started = SystemClock().now()
+    try:
+        for spec in (place, headline):
+            items = sets.items(spec) or sets.make(spec, stocked[spec.name]())
+            runs = [
+                sets.run(
+                    spec,
+                    items,
+                    model=model,
+                    candidate=opened(model),
+                    judges=opened(plan.judge_model),
+                    run_name=f"{model} {started:%Y-%m-%d %H:%M}",
+                    time_limit=plan.time_limit,
+                    concurrency=plan.concurrency,
+                )
+                for model in plan.models
+            ]
+            sources = Counter(str(item.metadata.get("source")) for item in items)
+            title = (
+                f'set "{spec.name}": {len(items)} items ({", ".join(f"{n} {s}" for s, n in sorted(sources.items()))})'
+            )
+            told.append(picks.report(title, plan.models, [run.outcome for run in runs], spec.bars))
+            told += [f"  {run.outcome.model}: {run.url}" for run in runs if run.url]
+    finally:
+        client.shutdown()
+    return "\n\n".join(told)

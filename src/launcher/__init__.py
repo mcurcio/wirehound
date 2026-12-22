@@ -11,6 +11,7 @@
 ``<cli> evals-check --hours H``                  score the headline rules on the last H hours' headlines, then exit
 ``<cli> evals-queue --days D --size N``          queue up to N calls judged in the last D days for review
 ``<cli> digest-eval --models A,B,C``             compare models for Digest desk's fact extraction, then exit
+``<cli> story-eval --models A,B --judge-model J --from T --until T  run Story desk's eval sets on each model
 
 ``<service>`` is one of ``sourcing``, ``fetcher``, ``story-desk``, ``consumer-api``, ``interest-desk``,
 ``author-tools``, ``digest-desk``; the Fetcher and Author tools have no database, so ``migrate`` takes neither.
@@ -86,6 +87,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _evals_queue(timedelta(days=arguments.days), size=arguments.size)
         case "digest-eval":
             return _digest_eval(arguments)
+        case "story-eval":
+            return _story_eval(arguments)
         case _:
             return _check_sources(arguments.file)
 
@@ -186,7 +189,61 @@ def _parser() -> argparse.ArgumentParser:
     digest_eval.add_argument(
         "--judge-model", help="grade each model's kept facts with the facts_grounded judge, with this model"
     )
+    story_eval = commands.add_parser(
+        "story-eval",
+        help="make Story desk's eval sets in Langfuse (placement and headline: its own calls from the window, and "
+        "labelled seed cases) unless they exist, run each model on each as a Langfuse experiment, print each set's "
+        "counts, the cheapest model that passes and the near ties, then exit. Settings: LANGFUSE_HOST, "
+        "LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_TRACING_ENVIRONMENT (the live traces'); "
+        "EVALS_LLM_BASE_URL and EVALS_LLM_API_KEY, which every candidate's and judge's call goes through. Model "
+        "calls: (recorded places + 3 x seed places + headlines) per model, one more try for an answer that does not "
+        "fit, and the judges' calls",
+    )
+    story_eval.add_argument(
+        "--models",
+        type=_candidates,
+        required=True,
+        help="the candidate models, comma-separated, the cheapest first: the pick is the first that passes",
+    )
+    story_eval.add_argument("--judge-model", required=True, help="the judges' model")
+    story_eval.add_argument(
+        "--from", dest="since", type=_instant, required=True, help="the start of the window the desk's calls are from"
+    )
+    story_eval.add_argument("--until", type=_instant, required=True, help="the end of that window")
+    story_eval.add_argument(
+        "--places", type=_calls, default=12, help="the desk's placements in the set (default: %(default)s)"
+    )
+    story_eval.add_argument(
+        "--seed-places",
+        type=_calls,
+        default=4,
+        help="labelled seed cases of each label (same, follows, new) in the placement set (default: %(default)s)",
+    )
+    story_eval.add_argument(
+        "--headlines", type=_calls, default=15, help="the desk's headlines in the set (default: %(default)s)"
+    )
+    story_eval.add_argument("--seed", type=int, default=0, help="the sample's seed (default: %(default)s)")
+    story_eval.add_argument(
+        "--time-limit",
+        type=_seconds,
+        default=30.0,
+        help="the desk's limit for a call, graded as in_time (default: %(default)s)",
+    )
+    story_eval.add_argument(
+        "--call-timeout",
+        type=_seconds,
+        default=300.0,
+        help="how long a call may take before it counts as unanswered (default: %(default)s)",
+    )
+    story_eval.add_argument("--concurrency", type=_calls, default=4, help="calls sent at once (default: %(default)s)")
     return parser
+
+
+def _candidates(text: str) -> tuple[str, ...]:
+    models = tuple(each.strip() for each in text.split(","))
+    if not all(models) or len(set(models)) < len(models):
+        raise ValueError("model names, each once, comma-separated")
+    return models
 
 
 def _hours(text: str) -> int:
@@ -496,6 +553,41 @@ def _digest_eval(arguments: argparse.Namespace) -> int:
         return _fail(f"digest-eval cannot run: {error}")
     finally:
         close()
+    print(told)
+    return 0
+
+
+def _story_eval(arguments: argparse.Namespace) -> int:
+    """``story_desk.main.story_eval``: unusable settings named; a refused environment or an incomplete run in one
+    line; exit 1."""
+    from evals.eval_sets import IncompleteRunError
+    from evals.settings import JudgeEndpointSettings, LangfuseSettings
+    from story_desk.main import StoryEvalPlan, story_eval
+
+    try:
+        project, endpoint = LangfuseSettings(), JudgeEndpointSettings()
+    except ValidationError as error:
+        read = ((LangfuseSettings, "LANGFUSE_"), (JudgeEndpointSettings, "EVALS_"))
+        return _fail(_unusable("story-eval", error, *read))
+    if arguments.until <= arguments.since:
+        return _fail("story-eval: --until must come after --from")
+    plan = StoryEvalPlan(
+        models=arguments.models,
+        judge_model=arguments.judge_model,
+        since=arguments.since,
+        until=arguments.until,
+        recorded_places=arguments.places,
+        seed_places_per_label=arguments.seed_places,
+        headlines=arguments.headlines,
+        seed=arguments.seed,
+        time_limit=arguments.time_limit,
+        call_timeout=arguments.call_timeout,
+        concurrency=arguments.concurrency,
+    )
+    try:
+        told = story_eval(plan, project=project, endpoint=endpoint)
+    except (ValueError, IncompleteRunError) as error:
+        return _fail(f"story-eval cannot run: {error}")
     print(told)
     return 0
 

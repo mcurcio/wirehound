@@ -22,8 +22,8 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from checked_line.line import CheckedLine, check_line
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
-from models.openai_compatible import OpenAICompatibleModels
-from models.port import TRACE_GROUP, TRACE_SESSION, JudgeTask, ModelError, ModelPort, PromptRef
+from models.openai_compatible import OpenAICompatibleModels, sent
+from models.port import TRACE_GROUP, TRACE_SESSION, JudgeTask, ModelError, ModelPort, PromptRef, ReplayPort, SentCall
 from observability.tracing import LangfuseProject
 from primitives.result import Err, Ok
 
@@ -500,3 +500,27 @@ def test_a_score_langfuse_refuses_is_logged_and_never_raised(
     with caplog.at_level(logging.WARNING):
         tracing.trace_score(project, trace_id="0" * 32, name="headline_rules", kept=True, comment=None)
     assert "headline_rules not recorded" in caplog.text
+
+
+async def test_a_sent_call_is_what_a_judgement_sends(models: OpenAICompatibleModels, stub: Stub) -> None:
+    """``sent`` is the judgement's wire form, so a traced call can be rendered or recorded and sent again."""
+    stub.body = reply(GIVEN.model_dump_json())
+    await models.judge(TASK)
+    instructions, data = stub.requests[0][1]["messages"]
+    assert sent(TASK.prompt.text, TASK.data, Answer) == SentCall(instructions["content"], data["content"])
+
+
+async def test_a_replay_sends_the_call_as_it_was(models: OpenAICompatibleModels, stub: Stub) -> None:
+    port: ReplayPort = models
+    stub.body = reply(GIVEN.model_dump_json())
+    call = SentCall(instructions="Recorded instructions", data='{"recorded": "data"}')
+    assert await port.replay(call, Answer, name="place") == Ok(GIVEN)
+    ((_, asked),) = stub.requests
+    assert [each["content"] for each in asked["messages"]] == [call.instructions, call.data]
+    assert asked["response_format"]["json_schema"]["name"] == "Answer"
+
+
+async def test_a_replay_that_does_not_fit_is_asked_for_once_more(models: OpenAICompatibleModels, stub: Stub) -> None:
+    stub.body = reply("not an answer")
+    assert await models.replay(SentCall("i", "{}"), Answer, name="place") == Err("malformed")
+    assert len(stub.requests) == 2

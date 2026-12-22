@@ -48,7 +48,18 @@ async def ask_place(models: ModelPort, prompt: PromptRef, task: PlaceTask) -> Re
     - a model failure: ``ModelFailed``.
 
     Asked even with no candidates and no subjects: the judge founds every story."""
-    asked = JudgeTask(
+    asked = place_task(prompt, task)
+    match await models.judge(asked):
+        case Err(error=error):
+            return Err(ModelFailed(error))
+        case Ok(value=place):
+            return _taken(place.answer, task)
+
+
+def place_task(prompt: PromptRef, task: PlaceTask) -> JudgeTask[PlaceAnswer]:
+    """The judgement :func:`ask_place` asks: ``prompt`` and the guide as instructions; the report, candidates,
+    subjects and examples as data. An eval set renders its labelled cases with it."""
+    return JudgeTask(
         prompt=instructions(prompt, task.version.guide),
         data={
             "report": report_datum(task.report),
@@ -59,11 +70,6 @@ async def ask_place(models: ModelPort, prompt: PromptRef, task: PlaceTask) -> Re
         answer=PlaceAnswer,
         about={**task.about, "guide": task.version.guide.fingerprint, "version": task.version.fingerprint},
     )
-    match await models.judge(asked):
-        case Err(error=error):
-            return Err(ModelFailed(error))
-        case Ok(value=place):
-            return _taken(place.answer, task)
 
 
 def _taken(answer: SameAnswer | NewAnswer, task: PlaceTask) -> Result[Verdict, JudgeError]:

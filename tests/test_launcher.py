@@ -478,3 +478,47 @@ def test_digest_eval_needs_three_models_and_says_why(models: str, capsys: pytest
     said = capsys.readouterr().err
     assert "3 models at least" in said
     assert "with two neither can miss one" in said
+
+
+STORY_EVAL = ["story-eval", "--models", "local,luna", "--judge-model", "judge-1"]
+WINDOW = ["--from", "2026-12-21T22:00:00+00:00", "--until", "2026-12-22T18:00:00+00:00"]
+
+
+@pytest.fixture
+def story_eval_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in {
+        "LANGFUSE_HOST": "http://127.0.0.1:9",
+        "LANGFUSE_PUBLIC_KEY": "pk",
+        "LANGFUSE_SECRET_KEY": "a secret",
+        "EVALS_LLM_BASE_URL": "http://127.0.0.1:9/v1",
+        "EVALS_LLM_API_KEY": "a key",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.usefixtures("story_eval_settings")
+def test_story_eval_names_each_setting_it_lacks_and_never_a_value(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("EVALS_LLM_API_KEY")
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY")
+    assert launcher.main([*STORY_EVAL, *WINDOW]) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("story-eval cannot start:\n")
+    assert "LANGFUSE_PUBLIC_KEY" in said
+    assert "a secret" not in said
+
+
+@pytest.mark.usefixtures("story_eval_settings")
+def test_story_eval_never_sends_its_calls_to_the_live_environment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", "eval")
+    assert launcher.main([*STORY_EVAL, *WINDOW]) == 1
+    assert "the live traces' environment cannot be 'eval'" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("story_eval_settings")
+def test_story_eval_needs_a_window_that_ends_after_it_starts(capsys: pytest.CaptureFixture[str]) -> None:
+    assert launcher.main([*STORY_EVAL, "--from", WINDOW[3], "--until", WINDOW[1]]) == 1
+    assert "--until must come after --from" in capsys.readouterr().err

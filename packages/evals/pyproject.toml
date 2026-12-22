@@ -4,6 +4,9 @@ version = "0.0.0"
 description = "The prompts' quality checks: Langfuse score configs, LLM-as-a-judge evaluators and rules as code, and the code-checked rules"
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "primitives",
+    "checked-line",
+    "models",
     "langfuse==5.3.0",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",

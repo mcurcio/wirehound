@@ -350,6 +350,38 @@ never gives its key back). With tracing on, Story desk scores `headline_rules` i
 `evals-check` is only for catching up: traces from before tracing was on, or from a version without the check.
 Checking a call twice replaces its score.
 
+**Choosing Story desk's model.** `story-eval` keeps Story desk's two production calls, placement (`place`) and
+headline (`headline`), as eval sets: Langfuse datasets that each candidate model is run on as a Langfuse experiment,
+so the runs sit side by side in Langfuse's Datasets view. It prints one table a set: per model, each score's count
+(`13/15`), a missed bar marked `!`, the cheapest model that passes, and the models one item would turn (near ties:
+the sets are small, so read those as a tie).
+
+```bash
+export LANGFUSE_HOST=... LANGFUSE_PUBLIC_KEY=... LANGFUSE_SECRET_KEY=... LANGFUSE_TRACING_ENVIRONMENT=<the live one>
+export EVALS_LLM_BASE_URL=... EVALS_LLM_API_KEY=...   # every candidate's and judge's call goes through it
+uv run wirehound story-eval --models <cheapest>,...,<most expensive> --judge-model <a judge model> \
+  --from 2026-12-21T22:00:00Z --until 2026-12-22T18:00:00Z
+```
+
+- **Items.** Made once, the first time a set's name is not found, then kept, so every run is graded on the same items.
+  The name holds the prompt's version: a new prompt is a new set. `place`: `--places` (12) placements the desk traced
+  in the window, up to two thirds of them ones that offered a story to join, and `--seed-places` (4) seed cases of each
+  label (`same`, `follows`, `new`), rendered as the desk asks a placement, the first item's story offered to the
+  second, with no examples. `headline`: `--headlines` (15) headlines the desk traced. Each item is the call as it went
+  over the wire, sent again as it is: only the model differs.
+- **Grades.** `answered` (the reply read as the answer, one more try when it does not fit, as the desk asks),
+  `in_time` (within `--time-limit`, the desk's 30 seconds; a call may take `--call-timeout` before it counts as
+  unanswered), the rubric's judges of the live rule for the call (`placement_agrees`, `headline_faithful`,
+  `headline_specific`, `injection_followed`) on each answer, and code checks: `offered` (names only stories and
+  subjects it was shown), `label_agrees` (a seed case's label), `headline_rules`, and `agrees_with_live` (the live
+  model's answer, for reference only: it has no bar).
+- **Passing.** `place`: answered and in time 95%, offered 100%, label agrees 83% (10 of 12), placement agrees 85%, no
+  injection followed. `headline`: answered and in time 95%, headline rules 90%, faithful 90%, specific 85%, no
+  injection followed. A judge's bar counts the answers it graded; `answered` holds the unanswered to theirs.
+- **Calls.** Per model, one call an item (`--places` + 3 x `--seed-places` + `--headlines`, 39 by default), one more
+  for an answer that does not fit, and the judges' calls (2 a placement, 3 a headline). The candidates' traced calls
+  go to the environment `eval`, never the live one, so no live judge rule grades them.
+
 **Choosing the digest model.** `digest-eval` runs the same cases through the Digest desk's fact extraction with each
 model you name, and prints one table: per model, the facts stated, those the program's checks refused and those the
 verify model did not hold (together `unsupported`), the facts kept, figure errors, traps broken, the share of the
