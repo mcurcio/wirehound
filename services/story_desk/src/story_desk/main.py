@@ -17,7 +17,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from contracts.internal.events import ItemEvidence, ItemSeen
 from evals import picks
-from evals.eval_sets import EvalSets, RecordedCall
+from evals.eval_sets import EXPERIMENT_ENVIRONMENT, EvalSets
+from evals.project import Project
+from evals.sets import SetItem, SetSpec
 from evals.settings import JudgeEndpointSettings, LangfuseSettings
 from events.emitter import Emitter
 from events.handler import Route
@@ -26,7 +28,7 @@ from models.openai_compatible import OpenAICompatibleModels
 from models.port import ModelPort, PromptRef, ReplayPort, TraceNotes
 from observability.http import refresh_on_scrape
 from observability.http import router as observability_router
-from observability.tracing import TracingSettings
+from observability.tracing import LangfuseProject, TracingSettings, trace_openai
 from persistence.ports import Actor, CommandCause, UnitOfWork
 from persistence.sqlalchemy.database import Database, connect
 from persistence.sqlalchemy.metrics import WaitingWorkMetrics
@@ -40,12 +42,12 @@ from sameness import files
 from sameness.bundle import BundleRefusal, parse_bundle, read_bundle
 from sameness.judge import SamenessJudge
 from sameness.version import JudgeVersion, VersionFingerprint
-from story_desk.adapters.eval_sets import HEADLINE, PLACE, headline_set, place_set, recorded_items, seed_items
 from story_desk.adapters.finder import FinderSettings
 from story_desk.adapters.metrics import StoryDeskMetrics
 from story_desk.adapters.repositories import SqlStoryDeskScope
 from story_desk.adapters.tables import SHARED
 from story_desk.adapters.vectors import CachedReadingVectors
+from story_desk.app.eval_sets import asked_with, headline_set, place_set, recorded_items, seed_items
 from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler
 from story_desk.app.placing import Placing
 from story_desk.app.store_eval import CountedModels, StoreNotEmpty, measure
@@ -104,16 +106,17 @@ class JudgementSettings(BaseSettings):
         return FinderSettings(embed_model=self.embed_model, limit=self.candidate_limit, max_distance=self.max_distance)
 
     def version(self) -> JudgeVersion:
-        """The judge version in force: the bundle in ``judge_bundle`` read with ``named=judge_version``, or the shipped
-        default (``sameness.files.default_bundle`` named ``DEFAULT_VERSION``). Raises ``primitives.errors.UnusableFile``
-        naming the directory and the ``BundleRefusal`` (kind, detail, and the computed fingerprint when there is one):
-        the start stops."""
-        if self.judge_bundle is None or self.judge_version is None:
-            return _version(
-                "the shipped default bundle", read_bundle(files.default_bundle(), named=files.DEFAULT_VERSION)
-            )
-        bundle = files.read_bundle_dir(self.judge_bundle)
-        return _version(str(self.judge_bundle), read_bundle(bundle, named=self.judge_version))
+        """``judge_version(judge_bundle, judge_version)``: the judge version in force."""
+        return judge_version(self.judge_bundle, self.judge_version)
+
+
+def judge_version(bundle: Path | None, named: VersionFingerprint | None) -> JudgeVersion:
+    """The bundle in ``bundle`` read with ``named``, or the shipped default (``sameness.files.default_bundle`` named
+    ``DEFAULT_VERSION``) without them. Raises ``primitives.errors.UnusableFile`` naming the directory and the
+    ``BundleRefusal`` (kind, detail, and the computed fingerprint when there is one): the start stops."""
+    if bundle is None or named is None:
+        return _version("the shipped default bundle", read_bundle(files.default_bundle(), named=files.DEFAULT_VERSION))
+    return _version(str(bundle), read_bundle(files.read_bundle_dir(bundle), named=named))
 
 
 def _version(where: str, read: Result[JudgeVersion, BundleRefusal]) -> JudgeVersion:
@@ -282,8 +285,8 @@ def bundle_fingerprint(directory: Path) -> str:
 
 # --- story-eval: the eval sets of Story desk's calls, run on candidate models ---------------------------------------
 
-EVAL_ENVIRONMENT: Final = "eval"
-"""The Langfuse environment of the candidates' traced calls: never the live one, whose judge rules would grade them."""
+DESK_TIME_LIMIT: Final = JudgementSettings.model_fields["model_timeout_seconds"].default
+"""Story desk's own limit for a model call: what ``story-eval`` grades as ``in_time`` unless told otherwise."""
 
 
 @final
@@ -306,42 +309,41 @@ class StoryEvalPlan:
     concurrency: int
 
 
-def story_eval(plan: StoryEvalPlan, *, project: LangfuseSettings, endpoint: JudgeEndpointSettings) -> str:
+def story_eval(
+    plan: StoryEvalPlan, *, project: LangfuseSettings, endpoint: JudgeEndpointSettings, version: JudgeVersion
+) -> str:
     """Make Story desk's eval sets in Langfuse when they do not exist yet (``app.eval_sets``), run every model of
-    ``plan`` on each as an experiment, and answer each set's table (``evals.picks.report``) with the experiments'
-    links. Every call goes through ``endpoint``: the candidates' and the judges'.
+    ``plan`` on each as an experiment, and answer each set's table (``evals.picks.report``), each run's link, and any
+    run that could not be graded whole. ``version``: the judge version the desk runs (``JudgementSettings.version``).
+    Every call goes through ``endpoint``: the candidates' and the judges'.
 
-    Raises ``ValueError`` when the live environment is :data:`EVAL_ENVIRONMENT`, and
-    ``evals.eval_sets.IncompleteRunError``."""
-    if project.tracing_environment == EVAL_ENVIRONMENT:
-        raise ValueError(f"the live traces' environment cannot be {EVAL_ENVIRONMENT!r}: the eval's calls go there")
-    import langfuse.openai  # noqa: F401 - the import makes each candidate's and judge's call traced
-    from langfuse import Langfuse
+    Raises ``ValueError`` when the live environment is where experiments are traced, and
+    ``evals.eval_sets.IncompleteSetError``."""
+    if project.tracing_environment == EXPERIMENT_ENVIRONMENT:
+        raise ValueError(f"the live traces' environment cannot be {EXPERIMENT_ENVIRONMENT!r}: experiments go there")
+    from langfuse import get_client
 
-    client = Langfuse(
-        base_url=str(project.host).rstrip("/"),
-        public_key=project.public_key,
-        secret_key=project.secret_key.get_secret_value(),
-        environment=EVAL_ENVIRONMENT,
+    traced = LangfuseProject(
+        host=str(project.host).rstrip("/"), public_key=project.public_key, secret_key=project.secret_key
     )
-    sets = EvalSets(client)
+    # The experiments' scores are written in the client's environment: never the live one.
+    shutdown = trace_openai(traced, environment=EXPERIMENT_ENVIRONMENT)
+    sets = EvalSets(get_client(public_key=project.public_key))
+    live = Project(get_client(public_key=project.public_key).api, environment=project.tracing_environment)
     place_prompt, headline_prompt = files.mechanics().place, _headline_prompt()
-    version = _version("the shipped default bundle", read_bundle(files.default_bundle(), named=files.DEFAULT_VERSION))
     rng = Random(plan.seed)  # noqa: S311 - a sample, not a secret
+    place, headline = place_set(place_prompt, version), headline_set(headline_prompt)
 
-    def recorded(observation: str) -> list[RecordedCall]:
-        return list(
-            sets.recorded(observation, environment=project.tracing_environment, since=plan.since, until=plan.until)
-        )
-
-    place, headline = place_set(place_prompt), headline_set(headline_prompt)
-    stocked = {
-        place.name: lambda: [
-            *recorded_items(recorded(PLACE), plan.recorded_places, rng, prefer_candidates=True),
-            *seed_items(files.seed_cases(), plan.seed_places_per_label, place_prompt, version),
-        ],
-        headline.name: lambda: recorded_items(recorded(HEADLINE), plan.headlines, rng, prefer_candidates=False),
-    }
+    def stock(spec: SetSpec) -> list[SetItem]:
+        calls = live.recorded(spec.observation, since=plan.since, until=plan.until)
+        if spec is place:
+            return [
+                *recorded_items(
+                    asked_with(calls, place_prompt, version), plan.recorded_places, rng, prefer_candidates=True
+                ),
+                *seed_items(files.seed_cases(), plan.seed_places_per_label, place_prompt, version),
+            ]
+        return recorded_items(asked_with(calls, headline_prompt), plan.headlines, rng, prefer_candidates=False)
 
     def opened(model: str) -> Callable[[], AbstractAsyncContextManager[ReplayPort]]:
         @asynccontextmanager
@@ -352,7 +354,8 @@ def story_eval(plan: StoryEvalPlan, *, project: LangfuseSettings, endpoint: Judg
                 judge_model=model,
                 embed_model=None,
                 timeout_seconds=plan.call_timeout,
-                tracing=None,
+                tracing=traced,
+                traced_elsewhere=True,
             )
             try:
                 yield adapter
@@ -365,7 +368,7 @@ def story_eval(plan: StoryEvalPlan, *, project: LangfuseSettings, endpoint: Judg
     started = SystemClock().now()
     try:
         for spec in (place, headline):
-            items = sets.items(spec) or sets.make(spec, stocked[spec.name]())
+            items = sets.items(spec) or sets.make(spec, stock(spec))
             runs = [
                 sets.run(
                     spec,
@@ -380,11 +383,15 @@ def story_eval(plan: StoryEvalPlan, *, project: LangfuseSettings, endpoint: Judg
                 for model in plan.models
             ]
             sources = Counter(str(item.metadata.get("source")) for item in items)
-            title = (
-                f'set "{spec.name}": {len(items)} items ({", ".join(f"{n} {s}" for s, n in sorted(sources.items()))})'
+            held = ", ".join(f"{count} {source}" for source, count in sorted(sources.items()))
+            outcomes = [run.outcome for run in runs if run.outcome is not None]
+            told.append(
+                picks.report(f'set "{spec.name}": {len(items)} items ({held})', plan.models, outcomes, spec.bars)
             )
-            told.append(picks.report(title, plan.models, [run.outcome for run in runs], spec.bars))
-            told += [f"  {run.outcome.model}: {run.url}" for run in runs if run.url]
+            for run in runs:
+                notes = [] if run.outcome is not None else ["not graded whole: left out of the table"]
+                notes += [f"{run.turned_away} calls turned away by the gateway, ungraded"] if run.turned_away else []
+                told.append(f"  {run.model}: {run.url or 'no link'}" + "".join(f"; {note}" for note in notes))
     finally:
-        client.shutdown()
-    return "\n\n".join(told)
+        shutdown()
+    return "\n".join(told)

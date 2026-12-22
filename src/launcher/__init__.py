@@ -226,16 +226,28 @@ def _parser() -> argparse.ArgumentParser:
     story_eval.add_argument(
         "--time-limit",
         type=_seconds,
-        default=30.0,
-        help="the desk's limit for a call, graded as in_time (default: %(default)s)",
+        help="the desk's limit for a call, graded as in_time (default: the desk's own, "
+        "STORY_DESK_MODEL_TIMEOUT_SECONDS's default)",
     )
+    story_eval.add_argument(
+        "--judge-bundle",
+        type=Path,
+        help="the judge version's bundle the desk runs (STORY_DESK_JUDGE_BUNDLE), with --judge-version; "
+        "the shipped default without them",
+    )
+    story_eval.add_argument("--judge-version", help="the fingerprint the desk names (STORY_DESK_JUDGE_VERSION)")
     story_eval.add_argument(
         "--call-timeout",
         type=_seconds,
         default=300.0,
         help="how long a call may take before it counts as unanswered (default: %(default)s)",
     )
-    story_eval.add_argument("--concurrency", type=_calls, default=4, help="calls sent at once (default: %(default)s)")
+    story_eval.add_argument(
+        "--concurrency",
+        type=_calls,
+        default=1,
+        help="calls sent at once (default: %(default)s, so in_time times one call at a time, as the desk sends them)",
+    )
     return parser
 
 
@@ -560,9 +572,10 @@ def _digest_eval(arguments: argparse.Namespace) -> int:
 def _story_eval(arguments: argparse.Namespace) -> int:
     """``story_desk.main.story_eval``: unusable settings named; a refused environment or an incomplete run in one
     line; exit 1."""
-    from evals.eval_sets import IncompleteRunError
+    from evals.eval_sets import IncompleteSetError
     from evals.settings import JudgeEndpointSettings, LangfuseSettings
-    from story_desk.main import StoryEvalPlan, story_eval
+    from sameness.version import VersionFingerprint
+    from story_desk.main import DESK_TIME_LIMIT, StoryEvalPlan, judge_version, story_eval
 
     try:
         project, endpoint = LangfuseSettings(), JudgeEndpointSettings()
@@ -571,6 +584,15 @@ def _story_eval(arguments: argparse.Namespace) -> int:
         return _fail(_unusable("story-eval", error, *read))
     if arguments.until <= arguments.since:
         return _fail("story-eval: --until must come after --from")
+    if (arguments.judge_bundle is None) != (arguments.judge_version is None):
+        return _fail("story-eval: --judge-bundle and --judge-version go together")
+    try:
+        version = judge_version(
+            arguments.judge_bundle,
+            None if arguments.judge_version is None else VersionFingerprint(arguments.judge_version),
+        )
+    except UnusableFile as error:
+        return _fail(f"story-eval cannot run: {error}")
     plan = StoryEvalPlan(
         models=arguments.models,
         judge_model=arguments.judge_model,
@@ -580,13 +602,13 @@ def _story_eval(arguments: argparse.Namespace) -> int:
         seed_places_per_label=arguments.seed_places,
         headlines=arguments.headlines,
         seed=arguments.seed,
-        time_limit=arguments.time_limit,
+        time_limit=arguments.time_limit or DESK_TIME_LIMIT,
         call_timeout=arguments.call_timeout,
         concurrency=arguments.concurrency,
     )
     try:
-        told = story_eval(plan, project=project, endpoint=endpoint)
-    except (ValueError, IncompleteRunError) as error:
+        told = story_eval(plan, project=project, endpoint=endpoint, version=version)
+    except (ValueError, IncompleteSetError) as error:
         return _fail(f"story-eval cannot run: {error}")
     print(told)
     return 0

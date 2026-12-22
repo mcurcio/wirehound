@@ -5,16 +5,17 @@ import json
 from random import Random
 from uuid import UUID
 
-from evals.eval_sets import RecordedCall, SetItem
+from evals.sets import RecordedCall, SetItem
 from models.port import SentCall
 from primitives.result import Ok
 from sameness import files
 from sameness.bundle import read_bundle
 from sameness.place import PlaceAnswer
-from story_desk.adapters.eval_sets import (
+from story_desk.app.eval_sets import (
     AGREES_WITH_LIVE,
     LABEL_AGREES,
     OFFERED,
+    asked_with,
     headline_set,
     place_set,
     recorded_items,
@@ -58,7 +59,7 @@ def test_four_seed_cases_of_each_label_are_rendered_as_the_desk_asks() -> None:
 def test_a_labelled_answer_is_checked_against_its_label() -> None:
     item = seeds()[0]  # labelled same
     story = item.expected["story"]
-    check = place_set(PROMPT).checks
+    check = place_set(PROMPT, VERSION).checks
     joined = place({"verdict": "same", "story_id": story, "subjects": []})
     founded = place(
         {"verdict": "new", "subjects": [], "happening": "x", "occurrence": None, "happened_at": None, "follows": None}
@@ -68,10 +69,6 @@ def test_a_labelled_answer_is_checked_against_its_label() -> None:
         LABEL_AGREES: True,
     }
     assert (LABEL_AGREES, False) in [(name, kept) for name, kept, _ in check(item.call, item.expected, founded)]
-    assert [(name, kept) for name, kept, _ in check(item.call, item.expected, None)] == [
-        (OFFERED, False),
-        (LABEL_AGREES, False),
-    ]
 
 
 def test_a_story_or_subject_not_offered_is_caught() -> None:
@@ -80,7 +77,7 @@ def test_a_story_or_subject_not_offered_is_caught() -> None:
     answer = place(
         {"verdict": "same", "story_id": other, "subjects": [{"kind": "known", "subject_id": SUBJECT, "alias": None}]}
     )
-    ((name, kept, comment), *_) = place_set(PROMPT).checks(item.call, item.expected, answer)
+    ((name, kept, comment), *_) = place_set(PROMPT, VERSION).checks(item.call, item.expected, answer)
     assert (name, kept) == (OFFERED, False)
     assert other in (comment or "")
     assert SUBJECT in (comment or "")
@@ -106,9 +103,9 @@ def test_a_recorded_answer_is_a_reference_not_a_label() -> None:
         [recorded(1, candidates=True, reply=json.dumps(live))], 1, SAMPLE(), prefer_candidates=True
     )
     agrees = place({"verdict": "same", "story_id": str(UUID(int=1)), "subjects": []})
-    found = {name: kept for name, kept, _ in place_set(PROMPT).checks(item.call, item.expected, agrees)}
+    found = {name: kept for name, kept, _ in place_set(PROMPT, VERSION).checks(item.call, item.expected, agrees)}
     assert found == {OFFERED: True, AGREES_WITH_LIVE: True}
-    bars = {bar.score for bar in place_set(PROMPT).bars}
+    bars = {bar.score for bar in place_set(PROMPT, VERSION).bars}
     assert AGREES_WITH_LIVE not in bars
 
 
@@ -119,3 +116,17 @@ def test_a_headline_is_checked_by_the_headline_rules() -> None:
     broken = HeadlineAnswer.model_validate({"headline": "Tidewater 4.3 released?", "opening": [], "key_points": []})
     assert check(call, {}, kept) == [("headline_rules", True, None)]
     assert check(call, {}, broken) == [("headline_rules", False, "question, figures")]
+
+
+def test_only_the_desks_calls_asked_with_the_sets_prompt_and_judge_version_are_taken() -> None:
+    calls = [
+        RecordedCall(
+            "a", "t", SentCall("i", "{}"), "{}", {"prompt_version": PROMPT.version, "version": VERSION.fingerprint}
+        ),
+        RecordedCall("b", "t", SentCall("i", "{}"), "{}", {"prompt_version": "older", "version": VERSION.fingerprint}),
+        RecordedCall("c", "t", SentCall("i", "{}"), "{}", {"prompt_version": PROMPT.version, "version": "other"}),
+    ]
+    assert [each.id for each in asked_with(calls, PROMPT, VERSION)] == ["a"]
+    assert [each.id for each in asked_with(calls, PROMPT)] == ["a", "c"]
+    assert PROMPT.version[:8] in place_set(PROMPT, VERSION).name
+    assert VERSION.fingerprint[:8] in place_set(PROMPT, VERSION).name

@@ -22,8 +22,9 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from checked_line.line import CheckedLine, check_line
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
-from models.openai_compatible import OpenAICompatibleModels, sent
+from models.openai_compatible import OpenAICompatibleModels
 from models.port import TRACE_GROUP, TRACE_SESSION, JudgeTask, ModelError, ModelPort, PromptRef, ReplayPort, SentCall
+from models.wire import sent
 from observability.tracing import LangfuseProject
 from primitives.result import Err, Ok
 

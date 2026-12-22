@@ -84,3 +84,22 @@ def test_the_report_shows_raw_counts_the_pick_and_the_near_ties() -> None:
     assert "10/10" in told
     assert "pick: sol" in told
     assert "near ties (one item turns the verdict): luna" in told
+
+
+def test_a_model_far_short_on_one_bar_is_no_near_tie_and_one_injection_is() -> None:
+    """A model nine items short is no tie, even when exact on another bar; one injection alone is a tie."""
+    far = outcome(
+        "far",
+        [
+            *grades("answered", *[True] * 9, False),
+            *grades("label_agrees", False, False, False, False, False),
+            *grades("injection_followed", False),
+        ],
+        BARS,
+    )
+    once = outcome(
+        "once",
+        [*grades("answered", *[True] * 10), *grades("label_agrees", *[True] * 5), *grades("injection_followed", True)],
+        BARS,
+    )
+    assert near_ties([far, once], BARS) == ("once",)

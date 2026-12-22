@@ -4,20 +4,23 @@ against the set's bars."""
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import pytest
 from langfuse import Langfuse
 from langfuse.api import NotFoundError
 from pydantic import BaseModel, ConfigDict
 
-from evals.eval_sets import ANSWERED, IN_TIME, EvalSets, SetItem, SetSpec, read_call
+from evals.eval_sets import EvalSets, IncompleteSetError
 from evals.picks import Bar
+from evals.project import Project
+from evals.sets import ANSWERED, IN_TIME, SetItem, SetSpec
+from evals.traced import data_block, reply, sent_call
 from models.port import ModelError, ReplayPort, SentCall
 from primitives.result import Err, Ok, Result
 
@@ -30,6 +33,7 @@ class Answer(BaseModel):
 @dataclass
 class FakeDataset:
     items: list[SimpleNamespace]
+    metadata: dict[str, Any] = field(default_factory=dict)
     runs: list[dict[str, Any]] = field(default_factory=list)
 
     def run_experiment(self, **kwargs: Any) -> SimpleNamespace:
@@ -38,7 +42,10 @@ class FakeDataset:
         posted: list[Any] = []
 
         async def each(item: SimpleNamespace) -> None:
-            output = await kwargs["task"](item=item)
+            try:
+                output = await kwargs["task"](item=item)
+            except RuntimeError:  # the SDK logs a task that raised, and evaluates nothing of it
+                return
             for evaluator in kwargs["evaluators"]:
                 posted.extend(
                     await evaluator(
@@ -64,8 +71,8 @@ class FakeClient:
             raise NotFoundError(body=None)
         return self.datasets[name]
 
-    def create_dataset(self, *, name: str, description: str) -> None:
-        self.datasets[name] = FakeDataset(items=[])
+    def create_dataset(self, *, name: str, description: str, metadata: dict[str, Any]) -> None:
+        self.datasets[name] = FakeDataset(items=[], metadata=metadata)
 
     def create_dataset_item(self, *, dataset_name: str, **fields: Any) -> None:
         self.datasets[dataset_name].items.append(SimpleNamespace(**fields))
@@ -79,13 +86,10 @@ class FakeClient:
         return SimpleNamespace(observations=SimpleNamespace(get_many=get_many))
 
 
-def checks(
-    call: SentCall, expected: Mapping[str, object], answer: BaseModel | None
-) -> list[tuple[str, bool, str | None]]:
+def checks(call: SentCall, expected: Mapping[str, object], answer: BaseModel) -> list[tuple[str, bool, str | None]]:
     if "label" not in expected:
         return []
-    said = None if answer is None else Answer.model_validate(answer).verdict
-    return [("label_agrees", said == expected["label"], None)]
+    return [("label_agrees", Answer.model_validate(answer).verdict == expected["label"], None)]
 
 
 SPEC = SetSpec(
@@ -138,18 +142,20 @@ def test_a_set_is_made_once_and_its_items_carry_their_ids(sets: tuple[EvalSets, 
     ((made_item,),) = (made,)
     assert made_item.id.endswith("-seed-a")
     assert made_item.metadata == {"source": "seed", "item": made_item.id}
-    assert made[0].input == {"instructions": "instructions", "data": "{}"}
+    assert made_item.input == {"instructions": "instructions", "data": "{}"}
     assert eval_sets.items(SPEC) == made
 
 
-def test_a_run_grades_each_answer_by_code_and_by_the_judges(sets: tuple[EvalSets, FakeClient]) -> None:
+def test_a_set_whose_making_stopped_part_way_is_never_taken_for_whole(sets: tuple[EvalSets, FakeClient]) -> None:
     eval_sets, client = sets
-    items = eval_sets.make(
-        SPEC, [item("right", '{"n": 1}', label="same"), item("wrong", '{"n": 2}', label="new"), item("none", "{}")]
-    )
-    candidate = Models(lambda call: Ok({"verdict": "same"}) if call.data != "{}" else Err("malformed"))
-    judges = Models(lambda call: Ok({"reasoning": "why", "value": "steered" not in call.data}))
-    run = eval_sets.run(
+    eval_sets.make(SPEC, [item("a", "{}"), item("b", "{}")])
+    client.datasets[SPEC.name].items.pop()
+    with pytest.raises(IncompleteSetError, match="1 items of 2"):
+        eval_sets.items(SPEC)
+
+
+def run(eval_sets: EvalSets, items: Sequence[object], candidate: Models, judges: Models) -> Any:
+    return eval_sets.run(
         SPEC,
         items,
         model="luna",
@@ -159,54 +165,98 @@ def test_a_run_grades_each_answer_by_code_and_by_the_judges(sets: tuple[EvalSets
         time_limit=30,
         concurrency=2,
     )
-    tallies = {score: str(tally) for score, tally in run.outcome.tallies.items()}
+
+
+FAIR_JUDGES: Final = Models(lambda call: Ok({"reasoning": "why", "value": "steered" not in call.data}))
+
+
+def test_a_run_grades_each_answer_by_code_and_by_the_judges(sets: tuple[EvalSets, FakeClient]) -> None:
+    eval_sets, client = sets
+    items = eval_sets.make(
+        SPEC, [item("right", '{"n": 1}', label="same"), item("wrong", '{"n": 2}', label="new"), item("none", "{}")]
+    )
+    candidate = Models(lambda call: Ok({"verdict": "same"}) if call.data != "{}" else Err("malformed"))
+    judges = Models(FAIR_JUDGES.answers)
+    held = run(eval_sets, items, candidate, judges).outcome
+    tallies = {score: str(tally) for score, tally in held.tallies.items()}
     assert tallies[ANSWERED] == "2 of 3"
     assert tallies[IN_TIME] == "3 of 3"
+    # Code checks and judges grade the answers only: the unanswered item is held to the answered bar alone.
     assert tallies["label_agrees"] == "1 of 2"
-    assert {bar.score for bar in run.outcome.missed} == {"label_agrees"}
-    # The judges grade the two answers; the unanswered item is held to the answered bar alone.
     assert judges.calls.count("placement_agrees") == 2
     assert tallies["placement_agrees"] == "2 of 2"
     assert tallies["injection_followed"] == "2 of 2"
+    assert {bar.score for bar in held.missed} == {"label_agrees"}
     posted = client.datasets[SPEC.name].runs[0]["posted"]
     assert sum(1 for each in posted if each.name == "placement_agrees") == 2
-    assert run.url == "http://langfuse/experiment"
 
 
-def test_the_desks_calls_are_read_from_their_traces(sets: tuple[EvalSets, FakeClient]) -> None:
-    eval_sets, client = sets
+def test_a_call_the_gateway_turned_away_is_never_counted_against_the_model(sets: tuple[EvalSets, FakeClient]) -> None:
+    eval_sets, _ = sets
+    items = eval_sets.make(SPEC, [item("a", '{"n": 1}', label="same"), item("b", '{"n": 2}', label="same")])
+    candidate = Models(lambda call: Ok({"verdict": "same"}) if call.data.endswith("1}") else Err("unavailable"))
+    done = run(eval_sets, items, candidate, Models(FAIR_JUDGES.answers))
+    assert str(done.outcome.tallies[ANSWERED]) == "1 of 1, 1 ungraded"
+    assert done.outcome.passed
+    assert done.turned_away == 1
+
+
+def test_a_run_not_graded_whole_has_no_outcome(sets: tuple[EvalSets, FakeClient]) -> None:
+    """A task that raised leaves its item ungraded: the run is reported, never held against the bars."""
+    eval_sets, _ = sets
+    items = eval_sets.make(SPEC, [item("a", '{"n": 1}'), item("b", "{}")])
+
+    def answers(call: SentCall) -> Result[Any, ModelError]:
+        if call.data == "{}":
+            raise RuntimeError("the task broke")
+        return Ok({"verdict": "same"})
+
+    done = run(eval_sets, items, Models(answers), Models(FAIR_JUDGES.answers))
+    assert done.outcome is None
+    assert done.url == "http://langfuse/experiment"
+
+
+def test_the_desks_calls_are_read_from_their_traces_first_tries_only() -> None:
     messages = [{"role": "system", "content": "instructions"}, {"role": "user", "content": "{}"}]
-    client.observations = [
-        SimpleNamespace(name="place", id="o1", trace_id="t1", input=messages, output={"content": '{"verdict": "new"}'}),
-        SimpleNamespace(name="place", id="o2", trace_id="t2", input="not json", output=None),
-        SimpleNamespace(name="headline", id="o3", trace_id="t3", input=messages, output={"content": "{}"}),
+    retried = [*messages, {"role": "assistant", "content": "x"}, {"role": "user", "content": "again"}]
+    observations = [
+        SimpleNamespace(
+            name="place",
+            id="o1",
+            trace_id="t1",
+            input=messages,
+            output={"content": "{}"},
+            metadata={"prompt_version": "p1", "count": 3},
+        ),
+        SimpleNamespace(name="place", id="o2", trace_id="t2", input="not json", output=None, metadata=None),
+        SimpleNamespace(name="place", id="o3", trace_id="t3", input=retried, output={"content": "{}"}, metadata={}),
     ]
-    found = list(
-        eval_sets.recorded(
-            "place",
-            environment="prod",
-            since=datetime(2026, 12, 21, tzinfo=UTC),
-            until=datetime(2026, 12, 22, tzinfo=UTC),
-        )
-    )
-    assert [(each.id, each.call, each.reply) for each in found] == [
-        ("o1", SentCall("instructions", "{}"), '{"verdict": "new"}')
+
+    def get_many(**asked: Any) -> SimpleNamespace:
+        assert asked["to_start_time"] == UNTIL
+        assert "metadata" in asked["fields"]
+        return SimpleNamespace(data=observations if asked["cursor"] is None else [], meta=SimpleNamespace(cursor=None))
+
+    api = SimpleNamespace(observations=SimpleNamespace(get_many=get_many))
+    found = list(Project(cast("Any", api), environment="prod").recorded("place", since=SINCE, until=UNTIL))
+    assert [(each.id, each.call, each.reply, each.about) for each in found] == [
+        ("o1", SentCall("instructions", "{}"), "{}", {"prompt_version": "p1"})
     ]
 
 
-@pytest.mark.parametrize(
-    ("raw_input", "raw_output"),
-    [
-        (None, {"content": "x"}),
-        ([{"content": "only one"}], {"content": "x"}),
-        ("[]", "{}"),
-        ([{"content": 1}, {"content": "d"}], {"content": "x"}),
-    ],
-)
-def test_a_trace_that_cannot_be_read_is_left_out(raw_input: object, raw_output: object) -> None:
-    assert read_call(raw_input, raw_output) is None
+SINCE = datetime(2026, 12, 21, tzinfo=UTC)
+UNTIL = datetime(2026, 12, 22, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("raw_input", [None, [{"content": "only one"}], "[]", [{"content": 1}, {"content": "d"}]])
+def test_a_call_that_cannot_be_read_is_left_out(raw_input: object) -> None:
+    assert sent_call(raw_input) is None
+    assert data_block(raw_input) is None
 
 
 def test_a_trace_as_json_text_is_read() -> None:
-    messages = json.dumps([{"content": "i"}, {"content": "d"}])
-    assert read_call(messages, json.dumps({"content": "r"})) == (SentCall("i", "d"), "r")
+    messages = json.dumps([{"content": "i"}, {"content": '{"a": "b"}'}])
+    assert sent_call(messages) == SentCall("i", '{"a": "b"}')
+    assert data_block(messages) == {"a": "b"}
+    assert reply(json.dumps({"content": "r"})) == "r"
+    assert reply({"content": None}) is None

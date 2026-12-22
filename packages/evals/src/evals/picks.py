@@ -95,19 +95,23 @@ def cheapest(order: Sequence[str], outcomes: Iterable[Outcome]) -> str | None:
 
 
 def near_ties(outcomes: Iterable[Outcome], bars: Sequence[Bar]) -> tuple[str, ...]:
-    """The models whose verdict one item would turn: one that meets a bar with no item to spare, or misses one by a
-    single item. The report calls these out, since a set this small cannot tell them apart. A bar every item must
-    keep (share 1.0) is left out: it holds no margin to measure."""
-    return tuple(
-        each.model
-        for each in outcomes
-        if any(
-            each.tallies[bar.score].graded
-            and each.tallies[bar.score].kept - needed(bar.share, each.tallies[bar.score].graded) in (0, -1)
+    """The models whose verdict one item would turn: one that passes with no item to spare on a bar (a bar every item
+    must keep is left out: every clean model would be on it), or one that fails only one bar, by one item. The report
+    calls these out, since a set this small cannot tell them apart."""
+    close = []
+    for each in outcomes:
+        margins = {
+            bar: each.tallies[bar.score].kept - needed(bar.share, each.tallies[bar.score].graded)
             for bar in bars
-            if bar.share < 1
-        )
-    )
+            if each.tallies[bar.score].graded
+        }
+        if each.passed:
+            tight = any(margin == 0 for bar, margin in margins.items() if bar.share < 1)
+        else:
+            tight = len(each.missed) == 1 and margins.get(each.missed[0]) == -1
+        if tight:
+            close.append(each.model)
+    return tuple(close)
 
 
 def needed(share: float, graded: int) -> int:

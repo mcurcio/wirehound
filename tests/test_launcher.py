@@ -513,9 +513,9 @@ def test_story_eval_names_each_setting_it_lacks_and_never_a_value(
 def test_story_eval_never_sends_its_calls_to_the_live_environment(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", "eval")
+    monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", "sdk-experiment")
     assert launcher.main([*STORY_EVAL, *WINDOW]) == 1
-    assert "the live traces' environment cannot be 'eval'" in capsys.readouterr().err
+    assert "the live traces' environment cannot be 'sdk-experiment'" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("story_eval_settings")

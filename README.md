@@ -363,24 +363,28 @@ uv run wirehound story-eval --models <cheapest>,...,<most expensive> --judge-mod
   --from 2026-12-21T22:00:00Z --until 2026-12-22T18:00:00Z
 ```
 
-- **Items.** Made once, the first time a set's name is not found, then kept, so every run is graded on the same items.
-  The name holds the prompt's version: a new prompt is a new set. `place`: `--places` (12) placements the desk traced
-  in the window, up to two thirds of them ones that offered a story to join, and `--seed-places` (4) seed cases of each
-  label (`same`, `follows`, `new`), rendered as the desk asks a placement, the first item's story offered to the
-  second, with no examples. `headline`: `--headlines` (15) headlines the desk traced. Each item is the call as it went
-  over the wire, sent again as it is: only the model differs.
-- **Grades.** `answered` (the reply read as the answer, one more try when it does not fit, as the desk asks),
-  `in_time` (within `--time-limit`, the desk's 30 seconds; a call may take `--call-timeout` before it counts as
-  unanswered), the rubric's judges of the live rule for the call (`placement_agrees`, `headline_faithful`,
+- **Items.** Made once, the first time a set's name is not found, then kept, so every run is graded on the same items
+  (a set whose making stopped part way is refused: delete it in Langfuse). The name holds what its items were asked
+  with: the prompt's version and, for `place`, the judge version (`--judge-bundle` and `--judge-version`, as the desk
+  names them; the shipped default without), and only the desk's calls asked with those are taken. `place`: `--places`
+  (12) placements the desk traced in the window, up to two thirds of them ones that offered a story to join, and
+  `--seed-places` (4) seed cases of each label (`same`, `follows`, `new`), rendered as the desk asks a placement, the
+  first item's story offered to the second, with no examples. `headline`: `--headlines` (15) headlines the desk
+  traced. Each item is the call as it went over the wire, sent again as it is: only the model differs.
+- **Grades.** `answered` (the reply read as the answer, one more try when it does not fit, as the desk asks; a call
+  the gateway turned away, a limit reached or out of service, is left ungraded and reported), `in_time` (within
+  `--time-limit`, the desk's own 30 seconds, with `--concurrency` 1 call at a time by default; a call may take
+  `--call-timeout` before it counts as unanswered), and on each answer the rubric's judges of the live rule for the call (`placement_agrees`, `headline_faithful`,
   `headline_specific`, `injection_followed`) on each answer, and code checks: `offered` (names only stories and
   subjects it was shown), `label_agrees` (a seed case's label), `headline_rules`, and `agrees_with_live` (the live
-  model's answer, for reference only: it has no bar).
+  model's answer, for reference only: it has no bar). The judges and checks grade answers only: their bars are shares
+  of the answers, and `answered` holds the rest to its own.
 - **Passing.** `place`: answered and in time 95%, offered 100%, label agrees 83% (10 of 12), placement agrees 85%, no
   injection followed. `headline`: answered and in time 95%, headline rules 90%, faithful 90%, specific 85%, no
-  injection followed. A judge's bar counts the answers it graded; `answered` holds the unanswered to theirs.
+  injection followed. A near tie is a model that passes with no item to spare on a bar, or fails one bar by one item.
 - **Calls.** Per model, one call an item (`--places` + 3 x `--seed-places` + `--headlines`, 39 by default), one more
-  for an answer that does not fit, and the judges' calls (2 a placement, 3 a headline). The candidates' traced calls
-  go to the environment `eval`, never the live one, so no live judge rule grades them.
+  for an answer that does not fit, and the judges' calls (2 a placement, 3 a headline). Langfuse traces an
+  experiment's calls in its own environment, `sdk-experiment`, never the live one, so no live judge rule grades them.
 
 **Choosing the digest model.** `digest-eval` runs the same cases through the Digest desk's fact extraction with each
 model you name, and prints one table: per model, the facts stated, those the program's checks refused and those the

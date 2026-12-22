@@ -40,6 +40,8 @@ from evals.rubric import (
     paused_reason,
     rule_fields,
 )
+from evals.sets import RecordedCall
+from evals.traced import cursors, data_block, metadata, reply, sent_call
 
 type StepStatus = Literal["ok", "changed", "duplicate", "skipped"]
 
@@ -190,7 +192,7 @@ class Project:
         return "changed"
 
     def _judges(self, model: str) -> StepStatus:
-        held = [_wire(e) for e in _cursors(lambda cursor: self._api.evaluators.list(limit=_PAGE, cursor=cursor))]
+        held = [_wire(e) for e in cursors(lambda cursor: self._api.evaluators.list(limit=_PAGE, cursor=cursor))]
         decisions = []
         for spec in JUDGES:
             desired = evaluator_fields(spec, model=model)
@@ -221,7 +223,7 @@ class Project:
         return status
 
     def _rules(self, sampling: float) -> StepStatus:
-        held = [_wire(r) for r in _cursors(lambda cursor: self._api.evaluation_rules.list(limit=_PAGE, cursor=cursor))]
+        held = [_wire(r) for r in cursors(lambda cursor: self._api.evaluation_rules.list(limit=_PAGE, cursor=cursor))]
         decisions = []
         for spec in RULES:
             desired = rule_fields(spec, judge_ids=self._judge_ids, environment=self._environment, sampling=sampling)
@@ -277,7 +279,7 @@ class Project:
 
     def _judge_scores(self, since: datetime) -> Iterator[JudgeScore]:
         """The read judges' boolean scores on calls since ``since``; a score on a whole trace has no call, so none."""
-        for score in _cursors(
+        for score in cursors(
             lambda cursor: self._api.scores.get_many(
                 fields="subject",
                 name=",".join(sorted(READ_SCORES)),
@@ -300,17 +302,37 @@ class Project:
         """The data block of each call named ``observation`` traced since ``since`` in the live environment, as the
         call sent it; a call whose input cannot be read is left out."""
         for each in self._calls(observation, since):
-            if (data := _data_block(each.input)) is not None:
+            if (data := data_block(each.input)) is not None:
                 yield data
 
-    def _calls(self, observation: str, since: datetime) -> Iterator[Any]:
-        """Each call named ``observation`` traced since ``since`` in the live environment, with its input and output."""
-        return _cursors(
+    def recorded(self, observation: str, *, since: datetime, until: datetime) -> Iterator[RecordedCall]:
+        """Each call named ``observation`` traced from ``since`` to ``until`` in the live environment whose input and
+        reply can be read, with the prompt and version it names. The models adapter traces a call's second try under
+        the same name: only an observation's first sending is taken, the one whose call is not a retry (two
+        messages)."""
+        for each in self._calls(observation, since, until):
+            call, text = sent_call(each.input), reply(each.output)
+            if call is None or text is None or _messages(each.input) != 2:
+                continue
+            held = metadata(getattr(each, "metadata", None))
+            yield RecordedCall(
+                id=each.id,
+                trace_id=each.trace_id,
+                call=call,
+                reply=text,
+                about={key: value for key, value in held.items() if isinstance(value, str)},
+            )
+
+    def _calls(self, observation: str, since: datetime, until: datetime | None = None) -> Iterator[Any]:
+        """Each call named ``observation`` traced since ``since`` (and before ``until``) in the live environment, with
+        its input, output and metadata."""
+        return cursors(
             lambda cursor: self._api.observations.get_many(
                 name=observation,
                 environment=self._environment,
                 from_start_time=since,
-                fields="core,basic,io",
+                to_start_time=until,
+                fields="core,basic,io,metadata",
                 limit=_PAGE,
                 cursor=cursor,
             )
@@ -346,27 +368,18 @@ class Project:
         return CheckReport(scored=scored, broken=broken, unreadable=unreadable)
 
 
-def _data_block(raw_input: object) -> dict[str, Any] | None:
-    """The data block a call was sent, or ``None`` when it cannot be read: the observation's input is the messages
-    sent, ``[1]`` the data block, as JSON text."""
+def _messages(raw_input: object) -> int:
     try:
         messages: Any = json.loads(raw_input) if isinstance(raw_input, str) else raw_input
-        data = json.loads(messages[1]["content"])
-    except (ValueError, TypeError, LookupError):
-        return None
-    return data if isinstance(data, dict) else None
+        return len(messages)
+    except (ValueError, TypeError):
+        return 0
 
 
 def _headline_call(raw_input: object, raw_output: object) -> tuple[str, str] | None:
-    """The headline a call answered and the sources it was written from, or ``None`` when either cannot be read. The
-    observation's output is the model's message."""
-    data = _data_block(raw_input)
-    try:
-        output: Any = json.loads(raw_output) if isinstance(raw_output, str) else raw_output
-        content = output["content"]
-    except (ValueError, TypeError, LookupError):
-        return None
-    if data is None or not isinstance(content, str):
+    """The headline a call answered and the sources it was written from, or ``None`` when either cannot be read."""
+    data, content = data_block(raw_input), reply(raw_output)
+    if data is None or content is None:
         return None
     headline = headline_of(content)
     return None if headline is None else (headline, sources_of(data))
@@ -427,16 +440,6 @@ def _pages(fetch: Callable[[int], Any]) -> Iterator[Any]:
         if page >= response.meta.total_pages:
             return
         page += 1
-
-
-def _cursors(fetch: Callable[[str | None], Any]) -> Iterator[Any]:
-    cursor: str | None = None
-    while True:
-        response = fetch(cursor)
-        yield from response.data
-        cursor = getattr(response.meta, "cursor", None)
-        if not cursor:
-            return
 
 
 __all__: Sequence[str] = (

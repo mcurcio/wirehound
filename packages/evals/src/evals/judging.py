@@ -4,6 +4,7 @@ judges, prompts and variables as the live rules (``rubric.RULES``), on its own k
 Langfuse puts each variable's value into the judge prompt in place of its ``{{variable}}`` and asks for the score as
 its output definition says; :func:`judge_call` does the same, so a judge grades a candidate as it grades a live call."""
 
+import re
 from collections.abc import Mapping
 from typing import Final, final
 
@@ -11,12 +12,14 @@ from pydantic import BaseModel, ConfigDict
 
 from checked_line.untrusted import UntrustedText
 from evals.rubric import JUDGES, RULES, SCORE_CONFIGS, RuleSpec, judge_variables
-from models.openai_compatible import sent
 from models.port import ReplayPort, SentCall
+from models.wire import sent
 from primitives.result import Err, Ok
 
 _JUDGE: Final = {judge.name: judge for judge in JUDGES}
 _TYPE: Final = {config.name: config.data_type for config in SCORE_CONFIGS}
+_VARIABLE: Final = re.compile(r"\{\{\s*([A-Za-z_]\w*)\s*\}\}")
+"""As Langfuse reads a judge prompt's variables (``rubric.judge_variables``)."""
 
 
 class BooleanVerdict(BaseModel):
@@ -48,9 +51,12 @@ def judge_call(judge: str, variables: Mapping[str, str]) -> SentCall:
     spec = _JUDGE.get(judge)
     if spec is None or _TYPE[judge] != "BOOLEAN":
         raise UnknownJudgeError(f"{judge!r} is not a boolean judge of the rubric")
-    text = spec.prompt_text()
-    for name in judge_variables(text):
-        text = text.replace("{{" + name + "}}", variables[name])
+    template = spec.prompt_text()
+    missing = judge_variables(template) - variables.keys()
+    if missing:
+        raise KeyError(", ".join(sorted(missing)))
+    # One pass: a value that holds a ``{{variable}}`` of its own (a source's text can) is never filled in.
+    text = _VARIABLE.sub(lambda found: variables[found.group(1)], template)
     instructions = f"Reasoning: {spec.reasoning_instructions}\nValue: {spec.value_instructions}"
     return SentCall(instructions=sent(instructions, {}, BooleanVerdict).instructions, data=text)
 

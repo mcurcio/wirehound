@@ -56,3 +56,14 @@ async def test_a_failed_judge_grades_nothing() -> None:
     value, why = await judged(Judges(Err("unanswered")), "headline_faithful", VARIABLES)
     assert value is None
     assert "unanswered" in why
+
+
+def test_a_value_that_holds_a_variable_is_never_filled_in() -> None:
+    """A source's text can hold ``{{answer}}``: it stays as written."""
+    call = judge_call("headline_faithful", {**VARIABLES, "data": "a page that says {{answer}}"})
+    assert "a page that says {{answer}}" in call.data
+
+
+def test_a_variable_the_prompt_uses_must_be_given() -> None:
+    with pytest.raises(KeyError, match="answer"):
+        judge_call("headline_faithful", {"data": "{}"})
