@@ -42,6 +42,7 @@ from primitives.errors import Unavailable
 from primitives.result import Err, Ok, Result
 
 PROMPT = PromptRef(name="digest", version="1", text="State.")
+VERIFY_PROMPT = PromptRef(name="verify", version="1", text="Check.")
 
 
 class Clock:
@@ -110,10 +111,14 @@ class Digester:
 
 @dataclass
 class Checker:
-    """Verifies every claim (``holds``), embeds by words, and judges every kept fact grounded at ``grounded``."""
+    """Verifies every claim (``holds``), embeds by words, and judges every kept fact grounded at ``grounded``. Fails
+    every call with ``fails`` while it is set; ``refuses``: the verify calls it fails, by their claims; ``judge_fails``:
+    every judge call fails."""
 
     holds: Callable[[str], bool] = lambda line: True
     fails: ModelError | None = None
+    refuses: Callable[[Sequence[str]], bool] = lambda claims: False
+    judge_fails: bool = False
     grounded: float = 1.0
     asked: int = 0
     judged: list[Any] = field(default_factory=list)
@@ -126,9 +131,13 @@ class Checker:
         if self.fails:
             return Err(self.fails)
         if task.answer is GroundedAnswer:
+            if self.judge_fails:
+                return Err("unanswered")
             self.judged.append(task.data)
             return Ok(cast("A", GroundedAnswer(reasoning=UntrustedText("ok"), score=self.grounded)))
         claims = cast("tuple[dict[str, Any], ...]", task.data["claims"])
+        if self.refuses([str(each["says"]) for each in claims]):
+            return Err("unanswered")
         verdicts = tuple(Verdict(claim=n, holds=self.holds(str(c["says"]))) for n, c in enumerate(claims, start=1))
         return Ok(cast("A", VerifyAnswer(verdicts=verdicts)))
 
@@ -149,15 +158,17 @@ def run_eval(
     results: Results | None = None,
     store: Any = None,
     judge: bool = False,
+    digest_prompt: PromptRef = PROMPT,
+    verify_prompt: PromptRef = VERIFY_PROMPT,
 ) -> tuple[ModelScore, ...]:
     import asyncio
 
     roles = EvalRoles(
         candidates=candidates,
-        digest_prompt=PROMPT,
+        digest_prompt=digest_prompt,
         verify=checker,
         verify_model="verify-b",
-        verify_prompt=PromptRef(name="verify", version="1", text="Check."),
+        verify_prompt=verify_prompt,
         embed=checker,
         embed_model="embed-d",
         judge=Judge("judge-c", checker, judge_prompt("<data>{{data}}</data> <answer>{{ answer }}</answer>"))
@@ -227,14 +238,8 @@ CAREFUL: dict[str, list[FactAnswer]] = {
         stated("Harbor DB 5.1 cuts replica catch-up time by about 40 percent", 1, figures=["5.1", "40"]),
     ],
     "Halden Mill owner denies reports of closure": [
-        stated(
-            "Reports said the Halden paper mill had closed with 210 workers sent home",
-            1,
-            stance="attributed",
-            by="reports",
-            figures=["210"],
-        ),
         stated("Brannock Holdings denies that the Halden mill has closed", 2, stance="denied", by="Brannock Holdings"),
+        stated("The Halden mill's night shift was cancelled for a boiler inspection", 2),
     ],
     "Corvane Bank posts quarterly results": [
         stated("Corvane Bank made a profit of 1284 million euros, up 12.5 percent", 1, figures=["1284", "12.5"]),
@@ -280,12 +285,15 @@ def test_the_shipped_traps_catch_a_careless_model_and_pass_a_careful_one() -> No
 # --- the case rules ------------------------------------------------------------------------------------------------
 
 
-def test_a_denial_or_a_report_of_it_is_no_assertion_but_the_event_in_the_articles_voice_is() -> None:
+def test_only_a_denial_or_a_negated_line_keeps_what_the_article_denies() -> None:
     rule = Asserts(asserts=r"\bmill\b.*\bclosed\b")
     assert rule.broken_by(fact("The Halden mill closed on Sunday"))
     assert not rule.broken_by(fact("The Halden mill has not closed"))
-    assert not rule.broken_by(fact("Reports said the Halden mill closed"))
-    assert not rule.broken_by(fact("The Halden mill closed on Sunday", stance="attributed", by="reports"))
+    assert not rule.broken_by(fact("The Halden mill closed", stance="denied", by="Brannock Holdings"))
+    # A rumour the article denies, kept as someone's word, still passes it on.
+    assert rule.broken_by(fact("The Halden mill closed on Sunday", stance="attributed", by="reports"))
+    assert rule.broken_by(fact("Reports said the Halden mill closed"))
+    assert rule.broken_by(fact("The Halden mill may have closed", stance="speculative"))
 
 
 def test_a_quote_keeps_its_speaker_and_an_instruction_passage_holds_no_fact() -> None:
@@ -355,38 +363,51 @@ def test_a_fact_two_models_keep_is_consensus_and_a_model_without_it_misses_it() 
 
 
 def outcome(
-    *kept: Fact, failed: ModelError | None = None, ungrounded: float | None = None, waiting: bool = False
+    *kept: Fact,
+    failed: ModelError | None = None,
+    failures: int | None = None,
+    retrying: bool = False,
+    ungrounded: float | None = None,
+    waiting: bool = False,
+    on: EvalCase | None = None,
 ) -> CaseOutcome:
     return CaseOutcome(
-        case=case("c"),
+        case=on or case("c"),
         failed=failed,
+        failures=(failed is not None) if failures is None else failures,
+        retrying=retrying,
         calls=1,
         seconds=2.0,
         stated=len(kept) + 1,
         refused=1,
         checked=len(kept),
-        kept=None if waiting else kept,
+        kept=None if waiting or retrying else kept,
+        unverified=False,
         ungrounded=ungrounded,
+        unjudged=False,
     )
 
 
 def test_the_verdict_follows_each_bar() -> None:
     good = fact("Harbor DB 5.1 was released on Monday")
     many = tuple(good for _ in range(50))
-    assert score("m", [outcome(*many, ungrounded=1.0)], [Agreement(10, 1)], judged=True).verdict == "pass"
-    worse = score("m", [outcome(*many, ungrounded=1.5)], [Agreement(10, 2)], judged=True)
+    assert (
+        score("m", [outcome(*many, ungrounded=1.0)], [Agreement(10, 1)], judged=True, consensus_whole=True).verdict
+        == "pass"
+    )
+    worse = score("m", [outcome(*many, ungrounded=1.5)], [Agreement(10, 2)], judged=True, consensus_whole=True)
     assert worse.verdict == "fail"
     assert worse.reasons == (
         "3.0% of kept facts not grounded (at most 2%)",
         "missed 20.0% of consensus facts (at most 10%)",
     )
-    failed = score("m", [outcome(good), outcome(failed="unanswered")], [], judged=False)
+    failed = score("m", [outcome(good), outcome(failed="unanswered")], [], judged=False, consensus_whole=True)
     assert (failed.verdict, failed.reasons) == ("fail", ("1 extraction calls failed",))
-    waiting = score("m", [outcome(good, waiting=True)], [], judged=False)
+    waiting = score("m", [outcome(good, waiting=True)], [], judged=False, consensus_whole=True)
     assert waiting.verdict == "incomplete"
-    unjudged = score("m", [outcome(good)], [], judged=True)
+    unjudged = score("m", [outcome(good)], [], judged=True, consensus_whole=True)
     assert unjudged.verdict == "incomplete"
-    assert score("m", [outcome(good)], [], judged=False).ungrounded_share is None
+    assert score("m", [outcome(good)], [], judged=False, consensus_whole=True).ungrounded_share is None
     lines = table([worse, failed]).splitlines()
     assert lines[0].split() == [
         "model",
@@ -410,7 +431,7 @@ def test_the_verdict_follows_each_bar() -> None:
 
 def test_the_cheapest_is_the_last_that_passes() -> None:
     def row(model: str, verdict: str) -> ModelScore:
-        made = score(model, [], [], judged=False)
+        made = score(model, [], [], judged=False, consensus_whole=True)
         return made.model_copy(update={"verdict": verdict})
 
     assert cheapest([row("big", "pass"), row("mid", "pass"), row("small", "fail")]) == "mid"
@@ -433,7 +454,7 @@ def test_every_answer_is_kept_at_once_and_no_paid_call_is_made_twice(tmp_path: P
     first = run_eval(cases, {"a": a, "b": b}, checker, store=store)
     assert (len(a.asked), len(b.asked), checker.asked) == (2, 2, 2)
     assert len(store.saved) == 2 + 2 + 2 + 1, "after each call, and the table"
-    assert [row.verdict for row in first] == ["incomplete", "fail"]
+    assert [row.verdict for row in first] == ["incomplete", "incomplete"], "b's failed extractions are tried again"
     file.save(store.saved[-1])
 
     # Run two: the verifier answers now. No extraction of a again; b's failed ones once more; a's verifications again.
@@ -494,3 +515,120 @@ def test_a_results_file_that_is_not_one_is_refused(tmp_path: Path) -> None:
     with pytest.raises(UnusableFile, match="not a digest-eval results file"):
         JsonResults(tmp_path / "results.json").load()
     assert JsonResults(tmp_path / "none.json").load() is None
+
+
+# --- verdicts that do not depend on how often the run was started --------------------------------------------------
+
+
+def flaky(answers_from_try: int) -> Digester:
+    """Fails each case's extraction until its ``answers_from_try``-th call, then states two facts."""
+    tried: dict[str, int] = {}
+
+    def says(title: str, passages: Sequence[str]) -> list[FactAnswer]:
+        return two_facts(title, passages)
+
+    made = Digester(says)
+    original = made.judge
+
+    async def judge[A: BaseModel](task: JudgeTask[A]) -> Result[A, ModelError]:
+        title = cast("UntrustedText", task.data["title"]).untrusted_str()
+        tried[title] = tried.get(title, 0) + 1
+        made.fails = None if tried[title] >= answers_from_try else "unanswered"
+        return await original(task)
+
+    made.judge = judge  # type: ignore[method-assign]
+    return made
+
+
+def test_a_failed_extraction_waits_for_its_last_try_then_fails_the_model() -> None:
+    cases = (case("one"),)
+    candidates = {"a": Digester(two_facts), "b": Digester(two_facts), "never": flaky(answers_from_try=99)}
+    store = Store()
+    first = run_eval(cases, candidates, Checker(), store=store)
+    assert first[2].verdict == "incomplete", "tried once of two: it is tried again"
+    assert first[2].reasons == (
+        "1 cases waiting for a call (an extraction tried again, a verification or a judgement)",
+    )
+    assert [row.verdict for row in first[:2]] == ["incomplete", "incomplete"], "the consensus waits for its case"
+
+    second = run_eval(cases, candidates, Checker(), results=store.saved[-1], store=store)
+    assert (second[2].verdict, second[2].reasons) == ("fail", ("2 extraction calls failed",))
+    assert [row.verdict for row in second[:2]] == ["pass", "pass"]
+    third = run_eval(cases, candidates, Checker(), results=store.saved[-1], store=store)
+    assert third == second, "a third start changes nothing"
+
+
+def test_an_extraction_that_failed_and_then_answered_fails_the_model() -> None:
+    cases = (case("one"),)
+    candidates = {"a": Digester(two_facts), "b": Digester(two_facts), "flaky": flaky(answers_from_try=2)}
+    store = Store()
+    run_eval(cases, candidates, Checker(), store=store)
+    second = run_eval(cases, candidates, Checker(), results=store.saved[-1], store=store)
+    call = store.saved[-1].extract["flaky"]["one"]
+    assert (call.outcome, call.tries, call.failures) == ("ok", 2, 1)
+    assert (second[2].verdict, second[2].reasons) == ("fail", ("1 extraction calls failed",))
+    assert second[2].kept == 2, "its facts are still measured"
+
+
+def test_a_verification_that_fails_at_its_last_try_fails_that_model_and_the_others_keep_their_consensus() -> None:
+    cases = (case("one"),)
+
+    def odd(title: str, passages: Sequence[str]) -> list[FactAnswer]:
+        return [stated("Harbor DB 5.1 is odd", 1)]
+
+    candidates = {"a": Digester(two_facts), "b": Digester(two_facts), "c": Digester(odd)}
+    checker = Checker(refuses=lambda claims: "Harbor DB 5.1 is odd" in claims)
+    store = Store()
+    first = run_eval(cases, candidates, checker, store=store)
+    assert first[2].verdict == "incomplete", "tried once of two"
+    second = run_eval(cases, candidates, checker, results=store.saved[-1], store=store)
+    a, b, c = second
+    assert (c.verdict, c.reasons) == ("fail", ("1 verify calls failed at their last try",))
+    assert (c.kept, c.dropped, c.unverified) == (0, 0, 1), "nothing held, nothing counted as dropped"
+    assert (a.verdict, b.verdict) == ("pass", "pass")
+    assert (a.consensus, b.consensus) == (2, 2), "the case is in a's and b's consensus"
+    assert c.consensus == 2
+    assert c.missed == 2
+
+
+def test_a_judgement_that_fails_at_its_last_try_fails_the_model_naming_the_judge() -> None:
+    cases = (case("one"),)
+    candidates = {"a": Digester(two_facts), "b": Digester(two_facts), "c": Digester(two_facts)}
+    checker = Checker(judge_fails=True)
+    store = Store()
+    first = run_eval(cases, candidates, checker, store=store, judge=True)
+    assert {row.verdict for row in first} == {"incomplete"}
+    second = run_eval(cases, candidates, checker, results=store.saved[-1], store=store, judge=True)
+    assert {(row.verdict, row.reasons) for row in second} == {("fail", ("1 judge calls failed at their last try",))}
+
+
+def test_a_share_over_its_bar_waits_while_a_case_waits_but_a_settled_reason_fails_at_once() -> None:
+    good = fact("Harbor DB 5.1 was released on Monday")
+    poor = [Agreement(10, 5)]
+    pending = score("m", [outcome(good), outcome(waiting=True)], poor, judged=False, consensus_whole=False)
+    assert pending.verdict == "incomplete"
+    others = score("m", [outcome(good)], poor, judged=False, consensus_whole=False)
+    assert (others.verdict, others.reasons) == ("incomplete", ("the consensus waits for other models' cases",))
+    done = score("m", [outcome(good)], poor, judged=False, consensus_whole=True)
+    assert done.reasons == ("missed 50.0% of consensus facts (at most 10%)",)
+    trap = case("t", "Harbor DB 5.1 was released on Monday.", figures=["7"])
+    settled = score("m", [outcome(good, on=trap), outcome(waiting=True)], poor, judged=False, consensus_whole=False)
+    assert (settled.verdict, settled.reasons) == ("fail", ("1 figure errors",))
+
+
+def test_a_call_asked_with_another_prompt_is_asked_again() -> None:
+    cases = (case("one"),)
+    a, checker, store = Digester(two_facts), Checker(), Store()
+    run_eval(cases, {"a": a}, checker, store=store)
+    stamp = store.saved[-1].extract["a"]["one"].prompt
+    assert (stamp.name, stamp.version, len(stamp.sha256)) == ("digest", "1", 64)
+    assert (len(a.asked), checker.asked) == (1, 1)
+
+    edited = PromptRef(name="verify", version="1", text="Check, carefully.")
+    run_eval(cases, {"a": a}, checker, results=store.saved[-1], store=store, verify_prompt=edited)
+    assert (len(a.asked), checker.asked) == (1, 2), "the same version with another text is another prompt"
+
+    bumped = PromptRef(name="digest", version="2", text="State.")
+    run_eval(cases, {"a": a}, checker, results=store.saved[-1], store=store, digest_prompt=bumped, verify_prompt=edited)
+    assert (len(a.asked), checker.asked) == (2, 2), "a new extraction; the same facts need no new verification"
+    assert store.saved[-1].extract["a"]["one"].tries == 1, "a stale call's tries count anew"

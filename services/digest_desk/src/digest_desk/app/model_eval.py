@@ -9,9 +9,11 @@ kept in the results file as soon as it comes, so that no paid call is made twice
 4. **Score** (``app.eval_scores``): the kept facts of all models are embedded, case by case, for the consensus; each
    line's vector is kept too.
 
-A call already kept is never made again, unless it failed and was tried only once: then once more, on the next run. A
-verification or judgement is kept for the facts it was asked about and by the model that answered it: when either
-changes (a new verify model, a program check that now drops another fact), it is asked again. An ``unavailable``
+A call already kept is never made again, unless it failed and was tried fewer than :data:`TRIES` times: then once more,
+on the next run. A call is kept with the prompt it was asked with (its name, version and the sha256 of its text): when
+the prompt changes, the call is stale and asked again, its tries counted anew. A verification or judgement is kept for
+the facts it was asked about and by the model that answered it too: when either changes (a new verify model, a program
+check that now drops another fact), it is asked again. An ``unavailable``
 answer (the endpoint answers nobody now, a rate limit among them) is not kept: the run stops, and the next one goes on
 from where it stopped. Half a measurement would look like a result."""
 
@@ -19,7 +21,8 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal, Protocol, final
+from hashlib import sha256
+from typing import Final, Literal, Protocol, Self, TypedDict, final
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -60,35 +63,56 @@ class GroundedAnswer(BaseModel):
     """The share of the facts that are grounded."""
 
 
-class ExtractCall(BaseModel):
+class PromptStamp(BaseModel):
+    """The prompt a call was asked with: a call asked with another is stale."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    name: str
+    version: str
+    sha256: str
+    """Of its text, UTF-8: an edit that keeps the version is a change too."""
+
+    @classmethod
+    def of(cls, prompt: PromptRef) -> Self:
+        return cls(name=prompt.name, version=prompt.version, sha256=sha256(prompt.text.encode()).hexdigest())
+
+
+class Call(BaseModel):
+    """One kept call, as far as its tries went."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    prompt: PromptStamp
     outcome: Outcome
+    """Of its last try."""
     tries: int
+    """Over all runs, since it was last stale."""
+    failures: int
+    """Of those tries, the ones that failed: a call that failed and then answered keeps its failure."""
     seconds: float
+    """Of its last try."""
+
+    @property
+    def settled(self) -> bool:
+        """It answered, or failed at its last try: it is never made again while it is fresh."""
+        return self.outcome == "ok" or self.tries >= TRIES
+
+
+class ExtractCall(Call):
     answer: DigestAnswer | None
 
 
-class VerifyCall(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
+class VerifyCall(Call):
     by: str
     claims: tuple[str, ...]
     """The lines it was asked about, in order."""
-    outcome: Outcome
-    tries: int
-    seconds: float
     answer: VerifyAnswer | None
 
 
-class JudgeCall(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
+class JudgeCall(Call):
     by: str
     claims: tuple[str, ...]
-    outcome: Outcome
-    tries: int
-    seconds: float
     answer: GroundedAnswer | None
 
 
@@ -181,9 +205,8 @@ class ModelEval:
     # --- the stages ----------------------------------------------------------------------------------------------
 
     async def _extract(self, model: str, case: EvalCase) -> None:
-        held = self._results.extract.setdefault(model, {})
-        before = held.get(case.id)
-        if not _due(before, fresh=True):
+        before = self._extract_call(model, case)
+        if before is not None and before.settled:
             return
         task = digest_task(
             self._roles.digest_prompt,
@@ -193,10 +216,8 @@ class ModelEval:
             about={"item": case.id},
         )
         answered, seconds = await self._timed(model, self._roles.candidates[model], task)
-        held[case.id] = ExtractCall(
-            outcome=_outcome(answered),
-            tries=_tries(before, fresh=True),
-            seconds=seconds,
+        self._results.extract.setdefault(model, {})[case.id] = ExtractCall(
+            **_tried(self._roles.digest_prompt, before, answered, seconds),
             answer=answered.value if isinstance(answered, Ok) else None,
         )
         self._store.save(self._results)
@@ -205,33 +226,25 @@ class ModelEval:
         checked = self._checked(model, case)
         if not checked:
             return
-        claims = _lines(checked)
-        held = self._results.verify.setdefault(model, {})
-        before = held.get(case.id)
-        fresh = before is not None and (before.by, before.claims) == (self._roles.verify_model, claims)
-        if not _due(before, fresh=fresh):
+        before = self._verify_call(model, case, checked)
+        if before is not None and before.settled:
             return
         task = verify_task(self._roles.verify_prompt, checked, case.chunk(), {"item": case.id})
         answered, seconds = await self._timed(self._roles.verify_model, self._roles.verify, task)
-        held[case.id] = VerifyCall(
+        self._results.verify.setdefault(model, {})[case.id] = VerifyCall(
+            **_tried(self._roles.verify_prompt, before, answered, seconds),
             by=self._roles.verify_model,
-            claims=claims,
-            outcome=_outcome(answered),
-            tries=_tries(before, fresh=fresh),
-            seconds=seconds,
+            claims=_lines(checked),
             answer=answered.value if isinstance(answered, Ok) else None,
         )
         self._store.save(self._results)
 
     async def _judge(self, judge: Judge, model: str, case: EvalCase) -> None:
-        kept = self._kept(model, case)
+        kept = self._outcome(model, case).kept
         if not kept:
             return
-        claims = _lines(kept)
-        held = self._results.judge.setdefault(model, {})
-        before = held.get(case.id)
-        fresh = before is not None and (before.by, before.claims) == (judge.model, claims)
-        if not _due(before, fresh=fresh):
+        before = self._judge_call(judge, model, case, kept)
+        if before is not None and before.settled:
             return
         task = JudgeTask(
             prompt=judge.prompt,
@@ -243,12 +256,10 @@ class ModelEval:
             about={"item": case.id},
         )
         answered, seconds = await self._timed(judge.model, judge.port, task)
-        held[case.id] = JudgeCall(
+        self._results.judge.setdefault(model, {})[case.id] = JudgeCall(
+            **_tried(judge.prompt, before, answered, seconds),
             by=judge.model,
-            claims=claims,
-            outcome=_outcome(answered),
-            tries=_tries(before, fresh=fresh),
-            seconds=seconds,
+            claims=_lines(kept),
             answer=answered.value if isinstance(answered, Ok) else None,
         )
         self._store.save(self._results)
@@ -258,68 +269,107 @@ class ModelEval:
             model: [self._outcome(model, case) for case in self._results.cases] for model in self._roles.candidates
         }
         agreements: dict[str, list[Agreement]] = {model: [] for model in self._roles.candidates}
+        whole = True
         for number in range(len(self._results.cases)):
             kept = {model: outcomes[model][number].kept for model in self._roles.candidates}
-            if any(facts is None for facts in kept.values()) or sum(bool(facts) for facts in kept.values()) < 2:
-                continue  # a case still waiting is scored once it is done; with one model keeping facts, none agree
+            if any(facts is None for facts in kept.values()):
+                whole = False  # scored once it is done
+                continue
+            if sum(bool(facts) for facts in kept.values()) < 2:
+                continue  # with one model keeping facts, none agree
             facts = {model: facts or () for model, facts in kept.items()}
             vectors = await self._vectors(facts)
             for model, part in agreement(vectors).items():
                 agreements[model].append(part)
         return tuple(
-            score(model, outcomes[model], agreements[model], judged=self._roles.judge is not None)
+            score(
+                model,
+                outcomes[model],
+                agreements[model],
+                judged=self._roles.judge is not None,
+                consensus_whole=whole,
+            )
             for model in self._roles.candidates
         )
 
     # --- reading the kept calls ----------------------------------------------------------------------------------
 
-    def _checked(self, model: str, case: EvalCase) -> tuple[Fact, ...]:
-        """The model's stated facts of ``case`` that pass the program's checks; none when its extraction failed."""
+    def _extract_call(self, model: str, case: EvalCase) -> ExtractCall | None:
+        """The kept extraction, unless there is none or it is stale (another prompt)."""
         call = self._results.extract.get(model, {}).get(case.id)
+        return call if call is not None and call.prompt == PromptStamp.of(self._roles.digest_prompt) else None
+
+    def _verify_call(self, model: str, case: EvalCase, checked: Sequence[Fact]) -> VerifyCall | None:
+        """The kept verification, unless there is none or it is stale (another prompt, model or facts)."""
+        call = self._results.verify.get(model, {}).get(case.id)
+        fresh = (PromptStamp.of(self._roles.verify_prompt), self._roles.verify_model, _lines(checked))
+        return call if call is not None and (call.prompt, call.by, call.claims) == fresh else None
+
+    def _judge_call(self, judge: Judge, model: str, case: EvalCase, kept: Sequence[Fact]) -> JudgeCall | None:
+        """The kept judgement, unless there is none or it is stale (another prompt, model or facts)."""
+        call = self._results.judge.get(model, {}).get(case.id)
+        fresh = (PromptStamp.of(judge.prompt), judge.model, _lines(kept))
+        return call if call is not None and (call.prompt, call.by, call.claims) == fresh else None
+
+    def _checked(self, model: str, case: EvalCase) -> tuple[Fact, ...]:
+        """The model's stated facts of ``case`` that pass the program's checks; none when its extraction failed or
+        has not answered yet."""
+        call = self._extract_call(model, case)
         if call is None or call.answer is None:
             return ()
         return stated_facts(call.answer, case.chunk(), rules=_RULES, lang=None).kept
 
-    def _kept(self, model: str, case: EvalCase) -> tuple[Fact, ...] | None:
-        """The checked facts the verifier held; ``None`` while they wait for a verification that answered."""
-        checked = self._checked(model, case)
-        if not checked:
-            return ()
-        call = self._results.verify.get(model, {}).get(case.id)
-        if call is None or call.answer is None or (call.by, call.claims) != (self._roles.verify_model, _lines(checked)):
-            return None
-        return held_facts(call.answer, checked)
-
     def _outcome(self, model: str, case: EvalCase) -> CaseOutcome:
-        call = self._results.extract.get(model, {}).get(case.id)
+        call = self._extract_call(model, case)
         stated = (
             stated_facts(call.answer, case.chunk(), rules=_RULES, lang=None)
             if call is not None and call.answer is not None
             else None
         )
-        kept = self._kept(model, case)
+        retrying = call is not None and not call.settled
+        kept, unverified = (None, False) if call is None or retrying else self._verified(model, case)
+        ungrounded, unjudged = self._graded(model, case, kept)
         return CaseOutcome(
             case=case,
             failed=None if call is None or call.outcome == "ok" else call.outcome,
+            failures=0 if call is None else call.failures,
+            retrying=retrying,
             calls=0 if call is None else call.tries,
             seconds=0.0 if call is None else call.seconds,
             stated=0 if call is None or call.answer is None else len(call.answer.facts),
             refused=0 if stated is None else len(stated.refused),
             checked=0 if stated is None else len(stated.kept),
             kept=kept,
-            ungrounded=self._ungrounded(model, case, kept),
+            unverified=unverified,
+            ungrounded=ungrounded,
+            unjudged=unjudged,
         )
 
-    def _ungrounded(self, model: str, case: EvalCase, kept: tuple[Fact, ...] | None) -> float | None:
+    def _verified(self, model: str, case: EvalCase) -> tuple[tuple[Fact, ...] | None, bool]:
+        """The checked facts the verifier held (``None`` while they wait for it), and whether it failed at its last
+        try (then none is held)."""
+        checked = self._checked(model, case)
+        if not checked:
+            return (), False
+        call = self._verify_call(model, case, checked)
+        if call is None or (call.answer is None and not call.settled):
+            return None, False
+        if call.answer is None:
+            return (), True
+        return held_facts(call.answer, checked), False
+
+    def _graded(self, model: str, case: EvalCase, kept: tuple[Fact, ...] | None) -> tuple[float | None, bool]:
+        """How many kept facts the judge found not grounded (``None`` when not judged), and whether it failed at its
+        last try."""
         judge = self._roles.judge
         if judge is None or kept is None:
-            return None
+            return None, False
         if not kept:
-            return 0.0
-        call = self._results.judge.get(model, {}).get(case.id)
-        if call is None or call.answer is None or (call.by, call.claims) != (judge.model, _lines(kept)):
-            return None
-        return (1 - call.answer.score) * len(kept)
+            return 0.0, False
+        call = self._judge_call(judge, model, case, kept)
+        if call is None or call.answer is None:
+            return None, call is not None and call.settled
+        return (1 - call.answer.score) * len(kept), False
 
     # --- calls -----------------------------------------------------------------------------------------------------
 
@@ -353,14 +403,24 @@ class ModelEval:
         return {model: tuple(held[line] for line in _lines(facts)) for model, facts in kept.items()}
 
 
-def _due(call: ExtractCall | VerifyCall | JudgeCall | None, *, fresh: bool) -> bool:
-    """Whether a call is to be made: none kept, one kept for other facts or another model, or a failed one tried
-    fewer than :data:`TRIES` times."""
-    return call is None or not fresh or (call.outcome != "ok" and call.tries < TRIES)
+class _Tried(TypedDict):
+    prompt: PromptStamp
+    outcome: Outcome
+    tries: int
+    failures: int
+    seconds: float
 
 
-def _tries(before: ExtractCall | VerifyCall | JudgeCall | None, *, fresh: bool) -> int:
-    return before.tries + 1 if before is not None and fresh else 1
+def _tried(prompt: PromptRef, before: Call | None, answered: Result[object, ModelError], seconds: float) -> _Tried:
+    """A call's fields after one more try; ``before``: the fresh call kept, if any."""
+    outcome = _outcome(answered)
+    return {
+        "prompt": PromptStamp.of(prompt),
+        "outcome": outcome,
+        "tries": (0 if before is None else before.tries) + 1,
+        "failures": (0 if before is None else before.failures) + (outcome != "ok"),
+        "seconds": seconds,
+    }
 
 
 def _outcome(answered: Result[object, ModelError]) -> Outcome:

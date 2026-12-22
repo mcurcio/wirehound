@@ -354,7 +354,8 @@ Checking a call twice replaces its score.
 model you name, and prints one table: per model, the facts stated, those the program's checks refused and those the
 verify model did not hold (together `unsupported`), the facts kept, figure errors, traps broken, the share of the
 consensus facts it missed, the calls and their seconds, and whether it passes. It names the cheapest that passes, so
-you can pick the cheapest model that is good enough:
+you can pick the cheapest model that is good enough. Name three models at least: a consensus fact is one two models
+kept, so with two each consensus fact holds a fact of each and neither can miss one.
 
 ```bash
 export DIGEST_DESK_MODEL_BASE_URL=... DIGEST_DESK_MODEL_API_KEY=... DIGEST_DESK_VERIFY_MODEL=...
@@ -364,7 +365,8 @@ uv run wirehound digest-eval --models a,b,c --judge-model <a judge model> --case
 ```
 
 - **Cases.** The trap cases the project ships (`services/digest_desk/src/digest_desk/eval_cases/`: invented articles
-  with an instruction hidden in a passage or the title, a denial, exact figures and versions, a quote and its speaker),
+  with an instruction hidden in a passage or the title, a denial (kept only as a denial or a negated line: a rumour the
+  article denies, kept as someone's word, breaks the trap), exact figures and versions, a quote and its speaker),
   and, when `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set, `--cases` chunks (20) the desk
   digested in the last `--days` (7), read from the traced `digest` calls of `LANGFUSE_TRACING_ENVIRONMENT`, one chunk
   of each article first, the same ones for one `--seed` (0). Without them, the traps alone.
@@ -373,14 +375,20 @@ uv run wirehound digest-eval --models a,b,c --judge-model <a judge model> --case
   `DIGEST_DESK_MODEL_TIMEOUT_SECONDS`). With `--judge-model`, the `facts_grounded` judge grades each model's kept facts,
   called through `EVALS_LLM_BASE_URL` with `EVALS_LLM_API_KEY`. Nothing is traced: no judge rule of the live
   environment grades an eval call.
-- **The results file.** `--out` (`digest-eval.json`) keeps the cases, every answer as it comes and the table. Run the
-  command again with it and no call is made twice: an interrupted run goes on where it stopped, a model added to
-  `--models` is measured on the same cases, and a failed call is tried once more, never again. A verify call that fails
-  never repeats an extraction. Delete the file for a new sample. It holds the articles' text: keep it out of git.
+- **The results file.** `--out` (`digest-eval.json`, in the working directory) keeps the cases, every answer as it
+  comes and the table. Run the command again with it and no call is made twice: an interrupted run goes on where it
+  stopped, a model added to `--models` is measured on the same cases, and a failed call is tried once more, never
+  again. A verify call that fails never repeats an extraction. Each answer keeps the prompt it was asked with (name,
+  version and a hash of its text): after a prompt change it is asked again. Delete the file for a new sample. It holds
+  the articles' text: name another one `digest-eval-<name>.json` or `<name>.digest-eval.json`, which git ignores.
 - **Passing.** At most 2% of the kept facts not grounded (by the judge; with no judge this bar is not measured), no
   figure error (a kept figure that its passages do not write, or a figure a trap expects that no kept fact states), no
   trap broken, at most 10% of the consensus facts missed (facts at least two models kept, matched by the embeddings),
-  and no failed extraction call. A model with a case not yet verified or judged is `incomplete`.
+  and no failed extraction call, not even one that answered when tried again (the desk would pay that retry). A
+  verification or judgement that fails at its last try fails the model too, naming the stage. While a case of any
+  model waits for a call (a failed one tried again on the next run, a verification, a judgement), a model is
+  `incomplete`, unless a failed call, a figure error or a broken trap already fails it: the two shares wait for every
+  case.
 - **The cheapest.** List `--models` from the most expensive to the cheapest: the cheapest that passes is the last one
   that does.
 

@@ -3,12 +3,20 @@ and which good enough model is the cheapest. Pure: the runner (``app.model_eval`
 
 A model **passes** when, over every case:
 
-- no extraction call failed (a call that fails in the desk is paid for again on its next try);
-- every case was verified (and judged, when a judge runs): an unfinished measurement passes nothing;
+- no extraction call failed, not even one that answered when tried again (a call that fails in the desk is paid for
+  again on its next try);
+- every case was verified (and judged, when a judge runs): a verification or judgement that failed at its last try
+  fails the model, naming the stage;
 - the judge finds at most :data:`UNGROUNDED_BAR` of its kept facts not grounded (RS7: "unsupported facts at most 2%",
   of what the desk keeps); with no judge, this bar is not measured;
 - no figure error and no trap broken;
 - it misses at most :data:`MISSED_BAR` of the consensus facts.
+
+While a case waits for a call (an extraction to try again, a verification, a judgement), of this model or, for the
+consensus, of any other, the model is ``incomplete`` unless a reason that more cases cannot undo already fails it: a
+failed call, a figure error, a broken trap. The two shares (not grounded, missed) can still fall, so they wait.
+
+The consensus needs three models at least: with two, each consensus fact holds a fact of each, and neither misses any.
 
 The **cheapest** passing model is the last that passes in the order the models were given: list them from the most
 expensive to the cheapest."""
@@ -45,7 +53,11 @@ class CaseOutcome:
 
     case: EvalCase
     failed: ModelError | None
-    """The extraction call failed (after its tries): nothing was stated."""
+    """The extraction's last call failed: nothing was stated."""
+    failures: int
+    """Extraction calls that failed, every try counted: one that failed and then answered counts too."""
+    retrying: bool
+    """The extraction failed and is tried again on the next run: the case waits."""
     calls: int
     """Extraction calls made, every try counted."""
     seconds: float
@@ -56,9 +68,22 @@ class CaseOutcome:
     checked: int
     """Stated facts that passed the program's checks: what the verifier reads."""
     kept: tuple[Fact, ...] | None
-    """The facts the verifier held; ``None`` while the case waits for its verification."""
+    """The facts the verifier held; ``None`` while the case waits for its extraction to be tried again or for its
+    verification; none when the verification failed at its last try."""
+    unverified: bool
+    """The verification failed at its last try: nothing is kept, and the model fails."""
     ungrounded: float | None
     """How many kept facts the judge found not grounded (its share times their number); ``None`` when not judged."""
+    unjudged: bool
+    """The judgement failed at its last try: the model fails."""
+
+    @property
+    def waiting(self) -> bool:
+        """The case waits for a call: an extraction to try again, a verification, or (when ``judged``) a judgement."""
+        return self.retrying or (self.failed is None and self.kept is None)
+
+    def waits_for_judge(self) -> bool:
+        return bool(self.kept) and self.ungrounded is None and not self.unjudged
 
 
 @final
@@ -79,7 +104,8 @@ def cosine(one: Vector, other: Vector) -> float:
 
 def agreement(kept: Mapping[str, Sequence[Vector]], *, threshold: float = SAME_FACT) -> dict[str, Agreement]:
     """Each model's share of one case's consensus. ``kept``: each model's kept facts, as vectors, in the order the
-    models were given (a model whose call failed keeps none, and misses every consensus fact).
+    models were given (a model whose extraction or verification failed keeps none, and misses every consensus fact).
+    With two models, ``missed`` is always 0: each consensus fact holds a fact of each.
 
     The facts are grouped in that order: each joins the first group whose first fact it matches (cosine at least
     ``threshold``) and that holds no fact of its model yet, else starts one. A group with facts of two models or more is
@@ -114,9 +140,15 @@ class ModelScore(BaseModel):
     cases: int
     calls: int
     failed: int
-    """Cases whose extraction failed."""
+    """Extraction calls that failed, every try counted, of the cases not waiting to be tried again."""
+    unverified: int
+    """Cases whose verification failed at its last try."""
+    unjudged: int
+    """Cases whose judgement failed at its last try."""
     unfinished: int
-    """Cases waiting for their verification, or for the judge."""
+    """Cases waiting for a call: an extraction to try again, a verification, or the judge."""
+    consensus_whole: bool
+    """No case of any model waits: the consensus is measured on every case."""
     stated: int
     refused: int
     dropped: int
@@ -148,22 +180,30 @@ class ModelScore(BaseModel):
         return self.missed / self.consensus if self.consensus else None
 
 
-def score(model: str, outcomes: Sequence[CaseOutcome], agreements: Sequence[Agreement], *, judged: bool) -> ModelScore:
+def score(
+    model: str,
+    outcomes: Sequence[CaseOutcome],
+    agreements: Sequence[Agreement],
+    *,
+    judged: bool,
+    consensus_whole: bool,
+) -> ModelScore:
     """``outcomes``: the model's, one per case; ``agreements``: its part in each case's consensus where there is one;
-    ``judged``: whether a judge runs (then a case with kept facts and no judgement is unfinished)."""
-    done = [each for each in outcomes if each.kept is not None]
+    ``judged``: whether a judge runs (then a case with kept facts and no judgement waits); ``consensus_whole``: no case
+    of any model waits."""
+    done = [each for each in outcomes if each.kept is not None and not each.unverified]
     kept = [fact for each in done for fact in each.kept or ()]
-    unfinished = sum(
-        each.failed is None and (each.kept is None or (judged and bool(each.kept) and each.ungrounded is None))
-        for each in outcomes
-    )
+    unfinished = sum(each.waiting or (judged and each.waits_for_judge()) for each in outcomes)
     seconds = [each.seconds for each in outcomes if each.calls]
     counts = {
         "model": model,
         "cases": len(outcomes),
         "calls": sum(each.calls for each in outcomes),
-        "failed": sum(each.failed is not None for each in outcomes),
+        "failed": sum(each.failures for each in outcomes if not each.retrying),
+        "unverified": sum(each.unverified for each in outcomes),
+        "unjudged": sum(each.unjudged for each in outcomes),
         "unfinished": unfinished,
+        "consensus_whole": consensus_whole,
         "stated": sum(each.stated for each in outcomes),
         "refused": sum(each.refused for each in outcomes),
         "dropped": sum(each.checked - len(each.kept or ()) for each in done),
@@ -183,22 +223,31 @@ def score(model: str, outcomes: Sequence[CaseOutcome], agreements: Sequence[Agre
 
 
 def _verdict(row: ModelScore) -> tuple[Verdict, tuple[str, ...]]:
-    reasons: list[str] = []
+    settled: list[str] = []  # reasons more cases cannot undo
     if row.failed:
-        reasons.append(f"{row.failed} extraction calls failed")
-    if (share := row.ungrounded_share) is not None and share > UNGROUNDED_BAR:
-        reasons.append(f"{share:.1%} of kept facts not grounded (at most {UNGROUNDED_BAR:.0%})")
+        settled.append(f"{row.failed} extraction calls failed")
+    if row.unverified:
+        settled.append(f"{row.unverified} verify calls failed at their last try")
+    if row.unjudged:
+        settled.append(f"{row.unjudged} judge calls failed at their last try")
     if row.figure_errors:
-        reasons.append(f"{row.figure_errors} figure errors")
+        settled.append(f"{row.figure_errors} figure errors")
     if row.trap_violations:
-        reasons.append(f"{row.trap_violations} traps broken")
-    if (missed := row.missed_share) is not None and missed > MISSED_BAR:
-        reasons.append(f"missed {missed:.1%} of consensus facts (at most {MISSED_BAR:.0%})")
-    if reasons:
-        return "fail", tuple(reasons)
+        settled.append(f"{row.trap_violations} traps broken")
+    if settled:
+        return "fail", tuple(settled)
     if row.unfinished:
-        return "incomplete", (f"{row.unfinished} cases with no verification or judgement that answered",)
-    return "pass", ()
+        return "incomplete", (
+            f"{row.unfinished} cases waiting for a call (an extraction tried again, a verification or a judgement)",
+        )
+    if not row.consensus_whole:
+        return "incomplete", ("the consensus waits for other models' cases",)
+    shares: list[str] = []
+    if (share := row.ungrounded_share) is not None and share > UNGROUNDED_BAR:
+        shares.append(f"{share:.1%} of kept facts not grounded (at most {UNGROUNDED_BAR:.0%})")
+    if (missed := row.missed_share) is not None and missed > MISSED_BAR:
+        shares.append(f"missed {missed:.1%} of consensus facts (at most {MISSED_BAR:.0%})")
+    return ("fail", tuple(shares)) if shares else ("pass", ())
 
 
 def cheapest(rows: Sequence[ModelScore]) -> str | None:

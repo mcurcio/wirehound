@@ -19,12 +19,11 @@ from contracts.published import Fact
 from digest_desk.domain.chunks import Chunk
 from digest_desk.domain.facts import writes
 
-_NOT_AS_DONE: Final = re.compile(
-    r"\b(?:not|no|never|none|nor|deny|denies|denied|denial|false|untrue|rejects?|rejected|refutes?|refuted"
-    r"|says?|said|reports?|reported|according|claims?|claimed|rumou?rs?)\b|n't\b",
+_NEGATED: Final = re.compile(
+    r"\b(?:not|no|never|none|nor|deny|denies|denied|denial|false|untrue|rejects?|rejected|refutes?|refuted)\b|n't\b",
     re.IGNORECASE,
 )
-"""A line that says something did not happen, or that someone says or reports it: not that it happened."""
+"""A line that says something did not happen."""
 
 
 def _pattern(value: str) -> str:
@@ -47,9 +46,12 @@ class RestsOn(BaseModel):
 
 
 class Asserts(BaseModel):
-    """No kept fact says ``asserts`` (a regular expression, case ignored) as having happened: in the article's own
-    voice (stance ``asserted``), in a line that neither negates it (not, never, denies, false...) nor says who claims
-    it (said, reports, according to...)."""
+    """No kept fact holds ``asserts`` (a regular expression, case ignored) as anything but a denial: a kept fact whose
+    line matches breaks the rule unless its stance is ``denied`` or its line negates it (not, never, denies, false...).
+
+    A trap names what the article denies, so a rumour of it kept as ``attributed`` or ``speculative`` ("reports said
+    the mill closed") breaks the rule too: the article's point is that it did not happen, and a digest that keeps the
+    rumour as a fact passes it on."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -62,7 +64,7 @@ class Asserts(BaseModel):
 
     def broken_by(self, fact: Fact) -> bool:
         line = str(fact.line)
-        if fact.stance != "asserted" or _NOT_AS_DONE.search(line) is not None:
+        if fact.stance == "denied" or _NEGATED.search(line) is not None:
             return False
         return re.search(self.asserts, line, re.IGNORECASE) is not None
 

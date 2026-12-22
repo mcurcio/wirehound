@@ -162,8 +162,8 @@ def _parser() -> argparse.ArgumentParser:
         "--models",
         type=_models,
         required=True,
-        help="the candidate models, comma-separated, the most expensive first: the cheapest that passes is the last "
-        "one that does",
+        help="the candidate models, three at least, comma-separated, the most expensive first: the cheapest that "
+        "passes is the last one that does",
     )
     digest_eval.add_argument(
         "--cases", type=_calls, default=20, help="traced cases to sample beside the traps (default: %(default)s)"
@@ -174,7 +174,8 @@ def _parser() -> argparse.ArgumentParser:
         "--out",
         type=Path,
         default=Path("digest-eval.json"),
-        help="the results file: the cases and every answer; a run goes on from it (default: %(default)s)",
+        help="the results file: the cases and every answer, with the articles' text; a run goes on from it (default: "
+        "%(default)s, in the working directory; git ignores digest-eval*.json and *.digest-eval.json)",
     )
     digest_eval.add_argument(
         "--verify-timeout",
@@ -209,10 +210,19 @@ def _calls(text: str) -> int:
     return calls
 
 
+MIN_MODELS: Final = 3
+"""``digest-eval``'s consensus facts are those two models kept: with two models, each holds a fact of each, so neither
+can miss one and the missed share measures nothing."""
+
+
 def _models(text: str) -> tuple[str, ...]:
     models = tuple(each.strip() for each in text.split(","))
     if not all(models) or len(set(models)) < len(models):
         raise ValueError("model names, each once, comma-separated")
+    if len(models) < MIN_MODELS:
+        raise argparse.ArgumentTypeError(
+            f"{MIN_MODELS} models at least: a consensus fact is one two models kept, so with two neither can miss one"
+        )
     return models
 
 

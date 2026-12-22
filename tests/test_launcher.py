@@ -427,16 +427,16 @@ def test_digest_eval_compares_the_models_on_the_traps_and_never_asks_twice(
 ) -> None:
     out = tmp_path / "eval.json"
     monkeypatch.setenv("DIGEST_DESK_MODEL_BASE_URL", stub_url)
-    assert launcher.main(["digest-eval", "--models", "big,small", "--out", str(out)]) == 0
+    assert launcher.main(["digest-eval", "--models", "big,mid,small", "--out", str(out)]) == 0
     said = capsys.readouterr().out.splitlines()
     assert said[0] == f"5 cases (5 traps, 0 traced), verify verify-1, embeddings embed-1, judge none; answers in {out}"
     assert said[1].split()[0] == "model"
-    assert [line.split()[0] for line in said[2:4]] == ["big", "small"]
+    assert [line.split()[0] for line in said[2:5]] == ["big", "mid", "small"]
     assert said[-1] == "no model passes", "the stub states each passage's first words: it misses the traps' figures"
 
     # Every answer is in the file: a second run asks nobody, and tells the same.
     monkeypatch.setenv("DIGEST_DESK_MODEL_BASE_URL", "http://127.0.0.1:9/v1")
-    assert launcher.main(["digest-eval", "--models", "big,small", "--out", str(out)]) == 0
+    assert launcher.main(["digest-eval", "--models", "big,mid,small", "--out", str(out)]) == 0
     again = capsys.readouterr().out.splitlines()
     assert again == [f"the cases of {out}: delete it for a new sample", *said]
 
@@ -447,7 +447,7 @@ def test_digest_eval_names_each_setting_it_lacks_and_never_a_value(
 ) -> None:
     for name in ("DIGEST_DESK_VERIFY_MODEL", "DIGEST_EVAL_EMBED_MODEL"):
         monkeypatch.delenv(name)
-    assert launcher.main(["digest-eval", "--models", "a"]) == 1
+    assert launcher.main(["digest-eval", "--models", "a,b,c"]) == 1
     said = capsys.readouterr().err
     assert said.startswith("digest-eval cannot start:\n")
     assert all(f"\n  {name}: " in said for name in ("DIGEST_DESK_VERIFY_MODEL", "DIGEST_EVAL_EMBED_MODEL"))
@@ -455,17 +455,26 @@ def test_digest_eval_names_each_setting_it_lacks_and_never_a_value(
 
     for setting, value in DIGEST_EVAL_SETTINGS.items():
         monkeypatch.setenv(setting, value)
-    assert launcher.main(["digest-eval", "--models", "a", "--judge-model", "judge-1"]) == 1
+    assert launcher.main(["digest-eval", "--models", "a,b,c", "--judge-model", "judge-1"]) == 1
     said = capsys.readouterr().err
     assert all(f"\n  {name}: " in said for name in ("EVALS_LLM_BASE_URL", "EVALS_LLM_API_KEY"))
 
     monkeypatch.setenv("LANGFUSE_HOST", "http://langfuse.example")
-    assert launcher.main(["digest-eval", "--models", "a"]) == 1
+    assert launcher.main(["digest-eval", "--models", "a,b,c"]) == 1
     said = capsys.readouterr().err
     assert all(name in said for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"))
 
 
-@pytest.mark.parametrize("models", ["a,,b", "a,a", ""])
+@pytest.mark.parametrize("models", ["a,,b,c", "a,a,b", ""])
 def test_digest_eval_needs_each_model_once(models: str) -> None:
     with pytest.raises(SystemExit):
         launcher.main(["digest-eval", "--models", models])
+
+
+@pytest.mark.parametrize("models", ["a", "a,b"])
+def test_digest_eval_needs_three_models_and_says_why(models: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        launcher.main(["digest-eval", "--models", models])
+    said = capsys.readouterr().err
+    assert "3 models at least" in said
+    assert "with two neither can miss one" in said

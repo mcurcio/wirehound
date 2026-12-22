@@ -54,7 +54,12 @@ it comes, so a rerun makes no paid call twice: one extraction per model and case
 configured verify model's entailment with its own long timeout (a verify failure never repeats an extraction), the
 `facts_grounded` judge on the kept facts when a judge model is named, then the scores. A model passes at most 2% of
 kept facts not grounded (the judge), 0 figure errors, 0 traps broken, at most 10% of the consensus facts missed, and
-no failed extraction; the cheapest passing is the last in the order given (most expensive first).
+no failed extraction (one that answered on its retry counts: the desk pays that retry); a verification or judgement
+that fails at its last try fails the model. It needs three models at least: with two, each consensus fact holds a fact
+of each, so the missed share is always 0. While any case waits for a call the verdict is `incomplete`, unless a
+failure that more cases cannot undo (a failed call, a figure error, a broken trap) already fails it. A saved answer
+keeps its prompt's name, version and text hash, and is asked again when they change. The cheapest passing is the last
+in the order given (most expensive first).
 
 Of "Evals in CI ... and nightly", it covers the measure, run by hand:
 
