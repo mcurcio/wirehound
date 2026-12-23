@@ -1,6 +1,7 @@
-"""What each tool does, over the two ports. The one rule of its own: ``profile_set`` stores a profile only when the
-caller names exactly the gated changes the write makes (IN2, D3), so a tool gate that matches that argument sees what a
-person approves."""
+"""What each tool does, over the two ports. The one rule of its own (IN2, D3): a write with a gated change goes
+through ``profile_set_gated`` alone, and only when the caller names exactly the changes it makes. ``profile_set``
+refuses such a write. An install's tool gate then needs no argument rule: it asks a person before every
+``profile_set_gated`` call, and that call carries what the person approves."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,10 +27,24 @@ MAX_LIMIT: Final = 100
 @final
 @dataclass(frozen=True, slots=True)
 class ChangesDiffer:
-    """``profile_set`` named other changes than the write makes: nothing is stored."""
+    """``profile_set_gated`` named other changes than the write makes: nothing is stored."""
 
     named: tuple[ProfileChange, ...]
     made: tuple[ProfileChange, ...]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class NeedsApproval:
+    """``profile_set`` was asked for a write that makes gated changes: nothing is stored."""
+
+    made: tuple[ProfileChange, ...]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class NothingGated:
+    """``profile_set_gated`` was asked for a write that makes no gated change: nothing is stored."""
 
 
 class AuthorTools:
@@ -53,14 +68,26 @@ class AuthorTools:
     async def profile_preview(self, draft: ProfileDraft) -> ProfileWritten | Conflict:
         return await self._desk.write(draft, dry_run=True)
 
-    async def profile_set(
-        self, draft: ProfileDraft, changes: Sequence[ProfileChange]
-    ) -> ProfileWritten | Conflict | ChangesDiffer:
-        """A dry run first: the write is made only when ``changes`` are its changes. ``based_on`` fixes the version
-        both calls replace, so the second makes the changes the first answered, or is refused 409."""
+    async def profile_set(self, draft: ProfileDraft) -> ProfileWritten | Conflict | NeedsApproval:
+        """A dry run first: the write is made only when it makes no gated change. ``based_on`` fixes the version both
+        calls replace, so the second makes the changes the first answered, or is refused 409."""
         preview = await self._desk.write(draft, dry_run=True)
         if isinstance(preview, Conflict):
             return preview
+        if preview.changes:
+            return NeedsApproval(made=preview.changes)
+        return await self._desk.write(draft, dry_run=False)
+
+    async def profile_set_gated(
+        self, draft: ProfileDraft, changes: Sequence[ProfileChange]
+    ) -> ProfileWritten | Conflict | ChangesDiffer | NothingGated:
+        """As :meth:`profile_set`, for a write with gated changes: made only when ``changes`` are its changes, each
+        named once, so the call a person approved is the write that is made."""
+        preview = await self._desk.write(draft, dry_run=True)
+        if isinstance(preview, Conflict):
+            return preview
+        if not preview.changes and not changes:
+            return NothingGated()
         if sorted(set(changes)) != sorted(preview.changes) or len(set(changes)) != len(changes):
             return ChangesDiffer(named=tuple(changes), made=preview.changes)
         return await self._desk.write(draft, dry_run=False)

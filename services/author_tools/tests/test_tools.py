@@ -1,4 +1,5 @@
-"""Author tools against IN2's green criteria: a ``profile_set`` naming other changes stores nothing (1), each tool's
+"""Author tools against IN2's green criteria: a write with a gated change goes only through ``profile_set_gated``, and
+one naming other changes stores nothing (1), each tool's
 result is a published model (2), and the only secrets are its logins and its callers' token (3)."""
 
 from collections.abc import Sequence
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
 
 from author_tools.adapters.server import server
-from author_tools.app.tools import AuthorTools, ChangesDiffer
+from author_tools.app.tools import AuthorTools, ChangesDiffer, NeedsApproval, NothingGated
 from author_tools.main import MCP_PATH, AuthorToolsSettings, create_app
 from author_tools.ports import Conflict
 from checked_line.line import CheckedLine, check_line
@@ -122,11 +123,37 @@ def held() -> Fakes:
     return Fakes(profile=Profile(version=1, interests=(ROBOTS,), keep_at=0.5, volume=5))
 
 
-async def test_profile_set_naming_other_changes_stores_nothing() -> None:  # criterion 1
+async def test_profile_set_stores_a_write_with_no_gated_change() -> None:
     fakes = held()
-    refused = await tools(fakes).profile_set(draft(mutes=(FOOTBALL,)), [])
+    done = await tools(fakes).profile_set(draft(keep_at=0.6))
+    assert isinstance(done, ProfileWritten)
+    assert [dry for _, dry in fakes.writes] == [True, False]
+
+
+async def test_profile_set_refuses_a_gated_change_and_stores_nothing() -> None:  # criterion 1
+    fakes = held()
+    assert await tools(fakes).profile_set(draft(mutes=(FOOTBALL,))) == NeedsApproval(made=("mute-added",))
+    assert [dry for _, dry in fakes.writes] == [True]
+    assert fakes.profile is not None
+    assert fakes.profile.version == 1
+
+
+async def test_profile_set_gated_naming_other_changes_stores_nothing() -> None:  # criterion 1
+    fakes = held()
+    refused = await tools(fakes).profile_set_gated(draft(mutes=(FOOTBALL,)), [])
     assert refused == ChangesDiffer(named=(), made=("mute-added",))
     assert [dry for _, dry in fakes.writes] == [True]
+    assert fakes.profile is not None
+    assert fakes.profile.version == 1
+
+
+async def test_profile_set_gated_refuses_a_write_with_no_gated_change() -> None:
+    """Else a gated call could carry an ungated write, and a person be asked about nothing."""
+    fakes = held()
+    assert await tools(fakes).profile_set_gated(draft(keep_at=0.6), []) == NothingGated()
+    assert await tools(fakes).profile_set_gated(draft(keep_at=0.6), ["mute-added"]) == ChangesDiffer(
+        named=("mute-added",), made=()
+    )
     assert fakes.profile is not None
     assert fakes.profile.version == 1
 
@@ -136,18 +163,19 @@ async def test_profile_set_naming_other_changes_stores_nothing() -> None:  # cri
     [(["mute-added"], True), (["mute-added", "mute-added"], False), (["mute-added", "volume-changed"], False)],
     ids=["same", "repeated", "more"],
 )
-async def test_profile_set_stores_only_with_exactly_the_changes_it_makes(
+async def test_profile_set_gated_stores_only_with_exactly_the_changes_it_makes(
     named: Sequence[ProfileChange], stored: bool
 ) -> None:
     fakes = held()
-    done = await tools(fakes).profile_set(draft(mutes=(FOOTBALL,)), named)
+    done = await tools(fakes).profile_set_gated(draft(mutes=(FOOTBALL,)), named)
     assert isinstance(done, ProfileWritten) is stored
     assert fakes.profile is not None
     assert fakes.profile.version == (2 if stored else 1)
 
 
 async def test_profile_set_on_an_old_version_is_a_conflict() -> None:
-    assert await tools(held()).profile_set(draft(based_on=None), []) == Conflict(1)
+    assert await tools(held()).profile_set(draft(based_on=None)) == Conflict(1)
+    assert await tools(held()).profile_set_gated(draft(based_on=None), []) == Conflict(1)
 
 
 async def test_stories_list_refuses_both_places_and_a_limit_past_its_bound() -> None:
@@ -173,10 +201,14 @@ async def test_every_tool_is_listed_with_its_schemas() -> None:
         "profile_get",
         "profile_preview",
         "profile_set",
+        "profile_set_gated",
         "feedback_record",
         "feedback_list",
     }
     assert "outside content" in (listed["stories_list"].description or "")
+    # The one tool an install gates whole, and the only one hinted destructive.
+    destructive = {name for name, tool in listed.items() if tool.annotations and tool.annotations.destructive_hint}
+    assert destructive == {"profile_set_gated"}
 
 
 async def test_each_tools_result_is_a_published_model() -> None:  # criterion 2
@@ -187,8 +219,10 @@ async def test_each_tools_result_is_a_published_model() -> None:  # criterion 2
     body = draft(mutes=(FOOTBALL,)).model_dump(mode="json", by_alias=True)
     preview = ProfileWritten.model_validate(await call(fakes, "profile_preview", {"draft": body}))
     assert preview.changes == ("mute-added",)
-    written = await call(fakes, "profile_set", {"draft": body, "changes": ["mute-added"]})
+    written = await call(fakes, "profile_set_gated", {"draft": body, "changes": ["mute-added"]})
     assert ProfileWritten.model_validate(written).version == 2
+    plain = draft(based_on=2, mutes=(FOOTBALL,), keep_at=0.6).model_dump(mode="json", by_alias=True)
+    assert ProfileWritten.model_validate(await call(fakes, "profile_set", {"draft": plain})).version == 3
     said = Feedback(story_id=STORY, story_version=1, reaction="more", said_via="imessage", said_at=NOW)
     await call(fakes, "feedback_record", {"feedback": said.model_dump(mode="json", by_alias=True)})
     listed = await call(fakes, "feedback_list", {"since": (NOW - timedelta(1)).isoformat()})
@@ -198,7 +232,12 @@ async def test_each_tools_result_is_a_published_model() -> None:  # criterion 2
 async def test_a_refusal_is_a_tool_error_in_wirehounds_words() -> None:
     body = draft(mutes=(FOOTBALL,)).model_dump(mode="json", by_alias=True)
     with pytest.raises(ToolError, match="makes these changes, not the ones named: mute-added"):
-        await server(tools(held())).call_tool("profile_set", {"draft": body, "changes": []})
+        await server(tools(held())).call_tool("profile_set_gated", {"draft": body, "changes": []})
+    with pytest.raises(ToolError, match="need approval: mute-added; use profile_set_gated"):
+        await server(tools(held())).call_tool("profile_set", {"draft": body})
+    plain = draft(keep_at=0.6).model_dump(mode="json", by_alias=True)
+    with pytest.raises(ToolError, match="no change that needs approval; use profile_set"):
+        await server(tools(held())).call_tool("profile_set_gated", {"draft": plain, "changes": []})
     with pytest.raises(ToolError, match="no such story"):
         await server(tools(held())).call_tool("story_get", {"story_id": str(UUID(int=9))})
     with pytest.raises(ToolError, match="no profile yet"):

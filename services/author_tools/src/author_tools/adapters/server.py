@@ -11,7 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from author_tools.app.tools import MAX_LIMIT, AuthorTools, ChangesDiffer
+from author_tools.app.tools import MAX_LIMIT, AuthorTools, ChangesDiffer, NeedsApproval, NothingGated
 from author_tools.ports import Conflict
 from contracts.ids import StoryId
 from contracts.published import (
@@ -33,6 +33,10 @@ _READ: Final = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 _WRITE: Final = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
 )
+_GATED: Final = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False
+)
+"""A mute, a removed interest, an avoided publisher or a new volume hides news the reader would have had."""
 
 
 def server(tools: AuthorTools) -> MCPServer:
@@ -75,8 +79,9 @@ def server(tools: AuthorTools) -> MCPServer:
     @made.tool(
         annotations=_READ,
         description=(
-            "What profile_set would do with this draft, storing nothing: the version it would make and the changes "
-            "that need the reader's approval (mute-added, interest-removed, publisher-avoided, volume-changed)."
+            "What writing this draft would do, storing nothing: the version it would make and the changes that need "
+            "the reader's approval (mute-added, interest-removed, publisher-avoided, volume-changed). With none, "
+            "write it with profile_set; with any, with profile_set_gated."
         ),
     )
     async def profile_preview(draft: ProfileDraft) -> ProfileWritten:
@@ -85,14 +90,32 @@ def server(tools: AuthorTools) -> MCPServer:
     @made.tool(
         annotations=_WRITE,
         description=(
-            "Replace the profile. `changes` must be exactly what profile_preview answered for this draft: a call with "
-            "any change in it waits for the reader's approval, and one whose changes differ is refused."
+            "Replace the profile with a draft that makes no change needing the reader's approval; one that makes "
+            "any is refused, and goes through profile_set_gated."
         ),
     )
-    async def profile_set(draft: ProfileDraft, changes: list[ProfileChange]) -> ProfileWritten:
-        done = await _available(tools.profile_set(draft, changes))
+    async def profile_set(draft: ProfileDraft) -> ProfileWritten:
+        done = await _available(tools.profile_set(draft))
+        if isinstance(done, NeedsApproval):
+            raise ToolError(
+                f"the draft makes changes that need approval: {', '.join(done.made)}; use profile_set_gated"
+            )
+        return _written(done)
+
+    @made.tool(
+        annotations=_GATED,
+        description=(
+            "Replace the profile with a draft that makes changes needing the reader's approval. `changes` must be "
+            "exactly what profile_preview answered for this draft; a call whose changes differ is refused. The "
+            "install asks the reader before each call."
+        ),
+    )
+    async def profile_set_gated(draft: ProfileDraft, changes: list[ProfileChange]) -> ProfileWritten:
+        done = await _available(tools.profile_set_gated(draft, changes))
         if isinstance(done, ChangesDiffer):
             raise ToolError(f"the draft makes these changes, not the ones named: {', '.join(done.made) or 'none'}")
+        if isinstance(done, NothingGated):
+            raise ToolError("the draft makes no change that needs approval; use profile_set")
         return _written(done)
 
     @made.tool(annotations=_WRITE, description="Keep what the reader said about a story. Never applied by itself.")

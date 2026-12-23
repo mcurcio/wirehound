@@ -1,6 +1,7 @@
-"""Digesting one chunk: the digest model states its facts, the program checks each (``domain.facts.checked``), and the
-verify model, of another family, says for each fact left whether the passages it names entail it. No transaction is
-open here (rule 3). Each role has its own pinned model, both named in ``made_by``."""
+"""A chunk's two steps, one model call each: ``state`` (the digest model states its facts and the program checks each,
+``domain.facts.checked``) and ``verify`` (the verify model, of another family, says for each stated fact whether the
+passages it names entail it). No transaction is open here (rule 3). Each role has its own pinned model, both named in
+``made_by``."""
 
 import logging
 from collections.abc import Mapping, Sequence
@@ -13,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from checked_line.untrusted import UntrustedText
 from contracts.internal.events import ArticleRendered
 from contracts.published import Fact, PreviewRules
+from digest_desk.domain.article import Makers
 from digest_desk.domain.chunks import Chunk
 from digest_desk.domain.facts import MAX_FACTS, DigestAnswer, Refusal, checked
 from models.port import TRACE_GROUP, TRACE_SESSION, JudgeDatum, JudgeTask, ModelError, ModelPort, PromptRef
@@ -56,12 +58,12 @@ class Roles:
     verify_prompt: PromptRef
 
     def __post_init__(self) -> None:
-        if len(self.made_by) > MAX_MADE_BY:
+        if len(self.makers.made_by) > MAX_MADE_BY:
             raise ValueError(f"the two model names take more than {MAX_MADE_BY} characters together")
 
     @property
-    def made_by(self) -> str:
-        return f"digest={self.digest_model};verify={self.verify_model}"
+    def makers(self) -> Makers:
+        return Makers(digest=self.digest_model, verify=self.verify_model)
 
 
 class Digesting:
@@ -70,15 +72,19 @@ class Digesting:
         self._clock = clock
 
     @property
-    def made_by(self) -> str:
-        return self._roles.made_by
+    def makers(self) -> Makers:
+        return self._roles.makers
 
-    async def digest(self, chunk: Chunk, article: ArticleRendered) -> Result[tuple[Fact, ...], ModelError]:
-        """The verified facts of ``chunk``, ``passages`` within it, unplaced; ``Err`` when a call fails, so the chunk
-        waits for a later try (``unavailable``: the endpoint answers nobody now, a rate limit among them)."""
-        about = {TRACE_GROUP: str(self._clock.new_id()), TRACE_SESSION: article.item_id, "item": article.item_id}
+    async def state(self, chunk: Chunk, article: ArticleRendered) -> Result[tuple[Fact, ...], ModelError]:
+        """The facts the digest model states for ``chunk`` that pass the program's checks, ``passages`` within it,
+        unplaced and unnumbered; ``Err`` when the call fails, so the chunk waits for a later try (``unavailable``: the
+        endpoint answers nobody now, a rate limit among them)."""
         task = digest_task(
-            self._roles.digest_prompt, title=article.title, published_at=article.published_at, chunk=chunk, about=about
+            self._roles.digest_prompt,
+            title=article.title,
+            published_at=article.published_at,
+            chunk=chunk,
+            about=self._about(article),
         )
         match await self._roles.digest.judge(task):
             case Err() as failed:
@@ -88,16 +94,26 @@ class Digesting:
         facts = stated_facts(answer, chunk, rules=article.rules, lang=article.lang)
         for why in facts.refused:
             _LOG.info("item %s: a stated fact was dropped (%s)", article.item_id, why)
-        if not facts.kept:
-            return Ok(())
-        match await self._roles.verify.judge(verify_task(self._roles.verify_prompt, facts.kept, chunk, about)):
+        return Ok(facts.kept)
+
+    async def verify(
+        self, chunk: Chunk, facts: tuple[Fact, ...], article: ArticleRendered
+    ) -> Result[tuple[Fact, ...], ModelError]:
+        """Those of ``facts``, stated for ``chunk``, whose passages entail them, as given; ``Err`` when the call fails,
+        so the chunk waits for a later try, its stated facts kept."""
+        match await self._roles.verify.judge(
+            verify_task(self._roles.verify_prompt, facts, chunk, self._about(article))
+        ):
             case Err() as failed:
                 return failed
             case Ok(value=verdicts):
-                kept = held_facts(verdicts, facts.kept)
-        if len(kept) < len(facts.kept):
-            _LOG.info("item %s: %d stated facts not entailed, dropped", article.item_id, len(facts.kept) - len(kept))
+                kept = held_facts(verdicts, facts)
+        if len(kept) < len(facts):
+            _LOG.info("item %s: %d stated facts not entailed, dropped", article.item_id, len(facts) - len(kept))
         return Ok(kept)
+
+    def _about(self, article: ArticleRendered) -> dict[str, str]:
+        return {TRACE_GROUP: str(self._clock.new_id()), TRACE_SESSION: article.item_id, "item": article.item_id}
 
 
 # The steps of one chunk's digest, each its own function so that every caller runs the one definition: the desk above,

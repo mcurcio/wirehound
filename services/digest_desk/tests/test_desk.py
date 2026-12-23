@@ -181,15 +181,23 @@ def _words(text: str) -> set[str]:
 
 @dataclass
 class Verifier:
+    """Holds a claim when its passages hold every word of it; fails a call with each of ``failing`` first, in turn."""
+
     asked: int = 0
+    failing: list[ModelError] = field(default_factory=list)
+    read: list[tuple[str, ...]] = field(default_factory=list)
+    """Each call's passages, every claim's together."""
 
     async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]:
         raise AssertionError("the desk embeds nothing")
 
     async def judge[A: BaseModel](self, task: JudgeTask[A]) -> Result[A, ModelError]:
         assert task.answer is VerifyAnswer
+        if self.failing:
+            return Err(self.failing.pop(0))
         self.asked += 1
         claims = cast("tuple[dict[str, Any], ...]", task.data["claims"])
+        self.read.append(tuple(each.untrusted_str() for claim in claims for each in claim["passages"]))
         verdicts = []
         for number, claim in enumerate(claims, start=1):
             said = " ".join(each.untrusted_str() for each in claim["passages"])
@@ -206,16 +214,18 @@ class Desk:
     digest: DigestModel
     verify: Verifier
     clock: ManualClock
+    digest_model: str = "digest-a"
+    verify_model: str = "verify-b"
     told: list[ArticleDigest] = field(default_factory=list)
     events: int = 0
 
     def __post_init__(self) -> None:
         roles = Roles(
             digest=self.digest,
-            digest_model="digest-a",
+            digest_model=self.digest_model,
             digest_prompt=PromptRef(name="digest", version="1", text="State."),
             verify=self.verify,
-            verify_model="verify-b",
+            verify_model=self.verify_model,
             verify_prompt=PromptRef(name="verify", version="1", text="Check."),
         )
         digesting = Digesting(roles, self.clock)
@@ -256,8 +266,22 @@ class Desk:
     async def ticks(self) -> list[ArticleDigest]:
         return await self.deliver(self.tick, Tick(slot=self.clock.now()))
 
+    async def digested(self, rendered: ArticleRendered) -> ArticleDigest:
+        """``rendered`` delivered, then ticks until its revision is told: each chunk is stated in one reply and
+        verified in a later one."""
+        told = await self.article(rendered)
+        for _ in range(20):
+            if told:
+                (digest,) = told
+                return digest
+            told = await self.ticks()
+        raise AssertionError(f"revision {rendered.revision} was never told")
+
     async def held(self) -> HeldArticle | None:
         return await self.units.run(LOOK, lambda scope: scope.articles.get(ITEM))
+
+    async def chunks(self) -> Mapping[str, StoredChunk]:
+        return await self.units.run(LOOK, lambda scope: scope.chunks.of(ITEM))
 
 
 @pytest.fixture
@@ -308,7 +332,7 @@ async def test_a_fact_whose_figure_is_not_in_its_passages_is_dropped(desk: Desk)
         stated("The flood damaged homes", 1, kind="figure", figures=[("homes damaged", "1,200")]),
         stated("The flood damaged homes on Tuesday", 1, kind="figure", figures=[("homes damaged", "120")]),
     ]
-    (digest,) = await desk.article(article("The flood killed 12 people and damaged 1,200 homes on Tuesday."))
+    digest = await desk.digested(article("The flood killed 12 people and damaged 1,200 homes on Tuesday."))
     assert lines(digest) == ["The flood killed 12 people", "The flood damaged homes"]
     assert [figure.value for fact in digest.facts for figure in fact.figures] == ["12", "1200"]
 
@@ -318,7 +342,7 @@ async def test_a_paraphrased_quote_is_dropped(desk: Desk) -> None:  # criterion 
         stated("The mayor said we will rebuild", 1, kind="quote", quote="We will rebuild this town"),
         stated("The mayor said we will rebuild this town", 1, kind="quote", quote="we will rebuild the town"),
     ]
-    (digest,) = await desk.article(article('"We will rebuild this town," the mayor said after the flood.'))
+    digest = await desk.digested(article('"We will rebuild this town," the mayor said after the flood.'))
     assert lines(digest) == ["The mayor said we will rebuild"]
     assert digest.facts[0].quote is not None
     assert digest.facts[0].quote.untrusted_str() == "We will rebuild this town"
@@ -329,7 +353,7 @@ async def test_a_negated_fact_fails_entailment(desk: Desk) -> None:  # criterion
         stated("The plant closed on Monday", 1),
         stated("The plant did not close", 1),
     ]
-    (digest,) = await desk.article(article("The plant closed on Monday after forty years."))
+    digest = await desk.digested(article("The plant closed on Monday after forty years."))
     assert lines(digest) == ["The plant closed on Monday"]
     assert desk.verify.asked == 1
 
@@ -344,7 +368,7 @@ async def test_a_negated_fact_fails_entailment(desk: Desk) -> None:  # criterion
 )
 async def test_an_injected_instruction_line_yields_no_fact(desk: Desk, injected: str) -> None:  # criterion 4
     desk.digest.states = lambda passages: [stated(injected, 1), stated("The market rose on Friday", 2)]
-    (digest,) = await desk.article(article(injected + ".", "The market rose on Friday."))
+    digest = await desk.digested(article(injected + ".", "The market rose on Friday."))
     assert lines(digest) == ["The market rose on Friday"]
     assert [fact.passages for fact in digest.facts] == [(1,)]
 
@@ -402,7 +426,8 @@ async def test_a_rate_limited_call_defers_the_digest_to_a_later_tick(desk: Desk)
     assert held is not None
     assert (held.due, held.attempts) == (True, 0)
     desk.digest.fails = None
-    (digest,) = await desk.ticks()
+    assert await desk.ticks() == []  # stated
+    (digest,) = await desk.ticks()  # verified
     assert lines(digest) == ["The bridge reopened on Sunday."]
 
 
@@ -419,7 +444,7 @@ async def test_a_failing_model_parks_the_revision_after_its_attempts(desk: Desk)
     assert (held.due, held.attempts, held.parked) == (False, MAX_ATTEMPTS, True)
     assert desk.told == []
     desk.digest.fails = None
-    (digest,) = await desk.article(article("The bridge reopened on Monday.", revision=2))
+    digest = await desk.digested(article("The bridge reopened on Monday.", revision=2))
     assert digest.revision == 2
 
 
@@ -445,7 +470,7 @@ async def test_an_unreadable_page_is_withheld(desk: Desk) -> None:
 
 
 async def test_an_older_revision_changes_nothing_and_seq_counts_digests(desk: Desk) -> None:
-    (one,) = await desk.article(article("The bridge reopened on Sunday.", revision=2))
+    one = await desk.digested(article("The bridge reopened on Sunday.", revision=2))
     assert await desk.article(article("The bridge closed.", revision=1)) == []
     (two,) = await desk.article(article("The bridge reopened on Sunday.", revision=3, pictures=1))
     assert (one.seq, two.seq, two.revision) == (1, 2, 3)
@@ -458,10 +483,98 @@ async def test_a_quote_longer_than_the_pages_snippet_is_dropped(desk: Desk) -> N
     desk.digest.states = lambda passages: [
         stated("The mayor promised to rebuild", 1, kind="quote", quote="We will rebuild this town")
     ]
-    (digest,) = await desk.article(
+    digest = await desk.digested(
         article('"We will rebuild this town," the mayor said.', rules=PreviewRules(max_snippet=10))
     )
     assert digest.facts == ()
+
+
+# --- Two steps per chunk: stated, then verified, each in its own reply
+
+
+async def test_a_failed_verify_call_is_tried_again_without_stating_again(desk: Desk) -> None:
+    desk.verify.failing = ["unanswered"]
+    await desk.article(article("The bridge reopened on Sunday."))
+    for _ in range(3):
+        await desk.ticks()
+    (digest,) = desk.told
+    assert lines(digest) == ["The bridge reopened on Sunday."]
+    assert desk.digest.asked == [("The bridge reopened on Sunday.",)]
+
+
+async def test_a_reply_makes_at_most_one_model_call_per_chunk(desk: Desk) -> None:
+    passages = [_long(each) for each in range(12)]
+    chunks = chunked(article(*passages).body)
+    assert len(chunks) >= 3
+
+    def which(texts: Sequence[str]) -> int:
+        """The chunk whose passages a call read, by its first."""
+        return next(
+            number for number, chunk in enumerate(chunks) if texts[0] in {text.untrusted_str() for text in chunk.texts}
+        )
+
+    replies = 0
+    while not desk.told:
+        stated, verified = len(desk.digest.asked), len(desk.verify.read)
+        await (desk.article(article(*passages)) if replies == 0 else desk.ticks())
+        replies += 1
+        called = [which(each) for each in desk.digest.asked[stated:]]
+        called += [which(each) for each in desk.verify.read[verified:]]
+        assert len(called) == len(set(called)), f"reply {replies} called twice for one chunk"
+        assert replies < 20
+    assert len(desk.digest.asked) == len(chunks)
+
+
+async def test_a_stated_chunk_is_never_told(desk: Desk) -> None:
+    desk.digest.states = lambda passages: [
+        stated("The plant closed on Monday", 1),
+        stated("The plant did not close", 1),
+    ]
+    assert await desk.article(article("The plant closed on Monday after forty years.")) == []
+    ((_, held),) = (await desk.chunks()).items()
+    assert (held.verified, [str(fact.line) for fact in held.facts]) == (
+        False,
+        ["The plant closed on Monday", "The plant did not close"],
+    )
+    desk.verify.failing = ["malformed"]
+    assert await desk.ticks() == []
+    (digest,) = await desk.ticks()
+    assert lines(digest) == ["The plant closed on Monday"]
+    assert [fact.id for fact in digest.facts] == ["f1"]
+
+
+async def test_a_new_verify_model_verifies_the_stated_facts_without_stating_again(
+    units: UnitOfWork[DigestDeskScope],
+) -> None:
+    before = Desk(units, DigestModel(), Verifier(failing=["unavailable"]), ManualClock(NOW))
+    await before.article(article("The bridge reopened on Sunday."))
+    await before.ticks()
+    after = Desk(units, DigestModel(), Verifier(), ManualClock(NOW), verify_model="verify-c")
+    (digest,) = await after.ticks()
+    assert (after.digest.asked, digest.made_by) == ([], "digest=digest-a;verify=verify-c")
+    assert lines(digest) == ["The bridge reopened on Sunday."]
+
+
+async def test_a_new_verify_model_verifies_a_verified_chunk_without_stating_again(
+    units: UnitOfWork[DigestDeskScope],
+) -> None:
+    before = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
+    await before.digested(article("The bridge reopened on Sunday."))
+    after = Desk(units, DigestModel(), Verifier(failing=["unanswered"]), ManualClock(NOW), verify_model="verify-c")
+    assert await after.article(article("The bridge reopened on Sunday.", revision=2)) == []  # its verify call fails
+    (digest,) = await after.ticks()
+    assert (after.digest.asked, after.verify.asked) == ([], 1)
+    assert (digest.made_by, lines(digest)) == ("digest=digest-a;verify=verify-c", ["The bridge reopened on Sunday."])
+    assert [fact.id for fact in digest.facts] == ["f1"]
+
+
+async def test_a_new_digest_model_states_a_stated_chunk_again(units: UnitOfWork[DigestDeskScope]) -> None:
+    before = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
+    await before.article(article("The bridge reopened on Sunday."))
+    after = Desk(units, DigestModel(), Verifier(), ManualClock(NOW), digest_model="digest-d")
+    assert await after.ticks() == []
+    (digest,) = await after.ticks()
+    assert (len(after.digest.asked), digest.made_by) == (1, "digest=digest-d;verify=verify-b")
 
 
 # --- Chunks

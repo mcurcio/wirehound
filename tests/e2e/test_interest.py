@@ -32,8 +32,9 @@ def test_a_story_is_kept_before_any_profile_and_dropped_by_one_that_wants_none_o
     # The same profile through the author's tools (IN2), and a change that needs approval named or refused.
     assert stack.tool("profile_get", {})["structuredContent"]["version"] == 1
     muted = {**profile, "basedOn": 1, "mutes": [{"id": "football", "label": "Football", "about": "football results"}]}
-    refused = stack.tool("profile_set", {"draft": muted, "changes": []})
+    refused = stack.tool("profile_set", {"draft": muted})
     assert refused["isError"] is True
+    assert stack.tool("profile_set_gated", {"draft": muted, "changes": []})["isError"] is True
     assert stack.tool("profile_preview", {"draft": muted})["structuredContent"]["changes"] == ["mute-added"]
 
     # The next tick re-judges every story told in the last 72 hours.

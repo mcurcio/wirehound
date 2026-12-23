@@ -1,5 +1,5 @@
 """Digest desk's ports: its records (the source of truth, D1): each item's newest article revision with the last
-digest told, and the verified facts of each chunk digested."""
+digest told, and the facts of each chunk, stated or verified."""
 
 from collections.abc import Collection, Mapping, Sequence
 from typing import Protocol
@@ -17,13 +17,13 @@ class ArticleRepository(Protocol):
         ...
 
     async def due(self, limit: int) -> Sequence[HeldArticle]:
-        """Articles whose chunks wait to be digested, the earliest read first, at most ``limit``."""
+        """Articles whose chunks wait for a step, the earliest read first, at most ``limit``."""
         ...
 
 
 class ChunkRepository(Protocol):
     async def of(self, item_id: ItemId) -> Mapping[str, StoredChunk]:
-        """The item's digested chunks, by key."""
+        """The item's stated and verified chunks, by key."""
         ...
 
     async def keep(self, item_id: ItemId, chunks: Collection[StoredChunk]) -> None:

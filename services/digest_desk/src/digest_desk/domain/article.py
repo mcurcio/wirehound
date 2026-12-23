@@ -1,5 +1,8 @@
-"""What the desk holds of an article (its newest revision, whether a digest is due) and of each chunk it digested, and
-the one step that moves an article on: chunks digested, then, once every chunk of the revision is, its digest. Pure."""
+"""What the desk holds of an article (its newest revision, whether a digest is due) and of each chunk of it, and the
+one step that moves an article on. A chunk is worked in two steps, each one model call and each kept: **state** (the
+digest model's facts, checked and numbered) and **verify** (those the verify model finds entailed). A retry of a failed
+verify call repeats only that step, never the digest model's, and so does a new verify model. Once every chunk of the
+revision is verified by the models now pinned, its digest is told. Pure."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -13,7 +16,7 @@ from digest_desk.domain.chunks import Chunk, chunked
 from models.port import ModelError
 
 MAX_ATTEMPTS: Final = 5
-"""Failed digest calls for one revision (a rate limit not counted) before it is parked: no longer due, and no digest
+"""Failed model calls for one revision (a rate limit not counted) before it is parked: no longer due, and no digest
 told for it. A newer revision starts again."""
 MAX_FACT_NUMBER: Final = 9999
 """``Fact.id`` holds at most four digits."""
@@ -27,7 +30,7 @@ class HeldArticle:
     due: bool
     """Chunks of this revision wait to be digested (a tick takes them)."""
     attempts: int
-    """Failed digest calls for this revision, a rate limit not counted."""
+    """Failed model calls for this revision, a rate limit not counted."""
     told: ArticleDigest | None
     """The last digest told for this item, of whichever revision."""
 
@@ -50,12 +53,53 @@ class HeldArticle:
 
 @final
 @dataclass(frozen=True, slots=True)
+class Makers:
+    """The model pinned for each role."""
+
+    digest: str
+    verify: str
+
+    @property
+    def made_by(self) -> str:
+        """Both, as ``ArticleDigest.made_by`` and each stored chunk name them."""
+        return f"digest={self.digest};verify={self.verify}"
+
+    def stated(self, made_by: str) -> bool:
+        """Whether a chunk stored under ``made_by`` was stated by this digest model, whichever verify model."""
+        return made_by.startswith(f"digest={self.digest};verify=")
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class StoredChunk:
-    """A chunk's verified facts, their ``passages`` counted within the chunk from 0, each with its own id."""
+    """A chunk's facts, their ``passages`` counted within the chunk from 0, each with its own id: verified, or stated
+    and waiting to be verified."""
 
     key: str
     made_by: str
+    """The pair pinned when it was stored (:attr:`Makers.made_by`)."""
+    verified: bool
     facts: tuple[Fact, ...]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class State:
+    """The chunk's next step: the digest model states its facts."""
+
+    chunk: Chunk
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Verify:
+    """The chunk's next step: the verify model checks the facts already stated for it."""
+
+    chunk: Chunk
+    facts: tuple[Fact, ...]
+
+
+type Step = State | Verify
 
 
 def taken(article: ArticleRendered, earlier: HeldArticle | None) -> HeldArticle:
@@ -75,11 +119,29 @@ def withheld(article: ArticleRendered) -> OpenName | None:
     return None
 
 
-def pending(article: ArticleRendered, stored: Mapping[str, StoredChunk], made_by: str) -> tuple[Chunk, ...]:
-    """The revision's chunks not yet digested by the models now pinned, in reading order."""
-    return tuple(
-        chunk for chunk in chunked(article.body) if (held := stored.get(chunk.key)) is None or held.made_by != made_by
-    )
+def steps(article: ArticleRendered, stored: Mapping[str, StoredChunk], makers: Makers) -> tuple[Step, ...]:
+    """The next step of each chunk of the revision not yet verified by the models now pinned, once per chunk, in
+    reading order: ``Verify`` for a chunk the digest model now pinned stated (a stated chunk with its stated facts, a
+    chunk verified under another verify model with the facts that verifier kept), so a new verify model never buys the
+    digest model's call again; ``State`` for any other."""
+    held = _current(stored, makers)
+    found: dict[str, Step] = {}
+    for chunk in chunked(article.body):
+        each = held.get(chunk.key)
+        if chunk.key in found or (each is not None and each.verified):
+            continue
+        found[chunk.key] = State(chunk) if each is None else Verify(chunk, each.facts)
+    return tuple(found.values())
+
+
+def _current(stored: Mapping[str, StoredChunk], makers: Makers) -> dict[str, StoredChunk]:
+    """The stored chunks the digest model now pinned stated, by key; one verified under another verify model counts
+    as stated, its kept facts waiting to be verified again."""
+    return {
+        key: each if not each.verified or each.made_by == makers.made_by else replace(each, verified=False)
+        for key, each in stored.items()
+        if makers.stated(each.made_by)
+    }
 
 
 @final
@@ -89,32 +151,38 @@ class Progress:
     chunks: tuple[StoredChunk, ...]
     """Chunks to keep (add or replace) for the item; every other chunk of it is dropped."""
     told: ArticleDigest | None
-    """The digest to tell, once every chunk of the revision is digested."""
+    """The digest to tell, once every chunk of the revision is verified."""
 
 
 def progressed(
     held: HeldArticle,
     stored: Mapping[str, StoredChunk],
-    digested: Mapping[str, tuple[Fact, ...]],
     *,
+    stated: Mapping[str, tuple[Fact, ...]],
+    verified: Mapping[str, tuple[Fact, ...]],
     failure: ModelError | None,
-    made_by: str,
+    makers: Makers,
 ) -> Progress:
-    """``held`` after chunks of its revision were digested (``digested``: their facts by chunk key, ``passages``
-    within the chunk, unplaced) and maybe a call failed. New facts get the smallest numbers no other fact of the
-    revision holds, so a fact of an unchanged chunk keeps its id. When nothing of the revision waits any more, its
-    digest is told; a withheld article is told at once, with no fact."""
+    """``held`` after steps of its revision's chunks (by chunk key, ``passages`` within the chunk: ``stated``, the
+    checked facts as stated, unplaced and unnumbered; ``verified``, those of a stored stated chunk that hold) and
+    maybe a call that failed. Stated facts get the smallest numbers no other fact of the revision holds, so a fact of an
+    unchanged chunk keeps its id; a chunk stated with no fact is verified at once. When every chunk of the revision is
+    verified, its digest is told; a withheld article is told at once, with no fact."""
     article = held.article
+    made_by = makers.made_by
     if (reason := withheld(article)) is not None:
         return _told(held, (), (), reason=reason, made_by=made_by)
     chunks = chunked(article.body)
     keys = {chunk.key for chunk in chunks}
-    kept = {key: each for key, each in stored.items() if key in keys and each.made_by == made_by}
+    kept = {key: each for key, each in _current(stored, makers).items() if key in keys}
     used = {_number(fact) for each in kept.values() for fact in each.facts}
-    for key, facts in digested.items():
+    for key, facts in verified.items():
         if key in keys:
-            kept[key] = StoredChunk(key, made_by, _with_ids(facts, used))
-    if all(chunk.key in kept for chunk in chunks):
+            kept[key] = StoredChunk(key, made_by, verified=True, facts=facts)
+    for key, facts in stated.items():
+        if key in keys:
+            kept[key] = StoredChunk(key, made_by, verified=not facts, facts=_with_ids(facts, used))
+    if all(chunk.key in kept and kept[chunk.key].verified for chunk in chunks):
         first: dict[str, Chunk] = {}
         for chunk in chunks:  # a chunk said twice is told once, where it is first
             first.setdefault(chunk.key, chunk)
