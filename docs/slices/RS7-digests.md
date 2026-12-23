@@ -27,8 +27,8 @@ errors 0, an injected line in wirehound's own voice 0.
 
 - **Chunks** are content-defined: a chunk ends after a passage whose hash says so once it holds 120 words, and always
   before 500. A changed passage re-digests its own chunk, and the next one only when it moves where a chunk ends; a
-  passage added at the top changes only the first. A chunk is reused only when the same two pinned models made it
-  (`made_by`), so a pin change re-digests each article at its next revision.
+  passage added at the top changes only the first. A chunk is reused as it is only when the same two pinned models
+  made it (`made_by`); a pin change takes each article again at its next revision (see the two steps below).
 - **Fact ids** are the smallest numbers no other fact of the revision holds: a fact of an unchanged chunk keeps its id,
   and a receiver resolves a fact through `(item, revision, fact)` (`FactRef`), so a number reused for another fact in a
   later revision is no clash.
@@ -36,11 +36,18 @@ errors 0, an injected line in wirehound's own voice 0.
   never reads a line that either refuses; each drops a fact, never mends it. A quote must also fit the page's
   `max-snippet`. A figure's value is compared as written in the passage, thousands separators ignored; a number in
   words is not a figure.
-- **Work per reply:** an `ArticleRendered` reply digests at most 2 chunks, and a tick at most 2 over every due article,
-  none started more than 5 s into the reply, so a reply ends inside the hop's call timeout. Progress is kept chunk by
-  chunk; the digest is told once no chunk of the revision waits.
-- **Failures:** `unavailable` (a 429 among them) defers with no attempt counted and stops the tick; any other failure
-  counts one attempt, and the fifth parks the revision (logged; no digest) until a newer one comes.
+- **Two steps per chunk, each kept:** *state* (one digest-model call, the program's checks, fact ids given) stores the
+  chunk as stated; *verify* (one verify-model call over the stored stated facts) stores those that hold. A chunk stated
+  with no fact is verified at once, with no call. A failed verify call is retried by verify alone: the digest model is
+  never asked again for a chunk it already stated. A new verify model only verifies again, never states: a stated
+  chunk with its stated facts, a verified chunk with the facts the earlier verifier kept. A new digest model states the
+  chunk again. Stated facts are never told.
+- **Work per reply:** an `ArticleRendered` reply takes at most 2 steps, and a tick at most 2 over every due article,
+  at most one per chunk and none started more than 5 s into the reply, so a reply ends inside the hop's call timeout. A
+  chunk is so stated in one reply and verified in a later one (a tick). The digest is told once every chunk of the
+  revision is verified by the models now pinned.
+- **Failures:** `unavailable` (a 429 among them) defers with no attempt counted and stops the tick; any other failed
+  call, of either step, counts one attempt, and the fifth parks the revision (logged; no digest) until a newer one comes.
 - **Withheld:** `preview-rules` (`nosnippet` or `max-snippet: 0`), `unreadable` (also a withdrawn page), `partial`;
   told at once, with no model call.
 - **Not in this slice:** the evals in CI and nightly, and the LiteLLM request-count limit with its 70 % alert (the

@@ -69,7 +69,7 @@ class SqlChunks:
         for row in rows:
             facts = rechecked(f"chunk {row.key}", partial(_facts, row.facts))
             if facts is not None:
-                held[row.key] = StoredChunk(row.key, row.made_by, facts)
+                held[row.key] = StoredChunk(row.key, row.made_by, row.verified, facts)
         return held
 
     async def keep(self, item_id: ItemId, chunks: Collection[StoredChunk]) -> None:
@@ -82,6 +82,7 @@ class SqlChunks:
                 row = ChunkRow(item_id=item_id, key=each.key)
                 self._session.add(row)
             row.made_by = each.made_by
+            row.verified = each.verified
             row.facts = [fact.model_dump(mode="json") for fact in each.facts]
         await self._session.flush()
 

@@ -247,9 +247,12 @@ says whether its passages entail it. A page whose rules allow no snippet, that c
 holds back part of itself (a teaser) is told with no fact and says why (`withheld`).
 
 Passages are digested in chunks of up to 500 words, each known by the hash of its text: a new revision re-digests only
-the chunks that changed, and the facts of the others keep their ids. A reply digests at most two chunks; a tick a minute
-takes the rest. A call that is rate-limited, or finds the endpoint answering nobody, waits for the next tick and costs
-no attempt; five failed calls park a revision until the next one comes.
+the chunks that changed, and the facts of the others keep their ids. Each chunk takes two steps, one call each, and
+keeps each result: the first model states its facts, then, in a later reply, the second checks them; only checked facts
+are told. A reply takes at most two steps, never two for one chunk; a tick a minute takes the rest. A failed check is
+tried again by itself, without asking the first model again. A call that is rate-limited, or finds the endpoint
+answering nobody, waits for the next tick and costs no attempt; five failed calls park a revision until the next one
+comes.
 
 ```bash
 DIGEST_MODEL=<a pinned model> VERIFY_MODEL=<another family's pinned model>   # in local/.env; the stand-in by default
