@@ -24,14 +24,28 @@ class LangfuseSettings(BaseSettings):
     tracing_environment: str = DEFAULT_ENVIRONMENT
 
 
-class JudgeEndpointSettings(BaseSettings):
-    """The OpenAI-compatible gateway the judges' model is called through, and its key: ``EVALS_LLM_BASE_URL`` and
-    ``EVALS_LLM_API_KEY``. ``digest-eval`` calls a judge through it directly."""
+class EndpointSettings(BaseSettings):
+    """An OpenAI-compatible gateway and the key models are called with there."""
 
-    model_config = SettingsConfigDict(env_prefix="EVALS_", frozen=True)
+    model_config = SettingsConfigDict(frozen=True)
 
     llm_base_url: AnyHttpUrl
     llm_api_key: SecretStr
+
+
+class JudgeEndpointSettings(EndpointSettings):
+    """The gateway the judges' model is called through, and its key: ``EVALS_LLM_BASE_URL`` and ``EVALS_LLM_API_KEY``.
+    ``digest-eval`` calls a judge through it directly."""
+
+    model_config = SettingsConfigDict(env_prefix="EVALS_", frozen=True)
+
+
+class CandidateEndpointSettings(EndpointSettings):
+    """The gateway ``story-eval``'s candidate models are called through, and their key:
+    ``EVALS_CANDIDATES_LLM_BASE_URL`` and ``EVALS_CANDIDATES_LLM_API_KEY``. A key of its own, so that the candidates'
+    calls and the judges' are capped apart: a gateway can price the two kinds of model differently."""
+
+    model_config = SettingsConfigDict(env_prefix="EVALS_CANDIDATES_", frozen=True)
 
 
 class SetupSettings(JudgeEndpointSettings):

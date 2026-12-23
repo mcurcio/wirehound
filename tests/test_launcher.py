@@ -492,6 +492,8 @@ def story_eval_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         "LANGFUSE_SECRET_KEY": "a secret",
         "EVALS_LLM_BASE_URL": "http://127.0.0.1:9/v1",
         "EVALS_LLM_API_KEY": "a key",
+        "EVALS_CANDIDATES_LLM_BASE_URL": "http://127.0.0.1:9/v1",
+        "EVALS_CANDIDATES_LLM_API_KEY": "a candidates' key",
     }.items():
         monkeypatch.setenv(name, value)
 
@@ -507,6 +509,18 @@ def test_story_eval_names_each_setting_it_lacks_and_never_a_value(
     assert said.startswith("story-eval cannot start:\n")
     assert "LANGFUSE_PUBLIC_KEY" in said
     assert "a secret" not in said
+
+
+@pytest.mark.usefixtures("story_eval_settings")
+def test_story_eval_needs_the_candidates_own_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The candidates' calls and the judges' go out on separate keys, so each can be capped by itself."""
+    monkeypatch.delenv("EVALS_CANDIDATES_LLM_API_KEY")
+    assert launcher.main([*STORY_EVAL, *WINDOW]) == 1
+    said = capsys.readouterr().err
+    assert "EVALS_CANDIDATES_LLM_API_KEY" in said
+    assert "a key" not in said
 
 
 @pytest.mark.usefixtures("story_eval_settings")
