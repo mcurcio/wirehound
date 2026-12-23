@@ -56,9 +56,10 @@ class TracingSettings(BaseSettings):
         )
 
 
-def trace_openai(project: LangfuseProject) -> Callable[[], None]:
+def trace_openai(project: LangfuseProject, *, environment: str | None = None) -> Callable[[], None]:
     """Have Langfuse's drop-in trace every OpenAI client call of this process; answers what sends the rest of the
     traces (call it at shutdown, or the last ones are lost). Moved from PR 2's ``models.openai_compatible._trace_to``.
+    ``environment``: the client's, in place of ``LANGFUSE_TRACING_ENVIRONMENT``.
 
     Imported here and not above: the import alone replaces the OpenAI client's methods, also where tracing is off."""
     import langfuse.openai  # noqa: F401
@@ -66,7 +67,10 @@ def trace_openai(project: LangfuseProject) -> Callable[[], None]:
 
     logging.getLogger("langfuse").addFilter(_holds_no_reply)
     return Langfuse(
-        base_url=project.host, public_key=project.public_key, secret_key=project.secret_key.get_secret_value()
+        base_url=project.host,
+        public_key=project.public_key,
+        secret_key=project.secret_key.get_secret_value(),
+        environment=environment,
     ).shutdown
 
 

@@ -145,7 +145,7 @@ def _figure(answer: FigureAnswer, named: Sequence[str]) -> Result[Figure, Refusa
     if measure is None:
         return Err("measure")
     found = _VALUE.match(_GROUPED.sub("", answer.value.untrusted_str().strip()))
-    if found is None or not any(_states(found[1], passage) for passage in named):
+    if found is None or not any(writes(found[1], passage) for passage in named):
         return Err("figure")
     unit = None if answer.unit is None else answer.unit.untrusted_str().strip() or None
     if unit is not None and (len(unit) > 16 or not _UNIT.match(unit)):
@@ -160,7 +160,7 @@ def _figure(answer: FigureAnswer, named: Sequence[str]) -> Result[Figure, Refusa
     )
 
 
-def _states(value: str, passage: str) -> bool:
+def writes(value: str, passage: str) -> bool:
     """Whether ``passage`` writes ``value`` as a whole number (``12`` is not in ``120`` nor in ``1.12``)."""
     return re.search(rf"(?<![\d.]){re.escape(value)}(?!\d|\.\d)", _GROUPED.sub("", passage)) is not None
 

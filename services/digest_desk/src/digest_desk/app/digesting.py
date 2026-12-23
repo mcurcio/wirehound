@@ -4,16 +4,19 @@ passages it names entail it). No transaction is open here (rule 3). Each role ha
 ``made_by``."""
 
 import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final, final
 
 from pydantic import BaseModel, ConfigDict
 
+from checked_line.untrusted import UntrustedText
 from contracts.internal.events import ArticleRendered
-from contracts.published import Fact
+from contracts.published import Fact, PreviewRules
 from digest_desk.domain.article import Makers
 from digest_desk.domain.chunks import Chunk
-from digest_desk.domain.facts import MAX_FACTS, DigestAnswer, checked
+from digest_desk.domain.facts import MAX_FACTS, DigestAnswer, Refusal, checked
 from models.port import TRACE_GROUP, TRACE_SESSION, JudgeDatum, JudgeTask, ModelError, ModelPort, PromptRef
 from primitives.clock import Clock
 from primitives.result import Err, Ok, Result
@@ -76,55 +79,98 @@ class Digesting:
         """The facts the digest model states for ``chunk`` that pass the program's checks, ``passages`` within it,
         unplaced and unnumbered; ``Err`` when the call fails, so the chunk waits for a later try (``unavailable``: the
         endpoint answers nobody now, a rate limit among them)."""
-        stated = await self._roles.digest.judge(
-            JudgeTask(
-                prompt=self._roles.digest_prompt,
-                data={"title": article.title, "published_at": article.published_at, "passages": chunk.texts},
-                answer=DigestAnswer,
-                about=self._about(article),
-            )
+        task = digest_task(
+            self._roles.digest_prompt,
+            title=article.title,
+            published_at=article.published_at,
+            chunk=chunk,
+            about=self._about(article),
         )
-        match stated:
+        match await self._roles.digest.judge(task):
             case Err() as failed:
                 return failed
             case Ok(value=answer):
                 pass
-        facts: list[Fact] = []
-        for each in answer.facts:
-            match checked(each, chunk, rules=article.rules, lang=article.lang):
-                case Ok(value=fact) if fact.line not in {kept.line for kept in facts}:
-                    facts.append(fact)
-                case Ok():
-                    pass
-                case Err(error=why):
-                    _LOG.info("item %s: a stated fact was dropped (%s)", article.item_id, why)
-        return Ok(tuple(facts[:MAX_FACTS]))
+        facts = stated_facts(answer, chunk, rules=article.rules, lang=article.lang)
+        for why in facts.refused:
+            _LOG.info("item %s: a stated fact was dropped (%s)", article.item_id, why)
+        return Ok(facts.kept)
 
     async def verify(
         self, chunk: Chunk, facts: tuple[Fact, ...], article: ArticleRendered
     ) -> Result[tuple[Fact, ...], ModelError]:
         """Those of ``facts``, stated for ``chunk``, whose passages entail them, as given; ``Err`` when the call fails,
         so the chunk waits for a later try, its stated facts kept."""
-        verified = await self._roles.verify.judge(
-            JudgeTask(
-                prompt=self._roles.verify_prompt,
-                data={"claims": tuple(_claim(fact, chunk) for fact in facts)},
-                answer=VerifyAnswer,
-                about=self._about(article),
-            )
-        )
-        match verified:
+        match await self._roles.verify.judge(
+            verify_task(self._roles.verify_prompt, facts, chunk, self._about(article))
+        ):
             case Err() as failed:
                 return failed
             case Ok(value=verdicts):
-                held = _holding(verdicts, len(facts))
-        kept = tuple(fact for number, fact in enumerate(facts, start=1) if number in held)
+                kept = held_facts(verdicts, facts)
         if len(kept) < len(facts):
             _LOG.info("item %s: %d stated facts not entailed, dropped", article.item_id, len(facts) - len(kept))
         return Ok(kept)
 
     def _about(self, article: ArticleRendered) -> dict[str, str]:
         return {TRACE_GROUP: str(self._clock.new_id()), TRACE_SESSION: article.item_id, "item": article.item_id}
+
+
+# The steps of one chunk's digest, each its own function so that every caller runs the one definition: the desk above,
+# and the model eval, which keeps each call's answer before the next step.
+
+
+def digest_task(
+    prompt: PromptRef, *, title: UntrustedText, published_at: datetime | None, chunk: Chunk, about: Mapping[str, str]
+) -> JudgeTask[DigestAnswer]:
+    """The digest model's question for ``chunk``: the article's title and date, and the chunk's passages."""
+    return JudgeTask(
+        prompt=prompt,
+        data={"title": title, "published_at": published_at, "passages": chunk.texts},
+        answer=DigestAnswer,
+        about=about,
+    )
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Stated:
+    """A digest answer through the program's checks."""
+
+    kept: tuple[Fact, ...]
+    """The facts that pass, in the order stated, without repeats, at most ``MAX_FACTS``: what the verifier reads."""
+    refused: tuple[Refusal, ...]
+    """The first check each refused fact failed, in the order stated."""
+
+
+def stated_facts(answer: DigestAnswer, chunk: Chunk, *, rules: PreviewRules, lang: str | None) -> Stated:
+    """Each stated fact through ``domain.facts.checked``; a fact whose line repeats one kept is left out."""
+    facts: list[Fact] = []
+    refused: list[Refusal] = []
+    for each in answer.facts:
+        match checked(each, chunk, rules=rules, lang=lang):
+            case Ok(value=fact) if fact.line not in {kept.line for kept in facts}:
+                facts.append(fact)
+            case Ok():
+                pass
+            case Err(error=why):
+                refused.append(why)
+    return Stated(kept=tuple(facts[:MAX_FACTS]), refused=tuple(refused))
+
+
+def verify_task(
+    prompt: PromptRef, facts: Sequence[Fact], chunk: Chunk, about: Mapping[str, str]
+) -> JudgeTask[VerifyAnswer]:
+    """The verify model's question: each fact as a claim, with only the passages it names."""
+    return JudgeTask(
+        prompt=prompt, data={"claims": tuple(_claim(fact, chunk) for fact in facts)}, answer=VerifyAnswer, about=about
+    )
+
+
+def held_facts(answer: VerifyAnswer, facts: Sequence[Fact]) -> tuple[Fact, ...]:
+    """The facts whose claims hold, in order."""
+    held = _holding(answer, len(facts))
+    return tuple(fact for number, fact in enumerate(facts, start=1) if number in held)
 
 
 def _claim(fact: Fact, chunk: Chunk) -> JudgeDatum:

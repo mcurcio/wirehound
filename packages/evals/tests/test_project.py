@@ -229,3 +229,40 @@ def test_the_queue_gets_failed_calls_first_and_never_a_call_twice() -> None:
 def test_without_its_queue_the_fill_asks_for_setup() -> None:
     with pytest.raises(QueueMissingError):
         Project(FakeApi(), environment="prod").fill_queue(since=SINCE, size=5, rng=Random(0))  # noqa: S311 - a sample, not a secret
+
+
+def test_a_queue_made_by_an_earlier_version_names_the_scores_to_add_by_hand() -> None:
+    api = FakeApi()
+    project = Project(api, environment="prod")
+    _setup(project)
+    (queue,) = api.queues
+    queue.score_config_ids = queue.score_config_ids[:-1]  # as made before the last queue score existed
+    outcomes = {
+        o.step: o
+        for o in project.setup(
+            judge_model="judge-model", llm_base_url="http://llm", llm_key=lambda: "key", sampling=0.2
+        )
+    }
+    assert outcomes["queue"].status == "ok"
+    assert outcomes["queue"].note is not None
+    assert "verify_agrees" in outcomes["queue"].note
+    assert outcomes["judges"].note is None
+
+
+# --- data blocks -------------------------------------------------------------------------------------------------
+
+
+def test_data_blocks_reads_each_calls_data_block_of_the_live_environment() -> None:
+    api, asked = FakeApi(), list[dict[str, Any]]()
+    api.calls = [_call("a", "Harbor DB 3.1 adds row-level locks"), SimpleNamespace(id="b", input="not JSON")]
+
+    def get_many(**query: Any) -> SimpleNamespace:
+        asked.append(query)
+        return _page(api.calls)
+
+    api.observations = SimpleNamespace(get_many=get_many)
+    blocks = list(Project(api, environment="prod").data_blocks("digest", since=SINCE))
+    assert blocks == [{"title_1": "Harbor DB 3.1 released", "text": "Harbor DB 3.1 adds row-level locks."}]
+    assert [(each["name"], each["environment"], each["from_start_time"]) for each in asked] == [
+        ("digest", "prod", SINCE)
+    ]

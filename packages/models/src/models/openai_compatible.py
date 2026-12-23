@@ -7,7 +7,6 @@ import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Final, Literal
 from uuid import UUID
 
@@ -19,7 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr, Valid
 
 from checked_line.pruning import readable
 from checked_line.untrusted import UntrustedText
-from models.port import TRACE_GROUP, TRACE_SESSION, JudgeDatum, JudgeTask, ModelError, Vector
+from models.port import TRACE_GROUP, TRACE_SESSION, JudgeTask, ModelError, SentCall, Vector
+from models.wire import sent, strict_schema
 from observability.tracing import LangfuseProject, trace_attributes, trace_openai, trace_score
 from primitives.result import Err, Ok, Result
 
@@ -100,13 +100,16 @@ class OpenAICompatibleModels:
         embed_model: str | None,
         timeout_seconds: float,
         tracing: LangfuseProject | None,
+        traced_elsewhere: bool = False,
     ) -> None:
         """``tracing``: ``observability.tracing.TracingSettings.project()``; ``None`` traces nothing. ``embed_model``:
-        ``None`` where nothing is embedded (every embedding is then ``unavailable``)."""
+        ``None`` where nothing is embedded (every embedding is then ``unavailable``). ``traced_elsewhere``: the
+        process already traces to ``tracing`` (``observability.tracing.trace_openai``) and ends that itself, so this
+        adapter neither starts nor ends it: many adapters can then share one client, as an eval's do."""
         self._judge_model = judge_model
         self._embed_model = embed_model
         self._tracing = tracing
-        self._flush = trace_openai(tracing) if tracing else None
+        self._flush = trace_openai(tracing) if tracing and not traced_elsewhere else None
         self._trace: dict[str, Any] = {"langfuse_public_key": tracing.public_key} if tracing else {}
         self._attributes: Callable[..., AbstractContextManager[object]] = (
             trace_attributes if tracing else lambda **_: nullcontext()
@@ -149,29 +152,9 @@ class OpenAICompatibleModels:
     async def judge[A: BaseModel](self, task: JudgeTask[A]) -> Result[A, ModelError]:
         """Asks for the answer three ways, since not every endpoint honours ``response_format`` (some drop it, and the
         model then answers free text): the strict JSON schema in ``response_format``, the same schema in the
-        instructions, and a reply read tolerantly, where the JSON object in it that fits is the answer. A text that
-        does not fit, or that holds two different objects that fit, is sent back once, with what was wrong; a second
-        that does not fit is ``malformed``."""
-        schema = _strict_schema(task.answer)
-        messages: list[ChatCompletionMessageParam] = [
-            {"role": "system", "content": _instructions(task.prompt.text, schema)},
-            {"role": "user", "content": _data_block(task.data)},
-        ]
-        first = await self._judged(task, schema, messages)
-        if not isinstance(first, _Unfit):
-            return _counted("judge", first)
-        _ASKED_AGAIN.inc()
-        _LOG.info("judge: the answer did not fit its schema, asked once more")
-        again = await self._judged(
-            task,
-            schema,
-            [*messages, {"role": "assistant", "content": first.text}, {"role": "user", "content": _retry(first)}],
-        )
-        return _counted("judge", Err("malformed") if isinstance(again, _Unfit) else again)
-
-    async def _judged[A: BaseModel](
-        self, task: JudgeTask[A], schema: dict[str, object], messages: list[ChatCompletionMessageParam]
-    ) -> "Result[A, ModelError] | _Unfit":
+        instructions (``wire.sent``), and a reply read tolerantly, where the JSON object in it that fits is the answer.
+        A text that does not fit, or that holds two different objects that fit, is sent back once, with what was
+        wrong; a second that does not fit is ``malformed``."""
         name, version = task.prompt.name, task.prompt.version
         trace = self._trace and {
             **self._trace,
@@ -180,22 +163,58 @@ class OpenAICompatibleModels:
             **_trace_id(task.about),
         }
         with self._attributes(session_id=task.about.get(TRACE_SESSION), tags=(name,)):
-            reply = await self._ask(
-                "judge",
-                lambda: self._client.chat.completions.create(
-                    model=self._judge_model,
-                    messages=messages,
-                    response_format={
-                        "type": "json_schema",
-                        "json_schema": {"name": task.answer.__name__, "schema": schema, "strict": True},
-                    },
-                    **trace,
-                ),
-                ChatCompletion,
-            )
+            return await self._answered(sent(task.prompt.text, task.data, task.answer), task.answer, trace)
+
+    async def replay[A: BaseModel](self, call: SentCall, answer: type[A], *, name: str) -> Result[A, ModelError]:
+        """``port.ReplayPort``: ``call`` sent again to this adapter's judge model, read as :meth:`judge` reads a reply.
+        Traced, when tracing is on, under ``name`` and in whatever trace is current."""
+        trace = self._trace and {**self._trace, "name": name}
+        return await self._answered(call, answer, trace)
+
+    async def _answered[A: BaseModel](
+        self, call: SentCall, answer: type[A], trace: Mapping[str, Any]
+    ) -> Result[A, ModelError]:
+        schema = strict_schema(answer)
+        messages: list[ChatCompletionMessageParam] = [
+            {"role": "system", "content": call.instructions},
+            {"role": "user", "content": call.data},
+        ]
+        first = await self._judged(answer, schema, messages, trace)
+        if not isinstance(first, _Unfit):
+            return _counted("judge", first)
+        _ASKED_AGAIN.inc()
+        _LOG.info("judge: the answer did not fit its schema, asked once more")
+        again = await self._judged(
+            answer,
+            schema,
+            [*messages, {"role": "assistant", "content": first.text}, {"role": "user", "content": _retry(first)}],
+            trace,
+        )
+        return _counted("judge", Err("malformed") if isinstance(again, _Unfit) else again)
+
+    async def _judged[A: BaseModel](
+        self,
+        answer: type[A],
+        schema: dict[str, object],
+        messages: list[ChatCompletionMessageParam],
+        trace: Mapping[str, Any],
+    ) -> "Result[A, ModelError] | _Unfit":
+        reply = await self._ask(
+            "judge",
+            lambda: self._client.chat.completions.create(
+                model=self._judge_model,
+                messages=messages,
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {"name": answer.__name__, "schema": schema, "strict": True},
+                },
+                **trace,
+            ),
+            ChatCompletion,
+        )
         match reply:
-            case Ok(value=answer):
-                return _answer(answer, task.answer)
+            case Ok(value=completion):
+                return _answer(completion, answer)
             case Err():
                 return reply
 
@@ -344,59 +363,3 @@ def _trace_id(about: Mapping[str, str]) -> dict[str, str]:
         with contextlib.suppress(ValueError):
             return {"trace_id": UUID(group).hex}
     return {}
-
-
-def _instructions(prompt: str, schema: dict[str, object]) -> str:
-    """The prompt, and the answer's form for an endpoint that drops ``response_format``."""
-    return (
-        f"{prompt.rstrip()}\n\n"
-        "Reply with only one JSON object, with no prose and no code fence around it. It must match this JSON schema:\n"
-        f"{json.dumps(schema, ensure_ascii=False)}"
-    )
-
-
-def _data_block(data: Mapping[str, JudgeDatum]) -> str:
-    """JSON, so a text ends where its quotes end and cannot pose as another field; nested data stays nested."""
-    return json.dumps({name: _datum(datum) for name, datum in data.items()}, ensure_ascii=False, indent=1)
-
-
-type _Json = str | bool | list[_Json] | dict[str, _Json] | None
-
-
-def _datum(datum: JudgeDatum) -> _Json:
-    match datum:
-        case UntrustedText():
-            return readable(datum)
-        case bool() | None:
-            return datum
-        case datetime():
-            return datum.isoformat()
-        case tuple():
-            return [_datum(each) for each in datum]
-        case Mapping():
-            return {name: _datum(each) for name, each in datum.items()}
-        case _:
-            return str(datum)
-
-
-def _strict_schema(answer: type[BaseModel]) -> dict[str, object]:
-    """``answer``'s JSON schema in the subset that structured output takes: every object closed, every property
-    required, no defaults."""
-    schema = _strict(answer.model_json_schema())
-    assert isinstance(schema, dict)  # noqa: S101 - narrows the type: an object stays one
-    return schema
-
-
-def _strict(node: object) -> object:
-    if isinstance(node, list):
-        return [_strict(each) for each in node]
-    if not isinstance(node, dict):
-        return node
-    strict: dict[str, object] = {key: _strict(value) for key, value in node.items() if key != "default"}
-    if isinstance(properties := node.get("properties"), dict) and node.get("type") == "object":
-        strict |= {
-            "properties": {name: _strict(value) for name, value in properties.items()},
-            "required": list(properties),
-            "additionalProperties": False,
-        }
-    return strict

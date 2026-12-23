@@ -262,18 +262,23 @@ def test_a_bad_entry_is_told_with_its_line(tmp_path: Path, capsys: pytest.Captur
 
 
 @pytest.fixture
-def model_stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The model's stand-in of the example stack, and Story desk's model settings for it."""
+def stub_url() -> Iterator[str]:
+    """The model's stand-in of the example stack, running: its address, up to and with ``/v1``."""
     stub = runpy.run_path(str(EXAMPLES / "model-stub/server.py"))
     server = ThreadingHTTPServer(("127.0.0.1", 0), stub["Model"])
     Thread(target=server.serve_forever, daemon=True).start()
-    for setting, value in MODEL_SETTINGS.items():
-        monkeypatch.setenv(setting, value)
-    monkeypatch.setenv("STORY_DESK_MODEL_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
-    monkeypatch.delenv("TRACER", raising=False)
-    yield
+    yield f"http://127.0.0.1:{server.server_port}/v1"
     server.shutdown()
     server.server_close()
+
+
+@pytest.fixture
+def model_stub(stub_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model's stand-in, and Story desk's model settings for it."""
+    for setting, value in MODEL_SETTINGS.items():
+        monkeypatch.setenv(setting, value)
+    monkeypatch.setenv("STORY_DESK_MODEL_BASE_URL", stub_url)
+    monkeypatch.delenv("TRACER", raising=False)
 
 
 def test_the_model_stub_matches_any_title_of_a_report_with_any_title_of_a_lead() -> None:
@@ -392,3 +397,128 @@ def test_an_evals_command_names_the_missing_langfuse_project(
     said = capsys.readouterr().err
     for name in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
         assert name in said
+
+
+DIGEST_EVAL_SETTINGS = {
+    "DIGEST_DESK_MODEL_BASE_URL": "http://127.0.0.1:9/v1",  # nobody is there
+    "DIGEST_DESK_MODEL_API_KEY": "a key",
+    "DIGEST_DESK_VERIFY_MODEL": "verify-1",
+    "DIGEST_EVAL_EMBED_MODEL": "embed-1",
+}
+
+
+@pytest.fixture
+def digest_eval_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    for setting, value in DIGEST_EVAL_SETTINGS.items():
+        monkeypatch.setenv(setting, value)
+    for name in (
+        "LANGFUSE_HOST",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+        "EVALS_LLM_BASE_URL",
+        "EVALS_LLM_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.usefixtures("digest_eval_settings")
+def test_digest_eval_compares_the_models_on_the_traps_and_never_asks_twice(
+    stub_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "eval.json"
+    monkeypatch.setenv("DIGEST_DESK_MODEL_BASE_URL", stub_url)
+    assert launcher.main(["digest-eval", "--models", "big,mid,small", "--out", str(out)]) == 0
+    said = capsys.readouterr().out.splitlines()
+    assert said[0] == f"5 cases (5 traps, 0 traced), verify verify-1, embeddings embed-1, judge none; answers in {out}"
+    assert said[1].split()[0] == "model"
+    assert [line.split()[0] for line in said[2:5]] == ["big", "mid", "small"]
+    assert said[-1] == "no model passes", "the stub states each passage's first words: it misses the traps' figures"
+
+    # Every answer is in the file: a second run asks nobody, and tells the same.
+    monkeypatch.setenv("DIGEST_DESK_MODEL_BASE_URL", "http://127.0.0.1:9/v1")
+    assert launcher.main(["digest-eval", "--models", "big,mid,small", "--out", str(out)]) == 0
+    again = capsys.readouterr().out.splitlines()
+    assert again == [f"the cases of {out}: delete it for a new sample", *said]
+
+
+@pytest.mark.usefixtures("digest_eval_settings")
+def test_digest_eval_names_each_setting_it_lacks_and_never_a_value(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("DIGEST_DESK_VERIFY_MODEL", "DIGEST_EVAL_EMBED_MODEL"):
+        monkeypatch.delenv(name)
+    assert launcher.main(["digest-eval", "--models", "a,b,c"]) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("digest-eval cannot start:\n")
+    assert all(f"\n  {name}: " in said for name in ("DIGEST_DESK_VERIFY_MODEL", "DIGEST_EVAL_EMBED_MODEL"))
+    assert "a key" not in said
+
+    for setting, value in DIGEST_EVAL_SETTINGS.items():
+        monkeypatch.setenv(setting, value)
+    assert launcher.main(["digest-eval", "--models", "a,b,c", "--judge-model", "judge-1"]) == 1
+    said = capsys.readouterr().err
+    assert all(f"\n  {name}: " in said for name in ("EVALS_LLM_BASE_URL", "EVALS_LLM_API_KEY"))
+
+    monkeypatch.setenv("LANGFUSE_HOST", "http://langfuse.example")
+    assert launcher.main(["digest-eval", "--models", "a,b,c"]) == 1
+    said = capsys.readouterr().err
+    assert all(name in said for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"))
+
+
+@pytest.mark.parametrize("models", ["a,,b,c", "a,a,b", ""])
+def test_digest_eval_needs_each_model_once(models: str) -> None:
+    with pytest.raises(SystemExit):
+        launcher.main(["digest-eval", "--models", models])
+
+
+@pytest.mark.parametrize("models", ["a", "a,b"])
+def test_digest_eval_needs_three_models_and_says_why(models: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        launcher.main(["digest-eval", "--models", models])
+    said = capsys.readouterr().err
+    assert "3 models at least" in said
+    assert "with two neither can miss one" in said
+
+
+STORY_EVAL = ["story-eval", "--models", "local,luna", "--judge-model", "judge-1"]
+WINDOW = ["--from", "2026-12-21T22:00:00+00:00", "--until", "2026-12-22T18:00:00+00:00"]
+
+
+@pytest.fixture
+def story_eval_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in {
+        "LANGFUSE_HOST": "http://127.0.0.1:9",
+        "LANGFUSE_PUBLIC_KEY": "pk",
+        "LANGFUSE_SECRET_KEY": "a secret",
+        "EVALS_LLM_BASE_URL": "http://127.0.0.1:9/v1",
+        "EVALS_LLM_API_KEY": "a key",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
+@pytest.mark.usefixtures("story_eval_settings")
+def test_story_eval_names_each_setting_it_lacks_and_never_a_value(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("EVALS_LLM_API_KEY")
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY")
+    assert launcher.main([*STORY_EVAL, *WINDOW]) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("story-eval cannot start:\n")
+    assert "LANGFUSE_PUBLIC_KEY" in said
+    assert "a secret" not in said
+
+
+@pytest.mark.usefixtures("story_eval_settings")
+def test_story_eval_never_sends_its_calls_to_the_live_environment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", "sdk-experiment")
+    assert launcher.main([*STORY_EVAL, *WINDOW]) == 1
+    assert "the live traces' environment cannot be 'sdk-experiment'" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("story_eval_settings")
+def test_story_eval_needs_a_window_that_ends_after_it_starts(capsys: pytest.CaptureFixture[str]) -> None:
+    assert launcher.main([*STORY_EVAL, "--from", WINDOW[3], "--until", WINDOW[1]]) == 1
+    assert "--until must come after --from" in capsys.readouterr().err

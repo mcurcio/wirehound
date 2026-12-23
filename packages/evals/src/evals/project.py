@@ -6,7 +6,8 @@ object: none touched) or ``skipped`` (a step it rests on did not end ok or chang
 - ``connection``: the LLM connection (``rubric.CONNECTION_PROVIDER``), upserted every time, since Langfuse never
   returns the stored key, so it cannot be compared;
 - ``score_configs``: created when absent, updated when the description or bounds differ;
-- ``queue``: the owner's review queue, created when absent (the API has no update);
+- ``queue``: the owner's review queue, created when absent. The API cannot change a queue, so one that lacks a score
+  this version grades with is kept, and the outcome's note names the scores to add in Langfuse's UI;
 - ``judges``: created when absent, updated when prompt, model, mapping or output differ. Langfuse checks the model
   with a live call on each write, so an unchanged judge is never rewritten. A judge Langfuse paused (billing,
   authentication, connectivity) fails the step with ``JudgePaused``; only its UI resumes one;
@@ -39,6 +40,8 @@ from evals.rubric import (
     paused_reason,
     rule_fields,
 )
+from evals.sets import RecordedCall
+from evals.traced import cursors, data_block, metadata, reply, sent_call
 
 type StepStatus = Literal["ok", "changed", "duplicate", "skipped"]
 
@@ -55,6 +58,8 @@ class JudgePausedError(Exception):
 class StepOutcome:
     step: str
     status: StepStatus
+    note: str | None = None
+    """What the owner has to do by hand, when anything."""
 
 
 @final
@@ -107,6 +112,7 @@ class Project:
         self._api = api
         self._environment = environment
         self._score_config_ids: dict[str, str] = {}
+        self._notes: dict[str, str] = {}
         self._judge_ids: dict[str, str] = {}
 
     # --- setup ----------------------------------------------------------------------------------------------------
@@ -119,6 +125,7 @@ class Project:
         Raises:
             JudgePausedError: after every judge is written, when Langfuse holds one paused."""
         outcomes: dict[str, StepStatus] = {}
+        self._notes = {}
 
         def run(step: str, needs: tuple[str, ...], do: Callable[[], StepStatus]) -> None:
             unmet = any(outcomes.get(before) not in ("ok", "changed") for before in needs)
@@ -129,7 +136,7 @@ class Project:
         run("queue", ("score_configs",), self._queue)
         run("judges", ("connection", "score_configs"), lambda: self._judges(judge_model))
         run("rules", ("judges",), lambda: self._rules(sampling))
-        return tuple(StepOutcome(step, status) for step, status in outcomes.items())
+        return tuple(StepOutcome(step, status, self._notes.get(step)) for step, status in outcomes.items())
 
     def _connection(self, base_url: str, model: str, key: Callable[[], str]) -> StepStatus:
         self._api.llm_connections.upsert(**connection_fields(base_url=base_url, model=model), secret_key=key())
@@ -171,6 +178,11 @@ class Project:
         if decision.verb == "duplicate":
             return "duplicate"
         if decision.verb == "keep":
+            (held,) = [q for q in queues if q.name == QUEUE_NAME]
+            graded = {str(config_id) for config_id in (getattr(held, "score_config_ids", None) or ())}
+            missing = sorted(name for name in QUEUE_SCORES if self._score_config_ids[name] not in graded)
+            if missing:
+                self._notes["queue"] = f"add the scores {', '.join(missing)} to {QUEUE_NAME!r} in Langfuse"
             return "ok"
         self._api.annotation_queues.create_queue(
             name=QUEUE_NAME,
@@ -180,7 +192,7 @@ class Project:
         return "changed"
 
     def _judges(self, model: str) -> StepStatus:
-        held = [_wire(e) for e in _cursors(lambda cursor: self._api.evaluators.list(limit=_PAGE, cursor=cursor))]
+        held = [_wire(e) for e in cursors(lambda cursor: self._api.evaluators.list(limit=_PAGE, cursor=cursor))]
         decisions = []
         for spec in JUDGES:
             desired = evaluator_fields(spec, model=model)
@@ -211,7 +223,7 @@ class Project:
         return status
 
     def _rules(self, sampling: float) -> StepStatus:
-        held = [_wire(r) for r in _cursors(lambda cursor: self._api.evaluation_rules.list(limit=_PAGE, cursor=cursor))]
+        held = [_wire(r) for r in cursors(lambda cursor: self._api.evaluation_rules.list(limit=_PAGE, cursor=cursor))]
         decisions = []
         for spec in RULES:
             desired = rule_fields(spec, judge_ids=self._judge_ids, environment=self._environment, sampling=sampling)
@@ -267,7 +279,7 @@ class Project:
 
     def _judge_scores(self, since: datetime) -> Iterator[JudgeScore]:
         """The read judges' boolean scores on calls since ``since``; a score on a whole trace has no call, so none."""
-        for score in _cursors(
+        for score in cursors(
             lambda cursor: self._api.scores.get_many(
                 fields="subject",
                 name=",".join(sorted(READ_SCORES)),
@@ -286,20 +298,51 @@ class Project:
 
     # --- check ----------------------------------------------------------------------------------------------------
 
+    def data_blocks(self, observation: str, *, since: datetime) -> Iterator[dict[str, Any]]:
+        """The data block of each call named ``observation`` traced since ``since`` in the live environment, as the
+        call sent it; a call whose input cannot be read is left out."""
+        for each in self._calls(observation, since):
+            if (data := data_block(each.input)) is not None:
+                yield data
+
+    def recorded(self, observation: str, *, since: datetime, until: datetime) -> Iterator[RecordedCall]:
+        """Each call named ``observation`` traced from ``since`` to ``until`` in the live environment whose input and
+        reply can be read, with the prompt and version it names. The models adapter traces a call's second try under
+        the same name: only an observation's first sending is taken, the one whose call is not a retry (two
+        messages)."""
+        for each in self._calls(observation, since, until):
+            call, text = sent_call(each.input), reply(each.output)
+            if call is None or text is None or _messages(each.input) != 2:
+                continue
+            held = metadata(getattr(each, "metadata", None))
+            yield RecordedCall(
+                id=each.id,
+                trace_id=each.trace_id,
+                call=call,
+                reply=text,
+                about={key: value for key, value in held.items() if isinstance(value, str)},
+            )
+
+    def _calls(self, observation: str, since: datetime, until: datetime | None = None) -> Iterator[Any]:
+        """Each call named ``observation`` traced since ``since`` (and before ``until``) in the live environment, with
+        its input, output and metadata."""
+        return cursors(
+            lambda cursor: self._api.observations.get_many(
+                name=observation,
+                environment=self._environment,
+                from_start_time=since,
+                to_start_time=until,
+                fields="core,basic,io,metadata",
+                limit=_PAGE,
+                cursor=cursor,
+            )
+        )
+
     def check_headlines(self, *, since: datetime) -> CheckReport:
         """Score ``headline_rules`` on every ``headline`` call traced since ``since``. A score's id is derived from its
         call's, so checking a call again replaces its score rather than adding one."""
         scored = broken = unreadable = 0
-        for observation in _cursors(
-            lambda cursor: self._api.observations.get_many(
-                name=_HEADLINE,
-                environment=self._environment,
-                from_start_time=since,
-                fields="core,basic,io",
-                limit=_PAGE,
-                cursor=cursor,
-            )
-        ):
+        for observation in self._calls(_HEADLINE, since):
             read = _headline_call(observation.input, observation.output)
             if read is None:
                 unreadable += 1
@@ -325,17 +368,18 @@ class Project:
         return CheckReport(scored=scored, broken=broken, unreadable=unreadable)
 
 
-def _headline_call(raw_input: object, raw_output: object) -> tuple[str, str] | None:
-    """The headline a call answered and the sources it was written from, or ``None`` when either cannot be read. The
-    observation's input is the messages sent (``[1]`` the data block, as JSON text), its output the model's message."""
+def _messages(raw_input: object) -> int:
     try:
         messages: Any = json.loads(raw_input) if isinstance(raw_input, str) else raw_input
-        data = json.loads(messages[1]["content"])
-        output: Any = json.loads(raw_output) if isinstance(raw_output, str) else raw_output
-        content = output["content"]
-    except (ValueError, TypeError, LookupError):
-        return None
-    if not isinstance(data, dict) or not isinstance(content, str):
+        return len(messages)
+    except (ValueError, TypeError):
+        return 0
+
+
+def _headline_call(raw_input: object, raw_output: object) -> tuple[str, str] | None:
+    """The headline a call answered and the sources it was written from, or ``None`` when either cannot be read."""
+    data, content = data_block(raw_input), reply(raw_output)
+    if data is None or content is None:
         return None
     headline = headline_of(content)
     return None if headline is None else (headline, sources_of(data))
@@ -396,16 +440,6 @@ def _pages(fetch: Callable[[int], Any]) -> Iterator[Any]:
         if page >= response.meta.total_pages:
             return
         page += 1
-
-
-def _cursors(fetch: Callable[[str | None], Any]) -> Iterator[Any]:
-    cursor: str | None = None
-    while True:
-        response = fetch(cursor)
-        yield from response.data
-        cursor = getattr(response.meta, "cursor", None)
-        if not cursor:
-            return
 
 
 __all__: Sequence[str] = (

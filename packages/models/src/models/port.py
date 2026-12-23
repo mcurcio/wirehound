@@ -97,6 +97,16 @@ class NoNotes:
         del about, name, kept, comment
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class SentCall:
+    """A judgement as it goes over the wire: the instructions (the prompt and the answer's schema) and the data block,
+    each one message's text. A traced call's input holds both, so a call can be sent again exactly as it was."""
+
+    instructions: str
+    data: str
+
+
 class ModelPort(Protocol):
     async def embed(self, texts: Sequence[UntrustedText]) -> Result[tuple[Vector, ...], ModelError]:
         """One vector per text, in order, from the install's embedding model."""
@@ -104,4 +114,11 @@ class ModelPort(Protocol):
 
     async def judge[A: BaseModel](self, task: JudgeTask[A]) -> Result[A, ModelError]:
         """Structured output validated against ``task.answer`` here, again, whatever the gateway claims."""
+        ...
+
+
+class ReplayPort(Protocol):
+    async def replay[A: BaseModel](self, call: SentCall, answer: type[A], *, name: str) -> Result[A, ModelError]:
+        """``call`` sent again as it is, its reply read as ``answer``, as ``ModelPort.judge`` reads one (one more try
+        when it does not fit). ``name`` names the call in a trace."""
         ...

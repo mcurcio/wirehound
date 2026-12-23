@@ -426,6 +426,7 @@ dependencies = [
     { name = "prometheus-client" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -441,6 +442,7 @@ requires-dist = [
     { name = "prometheus-client", specifier = "==0.26.0" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-settings", specifier = "==2.16.4" },
+    { name = "pyyaml", specifier = "==6.0.4" },
 ]
 
 [[package]]
@@ -471,14 +473,20 @@ name = "evals"
 version = "0.0.0"
 source = { editable = "packages/evals" }
 dependencies = [
+    { name = "checked-line" },
     { name = "langfuse" },
+    { name = "models" },
+    { name = "primitives" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "checked-line", editable = "packages/checked_line" },
     { name = "langfuse", specifier = "==5.3.0" },
+    { name = "models", editable = "packages/models" },
+    { name = "primitives", editable = "packages/primitives" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-settings", specifier = "==2.16.4" },
 ]
