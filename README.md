@@ -218,9 +218,11 @@ in the last 72 hours, a batch a minute. `POST /v1/feedback` keeps what the reade
 
 **The author's tools.** An agent keeps the profile through Author tools, an MCP server (streamable HTTP) at
 `http://localhost:8082/mcp` that takes `Authorization: Bearer <AUTHOR_TOOLS_TOKEN>` (in `local/.env`). Its tools:
-`stories_list`, `story_get`, `profile_get`, `profile_preview`, `profile_set`, `feedback_record`, `feedback_list`.
-`profile_set` takes the `changes` that `profile_preview` answered for the same draft and is refused unless they are
-exactly the changes it makes, so an install's tool gate can ask a person before any call whose `changes` is not empty.
+`stories_list`, `story_get`, `profile_get`, `profile_preview`, `profile_set`, `profile_set_gated`, `feedback_record`,
+`feedback_list`. `profile_set` writes a draft that makes no change needing approval and refuses any other.
+`profile_set_gated` writes one that does: it takes the `changes` that `profile_preview` answered for the same draft and
+is refused unless they are exactly the changes it makes. So an install's tool gate asks a person before every
+`profile_set_gated` call (the one tool hinted destructive), and needs no rule on its arguments.
 It holds no state: it calls Consumer API (a login of scope `deliver`) and the Interest desk (scope `author`).
 
 An install from before 2.5.0: run `examples/setup.sh` again (it adds the new secrets and `authors.yaml`), then make
