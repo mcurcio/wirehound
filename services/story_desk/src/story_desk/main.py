@@ -20,7 +20,7 @@ from evals import picks
 from evals.eval_sets import EXPERIMENT_ENVIRONMENT, EvalSets
 from evals.project import Project
 from evals.sets import SetItem, SetSpec
-from evals.settings import JudgeEndpointSettings, LangfuseSettings
+from evals.settings import CandidateEndpointSettings, EndpointSettings, JudgeEndpointSettings, LangfuseSettings
 from events.emitter import Emitter
 from events.handler import Route
 from events.intake import HopToken, Intake, install
@@ -310,12 +310,17 @@ class StoryEvalPlan:
 
 
 def story_eval(
-    plan: StoryEvalPlan, *, project: LangfuseSettings, endpoint: JudgeEndpointSettings, version: JudgeVersion
+    plan: StoryEvalPlan,
+    *,
+    project: LangfuseSettings,
+    candidates: CandidateEndpointSettings,
+    judges: JudgeEndpointSettings,
+    version: JudgeVersion,
 ) -> str:
     """Make Story desk's eval sets in Langfuse when they do not exist yet (``app.eval_sets``), run every model of
     ``plan`` on each as an experiment, and answer each set's table (``evals.picks.report``), each run's link, and any
     run that could not be graded whole. ``version``: the judge version the desk runs (``JudgementSettings.version``).
-    Every call goes through ``endpoint``: the candidates' and the judges'.
+    The candidates' calls go through ``candidates``, the judges' through ``judges``.
 
     Raises ``ValueError`` when the live environment is where experiments are traced, and
     ``evals.eval_sets.IncompleteSetError``."""
@@ -345,7 +350,7 @@ def story_eval(
             ]
         return recorded_items(asked_with(calls, headline_prompt), plan.headlines, rng, prefer_candidates=False)
 
-    def opened(model: str) -> Callable[[], AbstractAsyncContextManager[ReplayPort]]:
+    def opened(model: str, endpoint: EndpointSettings) -> Callable[[], AbstractAsyncContextManager[ReplayPort]]:
         @asynccontextmanager
         async def models() -> AsyncIterator[ReplayPort]:
             adapter = OpenAICompatibleModels(
@@ -374,8 +379,8 @@ def story_eval(
                     spec,
                     items,
                     model=model,
-                    candidate=opened(model),
-                    judges=opened(plan.judge_model),
+                    candidate=opened(model, candidates),
+                    judges=opened(plan.judge_model, judges),
                     run_name=f"{model} {started:%Y-%m-%d %H:%M}",
                     time_limit=plan.time_limit,
                     concurrency=plan.concurrency,

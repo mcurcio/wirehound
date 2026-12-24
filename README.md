@@ -363,7 +363,8 @@ the sets are small, so read those as a tie).
 
 ```bash
 export LANGFUSE_HOST=... LANGFUSE_PUBLIC_KEY=... LANGFUSE_SECRET_KEY=... LANGFUSE_TRACING_ENVIRONMENT=<the live one>
-export EVALS_LLM_BASE_URL=... EVALS_LLM_API_KEY=...   # every candidate's and judge's call goes through it
+export EVALS_CANDIDATES_LLM_BASE_URL=... EVALS_CANDIDATES_LLM_API_KEY=...   # the candidates' calls
+export EVALS_LLM_BASE_URL=... EVALS_LLM_API_KEY=...   # the judges' calls: a key of their own, capped apart
 uv run wirehound story-eval --models <cheapest>,...,<most expensive> --judge-model <a judge model> \
   --from 2026-12-21T22:00:00Z --until 2026-12-22T18:00:00Z
 ```

@@ -195,7 +195,8 @@ def _parser() -> argparse.ArgumentParser:
         "labelled seed cases) unless they exist, run each model on each as a Langfuse experiment, print each set's "
         "counts, the cheapest model that passes and the near ties, then exit. Settings: LANGFUSE_HOST, "
         "LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_TRACING_ENVIRONMENT (the live traces'); "
-        "EVALS_LLM_BASE_URL and EVALS_LLM_API_KEY, which every candidate's and judge's call goes through. Model "
+        "EVALS_CANDIDATES_LLM_BASE_URL and EVALS_CANDIDATES_LLM_API_KEY, which the candidates' calls go through; "
+        "EVALS_LLM_BASE_URL and EVALS_LLM_API_KEY, which the judges' calls go through. Model "
         "calls: (recorded places + 3 x seed places + headlines) per model, one more try for an answer that does not "
         "fit, and the judges' calls",
     )
@@ -573,14 +574,18 @@ def _story_eval(arguments: argparse.Namespace) -> int:
     """``story_desk.main.story_eval``: unusable settings named; a refused environment or an incomplete run in one
     line; exit 1."""
     from evals.eval_sets import IncompleteSetError
-    from evals.settings import JudgeEndpointSettings, LangfuseSettings
+    from evals.settings import CandidateEndpointSettings, JudgeEndpointSettings, LangfuseSettings
     from sameness.version import VersionFingerprint
     from story_desk.main import DESK_TIME_LIMIT, StoryEvalPlan, judge_version, story_eval
 
     try:
-        project, endpoint = LangfuseSettings(), JudgeEndpointSettings()
+        project, candidates, judges = LangfuseSettings(), CandidateEndpointSettings(), JudgeEndpointSettings()
     except ValidationError as error:
-        read = ((LangfuseSettings, "LANGFUSE_"), (JudgeEndpointSettings, "EVALS_"))
+        read = (
+            (LangfuseSettings, "LANGFUSE_"),
+            (CandidateEndpointSettings, "EVALS_CANDIDATES_"),
+            (JudgeEndpointSettings, "EVALS_"),
+        )
         return _fail(_unusable("story-eval", error, *read))
     if arguments.until <= arguments.since:
         return _fail("story-eval: --until must come after --from")
@@ -607,7 +612,7 @@ def _story_eval(arguments: argparse.Namespace) -> int:
         concurrency=arguments.concurrency,
     )
     try:
-        told = story_eval(plan, project=project, endpoint=endpoint, version=version)
+        told = story_eval(plan, project=project, candidates=candidates, judges=judges, version=version)
     except (ValueError, IncompleteSetError) as error:
         return _fail(f"story-eval cannot run: {error}")
     print(told)
