@@ -20,6 +20,7 @@ from story_desk.app.eval_sets import (
     place_set,
     recorded_items,
     seed_items,
+    stocked,
 )
 from story_desk.domain.headline import HeadlineAnswer
 from story_desk.main import _headline_prompt
@@ -128,5 +129,13 @@ def test_only_the_desks_calls_asked_with_the_sets_prompt_and_judge_version_are_t
     ]
     assert [each.id for each in asked_with(calls, PROMPT, VERSION)] == ["a"]
     assert [each.id for each in asked_with(calls, PROMPT)] == ["a", "c"]
-    assert PROMPT.version[:8] in place_set(PROMPT, VERSION).name
-    assert VERSION.fingerprint[:8] in place_set(PROMPT, VERSION).name
+    assert stocked(calls, asked_with(calls, PROMPT, VERSION)) == (
+        f"1 of 3 recorded calls asked with this set's prompt; others: 1 with older {VERSION.fingerprint}, "
+        f"1 with {PROMPT.version} other"
+    )
+
+
+def test_a_place_sets_name_holds_both_fingerprints_short_and_without_their_kind() -> None:
+    name = place_set(PROMPT, VERSION).name
+    assert name == f"story-desk/place {PROMPT.version[7:15]} {VERSION.fingerprint[7:15]}"
+    assert "sha256" not in name
