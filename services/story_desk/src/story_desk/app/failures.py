@@ -1,6 +1,6 @@
 """What becomes of an item revision no judge answered for: it waits, an attempt is counted or not, and past the bound
-it is given up (moved from PR 2's ``handlers._wait`` and ``_drop``). The trigger is the next item event of any item
-(``headline.ANY_ITEM_EVENT``); the subject is ``ItemRevisionRef.subject``."""
+it is given up (moved from PR 2's ``handlers._wait`` and ``_drop``). The trigger is a tick
+(``headline.NEXT_TICK``); the subject is ``ItemRevisionRef.subject``."""
 
 import logging
 from typing import Final
@@ -8,7 +8,7 @@ from typing import Final
 from persistence.ports import Parked, ParkResult
 from sameness.tasks import JudgeError
 from story_desk.domain.attempts import Stage, is_attempt, reason_of
-from story_desk.domain.headline import ANY_ITEM_EVENT
+from story_desk.domain.headline import NEXT_TICK
 from story_desk.domain.placement import ItemRevisionRef
 from story_desk.ports import ReadyItem, StoryDeskScope
 
@@ -23,7 +23,7 @@ async def put_back(scope: StoryDeskScope, item: ReadyItem, error: JudgeError, st
     reason = reason_of(error, stage)
     attempt = is_attempt(error, others_answered=await scope.answers.since_tried(revision.subject))
     waits = scope.waiting.failed if attempt else scope.waiting.park
-    answer = await waits(revision.subject, reason, ANY_ITEM_EVENT)
+    answer = await waits(revision.subject, reason, NEXT_TICK)
     if answer == "lost":
         _given_up(revision, reason)
     return answer
@@ -35,7 +35,7 @@ async def drop(scope: StoryDeskScope, parked: Parked) -> None:
     revision = ItemRevisionRef.of_subject(parked.subject)
     if await _placed(scope, revision):
         await scope.waiting.done(parked.subject)
-    elif await scope.waiting.failed(parked.subject, parked.reason, ANY_ITEM_EVENT) == "lost":
+    elif await scope.waiting.failed(parked.subject, parked.reason, NEXT_TICK) == "lost":
         _given_up(revision, parked.reason)
 
 

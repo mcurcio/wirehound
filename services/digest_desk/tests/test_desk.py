@@ -2,11 +2,12 @@
 handlers and checks, a digest model that states what a test tells it, and a verifier that holds a claim only when its
 passages hold every word of it (so a negation the passages lack fails, as a model of another family would find)."""
 
+import asyncio
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, cast
 from uuid import UUID
@@ -51,6 +52,7 @@ from persistence.testing.postgres import fresh_database
 from primitives.result import Err, Ok, Result
 
 NOW: Final = datetime(2026, 12, 21, 12, tzinfo=UTC)
+OLDEST_TICK: Final = timedelta(minutes=5)
 MIGRATIONS: Final = Path(digest_desk.__file__).parent / "migrations"
 LOOK: Final = Actor("digest-desk", CommandCause("look"))
 ITEM: Final = ItemId("a" * 64)
@@ -70,6 +72,9 @@ class MemoryArticles:
 
     async def get(self, item_id: ItemId) -> HeldArticle | None:
         return self._rows.get(item_id)
+
+    async def get_to_change(self, item_id: ItemId) -> HeldArticle | None:
+        return await self.get(item_id)
 
     async def save(self, article: HeldArticle) -> None:
         self._rows.put(article.item_id, article)
@@ -230,8 +235,8 @@ class Desk:
         )
         digesting = Digesting(roles, self.clock)
         emitter = Emitter("digest-desk", self.clock)
-        self.rendered = ArticleRenderedHandler(digesting, self.units, emitter)
-        self.tick = TickHandler(digesting, self.units, emitter)
+        self.rendered = ArticleRenderedHandler(digesting.makers, emitter)
+        self.tick = TickHandler(digesting, self.units, emitter, self.clock, oldest_tick=OLDEST_TICK)
 
     async def deliver[D: EventPayload, P](
         self, handler: EventHandler[D, P, DigestDeskScope], payload: D
@@ -263,12 +268,12 @@ class Desk:
     async def article(self, article: ArticleRendered) -> list[ArticleDigest]:
         return await self.deliver(self.rendered, article)
 
-    async def ticks(self) -> list[ArticleDigest]:
-        return await self.deliver(self.tick, Tick(slot=self.clock.now()))
+    async def ticks(self, *, late: timedelta = timedelta()) -> list[ArticleDigest]:
+        return await self.deliver(self.tick, Tick(slot=self.clock.now() - late))
 
     async def digested(self, rendered: ArticleRendered) -> ArticleDigest:
-        """``rendered`` delivered, then ticks until its revision is told: each chunk is stated in one reply and
-        verified in a later one."""
+        """``rendered`` delivered, then ticks until its revision is told: each chunk is stated in one and verified in
+        a later one."""
         told = await self.article(rendered)
         for _ in range(20):
             if told:
@@ -502,6 +507,42 @@ async def test_a_failed_verify_call_is_tried_again_without_stating_again(desk: D
     assert desk.digest.asked == [("The bridge reopened on Sunday.",)]
 
 
+async def test_an_article_is_only_stored_by_its_event_and_digested_by_ticks(desk: Desk) -> None:
+    assert await desk.article(article("The bridge reopened on Sunday.")) == []
+    assert (desk.digest.asked, desk.verify.asked) == ([], 0)
+    assert await desk.ticks(late=OLDEST_TICK + timedelta(seconds=1)) == []
+    assert desk.digest.asked == [], "a tick held up by a pause does nothing"
+    assert await desk.ticks(late=OLDEST_TICK) == []
+    assert len(desk.digest.asked) == 1
+
+
+async def test_a_revision_stored_while_a_tick_commits_is_not_overwritten() -> None:
+    """The article's event and a tick come by two hops. A tick that has read the article to change it keeps the event
+    waiting, so the event writes over what the tick wrote, never the tick over the event."""
+    async with on_postgres() as units:
+        desk = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
+        await desk.article(article("The bridge reopened on Sunday."))
+        reading, stored = asyncio.Event(), asyncio.Event()
+
+        async def commit(scope: DigestDeskScope) -> None:
+            held = await scope.articles.get_to_change(ITEM)
+            assert held is not None
+            reading.set()
+            with suppress(TimeoutError):  # it waits for this transaction, as it should
+                await asyncio.wait_for(stored.wait(), 0.3)
+            await scope.articles.save(held)
+
+        async def store() -> None:
+            await reading.wait()
+            await desk.article(article("The bridge reopened on Monday.", revision=2))
+            stored.set()
+
+        await asyncio.gather(units.run(LOOK, commit), store())
+        held = await desk.held()
+        assert held is not None
+        assert held.revision == 2
+
+
 async def test_a_reply_makes_at_most_one_model_call_per_chunk(desk: Desk) -> None:
     passages = [_long(each) for each in range(12)]
     chunks = chunked(article(*passages).body)
@@ -531,6 +572,7 @@ async def test_a_stated_chunk_is_never_told(desk: Desk) -> None:
         stated("The plant did not close", 1),
     ]
     assert await desk.article(article("The plant closed on Monday after forty years.")) == []
+    assert await desk.ticks() == []
     ((_, held),) = (await desk.chunks()).items()
     assert (held.verified, [str(fact.line) for fact in held.facts]) == (
         False,
@@ -561,7 +603,8 @@ async def test_a_new_verify_model_verifies_a_verified_chunk_without_stating_agai
     before = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
     await before.digested(article("The bridge reopened on Sunday."))
     after = Desk(units, DigestModel(), Verifier(failing=["unanswered"]), ManualClock(NOW), verify_model="verify-c")
-    assert await after.article(article("The bridge reopened on Sunday.", revision=2)) == []  # its verify call fails
+    assert await after.article(article("The bridge reopened on Sunday.", revision=2)) == []
+    assert await after.ticks() == []  # its verify call fails
     (digest,) = await after.ticks()
     assert (after.digest.asked, after.verify.asked) == ([], 1)
     assert (digest.made_by, lines(digest)) == ("digest=digest-a;verify=verify-c", ["The bridge reopened on Sunday."])

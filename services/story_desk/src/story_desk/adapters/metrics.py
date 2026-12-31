@@ -9,10 +9,14 @@ from sqlalchemy import exists, func, select
 
 from persistence.sqlalchemy.database import Database
 from persistence.sqlalchemy.metrics import read_figures
+from story_desk.adapters.repositories import untried_items
 from story_desk.adapters.tables import HeldSightingRow, MemberRow, StoryRow
 
 _WITHOUT_STORY: Final = Gauge(
     "story_desk_items_without_story", "Items seen over an hour ago that have no story (NaN: database unreachable)"
+)
+_TO_PLACE: Final = Gauge(
+    "story_desk_items_to_place", "Items held and never tried: a tick places one (NaN: database unreachable)"
 )
 _NEWEST_STORY: Final = Gauge(
     "story_desk_newest_story_timestamp_seconds", "When the newest story was founded; 0 when there is none"
@@ -36,6 +40,9 @@ class StoryDeskMetrics:
             .subquery()
         )
         newest = select(func.coalesce(func.extract("epoch", func.max(StoryRow.created_at)), 0)).scalar_subquery()
-        without, founded = await read_figures(self._database, select(func.count(), newest).select_from(late), count=2)
+        untried = select(func.count()).select_from(untried_items().order_by(None).subquery()).scalar_subquery()
+        figures = select(func.count(), newest, untried).select_from(late)
+        without, founded, to_place = await read_figures(self._database, figures, count=3)
         _WITHOUT_STORY.set(without)
         _NEWEST_STORY.set(founded)
+        _TO_PLACE.set(to_place)

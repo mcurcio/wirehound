@@ -344,14 +344,26 @@ class Stack:
         return {(topic, int(partition)): int(at) for _, topic, partition, at, *_ in rows if at != "-"}
 
     def until_caught_up(self, group: str) -> None:
-        """Wait until a consumer group has acknowledged every event: all that they led to is written by then."""
-        _eventually(lambda: self._behind(group) == 0, f"{group} done with its events")
+        """Wait until a consumer group has acknowledged every event there is now: all that they led to is written by
+        then."""
+        ends = {place: end for place, (_, end) in self._offsets(group).items()}
+        _eventually(
+            lambda: all(at >= ends.get(place, 0) for place, (at, _) in self._offsets(group).items()),
+            f"{group} done with its events",
+        )
 
-    def _behind(self, group: str) -> int:
+    def until_placed(self) -> None:
+        """Wait until every item event so far is stored, every stored item is tried, and what that told is written."""
+        self.until_caught_up("story-desk")
+        _eventually(lambda: self.metric("story-desk", "story_desk_items_to_place") == 0, "every item placed")
+        self.until_caught_up("story-desk-placing")
+
+    def _offsets(self, group: str) -> dict[tuple[str, str], tuple[int, int]]:
+        """How far the group has acknowledged each partition, and where the partition ends."""
         described = self._kafka("kafka-consumer-groups.sh", "--describe", "--offsets", "--group", group)
         rows = [line.split() for line in described.splitlines() if line.startswith(f"{group} ")]
         assert rows, described
-        return sum(int(end) - (0 if at == "-" else int(at)) for _, _, _, at, end, *_ in rows)
+        return {(topic, part): (0 if at == "-" else int(at), int(end)) for _, topic, part, at, end, *_ in rows}
 
     def create_topic(self, topic: str) -> None:
         self._kafka("kafka-topics.sh", "--create", "--topic", topic)

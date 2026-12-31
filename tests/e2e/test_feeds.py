@@ -41,7 +41,7 @@ def test_an_article_that_cannot_be_read_is_an_entry_and_stays_that_one_once_it_c
     stack.read("feed", "2026-01-02T00:00Z")  # resumes the one that failed
     [evidence] = stack.tap.until(1, "items", "news.item.evidence.v1", itemId=items[failing], readable=True)
     assert evidence.data["revision"] == 2
-    stack.until_caught_up("story-desk")
+    stack.until_placed()
     stack.until_caught_up("consumer-api")  # whatever the text led to is in the feed by now
     assert _entry(stack, failing).id == before.id
     told = stack.tap.on("stories", "news.story.changed.v2", leadItemId=items[failing])

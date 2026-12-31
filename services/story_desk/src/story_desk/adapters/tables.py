@@ -3,6 +3,7 @@
 
 - ``held_sightings``, ``held_evidence``: Story desk's copy of ``items`` (S1; revision 0003 adds the evidence's picture
   and refusals).
+- ``kept_verdicts`` (revision 0005): the judge's paid answer about an item revision not placed yet.
 - ``stories``: + ``summary``, ``description`` (the judge's ``StoryDescription``), ``lead_reading`` (a
   ``ReportReading``); no ``versions``. Revision 0003 makes ``summary`` a ``Summary`` or ``NULL``.
 - ``members``: one row per item a story holds, at the newest revision placed in it (S1, unchanged): a projection of
@@ -68,6 +69,19 @@ class HeldEvidenceRow(StoryDeskBase, AuditMixin, VersionedMixin):
     """The preview picture's checked link, from the reading that brought ``text``."""
     refuses: Mapped[list[str]] = mapped_column(JSONB)
     """``PreviewRefusal``s of that same reading."""
+
+
+class KeptVerdictRow(StoryDeskBase, AuditMixin):
+    """A verdict paid for and not carried out yet (``ports.KeptVerdict``); deleted when its item is placed."""
+
+    __tablename__ = "kept_verdicts"
+
+    item_id: Mapped[str] = mapped_column(primary_key=True)
+    revision: Mapped[int] = mapped_column(primary_key=True)
+    placement_id: Mapped[UUID]
+    question: Mapped[str]
+    verdict: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    """``sameness.tasks.Verdict``."""
 
 
 class MemberRow(StoryDeskBase, AuditMixin):

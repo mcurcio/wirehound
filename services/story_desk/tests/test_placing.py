@@ -36,7 +36,7 @@ from story_desk.adapters.repositories import SqlPlacementLog
 from story_desk.adapters.tables import PlacementRow, StoryVectorRow, SubjectAliasRow
 from story_desk.app.placing import Decision, Judged
 from story_desk.app.versions import take_up
-from story_desk.domain.headline import ANY_ITEM_EVENT
+from story_desk.domain.headline import NEXT_TICK
 from story_desk.domain.identity import story_id_of
 from story_desk.domain.story import Story, next_version
 from story_desk.ports import ReadyItem
@@ -245,7 +245,7 @@ async def test_a_decision_is_stale_once_its_revision_is_given_up(desk: "Desk", k
     decision = await desk.placing.decide(*await _ready(desk, kit, "one"))
     for _ in range(2):  # the desk's bound is 2 attempts
         await desk.look(
-            lambda scope: scope.waiting.failed(decision.item.revision.subject, "judge-model-malformed", ANY_ITEM_EVENT)
+            lambda scope: scope.waiting.failed(decision.item.revision.subject, "judge-model-malformed", NEXT_TICK)
         )
     assert isinstance(await _commit(desk, kit, decision), Stale)
     assert await desk.story_of(kit.seen("one").item_id) is None

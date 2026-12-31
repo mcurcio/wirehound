@@ -85,7 +85,7 @@ def test_the_same_event_at_once_is_one_commit(stack: "Stack") -> None:
     assert len({event.partition for event in sent}) > 1
 
     _stories(stack, seen)
-    stack.until_caught_up("story-desk")
+    stack.until_placed()
     told = _stories(stack, seen)
     assert len({event.id for event in told}) == 1, "every copy was answered with the one stored reply"
     assert len({(event.data["storyId"], event.data["version"]) for event in told}) == 1
@@ -96,7 +96,7 @@ def test_the_same_news_at_once_is_one_story_and_what_follows_another(stack: "Sta
     other = _item("protocol-d-too", "bridge", "Basalt shuts its harbour bridge for two years!")
     for event in (one[0], other[0], one[1], other[1]):
         stack.emit(event)
-    stack.until_caught_up("story-desk")
+    stack.until_placed()
     (first, *_), (second, *_) = _stories(stack, one[0]), _stories(stack, other[0])
     story_id = first.data["storyId"]
     assert second.data["storyId"] == story_id

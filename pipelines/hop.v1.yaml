@@ -16,6 +16,7 @@
 #   - `reject` makes the event come again; its offset is not committed, so it is not skipped, and a hop that dies
 #     meanwhile finds it again. At most checkpoint_limit events of a partition run beside it; then the partition waits.
 #   - One comma-separated value in `topics` is read as that many topics.
+#   - With HOP_THREADS 1 and HOP_CHECKPOINT_LIMIT 1, events that queued up are handled one after another, in order.
 #
 # Environment contract (a missing value stops the start; a reply naming a topic with no KAFKA_TOPIC_<NAME> is refused):
 #   KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD, KAFKA_SASL_MECHANISM, KAFKA_CA_CERT (a file)
@@ -23,8 +24,12 @@
 #   KAFKA_TOPIC_<NAME>          physical names: TICKS, READS, FETCHES, ITEMS, ARTICLES, DIGESTS, STORIES, INTEREST,
 #                               DEAD_LETTER
 #   HOP_INPUT_TOPICS            physical names, comma-separated
-#   HOP_CHECKPOINT_LIMIT        optional, default 8: events of one partition handled at once. 1 for a topic of state
-#                               records (articles, digests, stories), so one key's records reach the app in order
+#   HOP_CHECKPOINT_LIMIT        optional, default 8: events of one partition handled at once, within HOP_THREADS
+#   HOP_THREADS                 optional, default -1 (one per CPU): events this hop handles at once, over all it reads.
+#                               1, with HOP_CHECKPOINT_LIMIT 1, for a hop that has to take one event at a time: a topic
+#                               of state records (articles, digests, stories), so one key's records reach the app in
+#                               order, and ticks that pay for a model, so none is paid beside another. The limit alone
+#                               does not do it: events fetched together are handed to every thread at once
 #   HOP_APP_URL, HOP_TOKEN      the app and the token it requires
 input:
   kafka_franz:
@@ -42,6 +47,7 @@ input:
         password: "${KAFKA_PASSWORD}"
 
 pipeline:
+  threads: ${HOP_THREADS:-1}
   processors:
     # A branch keeps the event itself, which the dead-letter topic needs. A failed call (no answer, a 401, a 503) skips
     # the result_map and marks the event errored; a 422 is an answer, not a failure.

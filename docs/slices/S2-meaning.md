@@ -62,6 +62,11 @@ folded-in links (`consumer_api`).
 5. the words (headline and summary) of a story the verdict founds, or of a story whose lead can now be read for the
    first time.
 
+A tick decides and commits one item (`app.handlers.TickHandler`): the newest never tried, else the one that has waited
+longest; an item event only stores. The verdict of step 4 is kept (`kept_verdicts`) before step 5, and used again
+while the judge would be asked the same question. The calls share `STORY_DESK_PLACING_TIMEOUT_SECONDS`; the one it runs
+out on is `unanswered`.
+
 `Placing.commit(scope, decision)` makes no model call, in one transaction:
 
 1. `placements.one_at_a_time()`, an advisory lock, before any story is written;
@@ -330,6 +335,8 @@ async def drop(scope: StoryDeskScope, parked: Parked) -> None
 |---|---|---|
 | `MODEL_BASE_URL`, `MODEL_API_KEY`, `JUDGE_MODEL`, `EMBED_MODEL` | required | any OpenAI-compatible endpoint, up to and with its `/v1` |
 | `MODEL_TIMEOUT_SECONDS` | 30 | for one call |
+| `PLACING_TIMEOUT_SECONDS` | 50 | for all the calls of placing one item |
+| `OLDEST_TICK_SECONDS` | 300 | a tick older than this places nothing |
 | `CANDIDATE_LIMIT` | 5 | stories offered by meaning, and as many more by subject (was `NEAREST_K`) |
 | `MAX_DISTANCE` | 0.35 | cosine distance beyond which a story is not offered by meaning |
 | `EXAMPLE_LIMIT` | 4 | graded pairs shown to the judge |

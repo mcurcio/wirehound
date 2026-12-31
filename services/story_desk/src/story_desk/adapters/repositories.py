@@ -4,10 +4,11 @@ Postgres only; no fake repeats it."""
 
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
+from itertools import count
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import ColumnElement, Select, String, cast, delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +38,7 @@ from sameness.readings import (
     SubjectName,
     SubjectReading,
 )
+from sameness.tasks import Verdict
 from sameness.version import JudgeVersion, VersionFingerprint, as_json
 from story_desk.adapters.finder import FinderSettings, TablesFinder
 from story_desk.adapters.tables import (
@@ -44,6 +46,7 @@ from story_desk.adapters.tables import (
     HeldEvidenceRow,
     HeldSightingRow,
     JudgeVersionRow,
+    KeptVerdictRow,
     MemberRow,
     ModelAnswersRow,
     PlacementRow,
@@ -55,14 +58,39 @@ from story_desk.adapters.tables import (
     VersionInForceRow,
 )
 from story_desk.domain.headline import StoryWords
-from story_desk.domain.placement import Founded, PlacementRecord
+from story_desk.domain.placement import Founded, ItemRevisionRef, PlacementId, PlacementRecord
 from story_desk.domain.story import Story, reading_of
 from story_desk.domain.telling import Telling
-from story_desk.ports import ReadyItem
+from story_desk.ports import KeptVerdict, ReadyItem
 
 _LINE: Final = TypeAdapter(CheckedLine)
 """A stored headline is checked again on every read, as a stored summary's sentences are (``Summary``'s own)."""
 _LINK: Final = TypeAdapter(CheckedLink)
+_VERDICT: Final = TypeAdapter[Verdict](Verdict)
+
+_PAGE: Final = 50
+"""Untried items read at once. One is wanted; more are read only past items whose link no longer passes its check."""
+
+
+def untried_items() -> Select[str]:
+    """Items with both halves held, whose newest revision is in no story and has no waiting work (so was never tried,
+    nor given up): those first seen last come first. ``adapters.metrics`` counts them."""
+    row, waiting = HeldEvidenceRow, SHARED.waiting_work.c
+    first_seen = (
+        select(HeldSightingRow.item_id, func.min(HeldSightingRow.sighted_at).label("at"))
+        .group_by(HeldSightingRow.item_id)
+        .subquery()
+    )
+    subject: ColumnElement[str] = row.item_id + "/" + cast(row.version, String)  # ``ItemRevisionRef.subject``
+    return (
+        select(row.item_id)
+        .join(first_seen, first_seen.c.item_id == row.item_id)
+        .where(
+            ~exists().where(MemberRow.item_id == row.item_id, MemberRow.revision >= row.version),
+            ~exists().where(waiting.subject == subject),
+        )
+        .order_by(first_seen.c.at.desc(), row.item_id)
+    )
 
 
 class SqlHeldItems:
@@ -108,7 +136,7 @@ class SqlHeldItems:
         )
         return "newer" if written == "applied" else "stale"
 
-    async def ready(self, item_id: ItemId, *, arriving: ItemSeen | ItemEvidence | None = None) -> ReadyItem | None:
+    async def ready(self, item_id: ItemId) -> ReadyItem | None:
         """``story_desk.ports.HeldItemRepository.ready``; the lost check joins the shared ``waiting_work`` table on
         ``ItemRevisionRef.subject``."""
         rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
@@ -118,13 +146,6 @@ class SqlHeldItems:
             _evidence(row)
             for row in await self._session.scalars(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
         ]
-        match arriving:
-            case ItemSeen():
-                sightings.append(arriving)
-            case ItemEvidence():
-                evidence.append(arriving)
-            case None:
-                pass
         item = ReadyItem.of(sightings, evidence)
         if item is None:
             return None
@@ -135,6 +156,54 @@ class SqlHeldItems:
         if given_up or (in_a_story is not None and in_a_story >= item.evidence.revision):
             return None
         return item
+
+    async def next_untried(self) -> ReadyItem | None:
+        for start in count(0, _PAGE):
+            page = (await self._session.scalars(untried_items().offset(start).limit(_PAGE))).all()
+            for item_id in page:
+                if (item := await self.ready(ItemId(item_id))) is not None:
+                    return item
+            if len(page) < _PAGE:
+                return None
+        raise AssertionError("count() has no end")
+
+
+class SqlVerdicts:
+    """Satisfies ``story_desk.ports.VerdictRepository``: ``kept_verdicts``."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def kept(self, revision: ItemRevisionRef) -> KeptVerdict | None:
+        row = await self._session.get(KeptVerdictRow, (revision.item_id, revision.revision))
+        if row is None:
+            return None
+        return rechecked(
+            f"verdict of item {revision.item_id} revision {revision.revision}",
+            lambda: KeptVerdict(
+                placement_id=PlacementId(row.placement_id),
+                question=Fingerprint(row.question),
+                verdict=_VERDICT.validate_python(row.verdict),
+            ),
+        )
+
+    async def keep(self, revision: ItemRevisionRef, verdict: KeptVerdict) -> None:
+        put = insert(KeptVerdictRow).values(
+            item_id=revision.item_id,
+            revision=revision.revision,
+            placement_id=verdict.placement_id,
+            question=verdict.question,
+            verdict=_VERDICT.dump_python(verdict.verdict, mode="json"),
+        )
+        said = {name: put.excluded[name] for name in ("placement_id", "question", "verdict")}
+        await self._session.execute(
+            put.on_conflict_do_update(
+                index_elements=[KeptVerdictRow.item_id, KeptVerdictRow.revision], set_=said | restamped(put)
+            )
+        )
+
+    async def forget(self, item_id: ItemId) -> None:
+        await self._session.execute(delete(KeptVerdictRow).where(KeptVerdictRow.item_id == item_id))
 
 
 def _stored(text: UntrustedText | None) -> str | None:
@@ -494,6 +563,7 @@ class SqlStoryDeskScope:
     def __init__(self, session: AsyncSession, *, waiting_max_attempts: int, finder: FinderSettings) -> None:
         self._replies = SqlStoredReplies(session, SHARED)
         self._held = SqlHeldItems(session)
+        self._verdicts = SqlVerdicts(session)
         self._stories = SqlStories(session)
         self._subjects = SqlSubjects(session)
         self._placements = SqlPlacementLog(session)
@@ -510,6 +580,10 @@ class SqlStoryDeskScope:
     @property
     def held(self) -> SqlHeldItems:
         return self._held
+
+    @property
+    def verdicts(self) -> SqlVerdicts:
+        return self._verdicts
 
     @property
     def stories(self) -> SqlStories:

@@ -51,6 +51,20 @@ def storable(text: str) -> str:
     return _UNSTORABLE.sub("", text)
 
 
+def storable_json(data: object) -> object:
+    """``data``, as ``json`` reads it, with every string in it :func:`storable`. For a model's structured answer, whose
+    texts are kept as JSON: Postgres refuses a NUL there too."""
+    match data:
+        case str():
+            return storable(data)
+        case dict():
+            return {name: storable_json(value) for name, value in data.items()}
+        case list():
+            return [storable_json(value) for value in data]
+        case _:
+            return data
+
+
 def _serialize(value: UntrustedText) -> str:
     """Wire form: the raw string (the evidence topic carries it to the judging services)."""
     return value.untrusted_str()

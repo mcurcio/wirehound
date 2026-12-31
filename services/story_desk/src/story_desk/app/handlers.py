@@ -1,82 +1,41 @@
-"""Story desk's event handlers. Every event brings a half of its item (a sighting or evidence), which is held. Then at
-most one item revision is placed: the event's own when it is ready, else the one that has waited longest
-(``waiting.oldest(ANY_ITEM_EVENT)``; never on the event's last round). ``prepare`` runs ``Placing.decide`` with no
-transaction open; ``apply`` holds the half, runs ``Placing.commit`` and emits ``StoryChanged`` for each story whose
-record changed, told anew or quietly. A held member sighted again moves its stories' ``last_seen`` and is not published
-(unchanged from S2)."""
+"""Story desk's event handlers. An item event only stores: it brings a half of its item (a sighting or evidence), which
+is held, and a held member sighted again moves its story's ``last_seen`` (not published). It asks no model, so items
+are taken in at any rate and at no cost. A tick places: one item revision, chosen from what is held, never from the
+event. So what a model is paid for is one item a tick, however many events come at once, and stopping the ticks' hop
+stops the spending while items are still taken in."""
 
-from datetime import datetime
-from typing import final
+from datetime import datetime, timedelta
+from typing import Final, final
 
 from contracts.ids import ItemId, StoryId
-from contracts.internal.events import ItemEvidence, ItemSeen
-from contracts.protocol import Envelope, OutgoingEvent
+from contracts.internal.events import ItemEvidence, ItemSeen, Tick
+from contracts.protocol import Envelope
 from events.emitter import Emitter
-from events.handler import MAX_ATTEMPTS, Applied, Stale
+from events.handler import Applied, Stale
 from persistence.ports import Actor, EventCause, Parked, UnitOfWork
 from primitives.clock import Clock
 from story_desk.app import failures
 from story_desk.app.placing import Decision, Placing
-from story_desk.domain.headline import ANY_ITEM_EVENT
+from story_desk.domain.headline import NEXT_TICK
 from story_desk.domain.placement import ItemRevisionRef
 from story_desk.domain.story import as_event, sighted
 from story_desk.ports import ReadyItem, StoryDeskScope
 
-type Plan = Decision | Parked | None
-"""``Parked``: waiting work with nothing to place (handed to ``failures.drop``). ``None``: the event is only held."""
+_SERVICE: Final = "story-desk"
 
 
 @final
-class _Desk:
-    """What both handlers do with an item, whichever half of it an event brings."""
-
-    def __init__(self, placing: Placing, units: UnitOfWork[StoryDeskScope], emitter: Emitter, clock: Clock) -> None:
-        self._placing = placing
-        self._units = units
-        self._emitter = emitter
+class ItemSeenHandler:
+    def __init__(self, clock: Clock) -> None:
         self._clock = clock
 
-    async def plan[D: (ItemSeen, ItemEvidence)](self, event: Envelope[D], attempt: int) -> Plan:
-        own = event.data.item_id
+    async def prepare(self, event: Envelope[ItemSeen], attempt: int) -> None:
+        return None
 
-        async def read(scope: StoryDeskScope) -> tuple[ReadyItem, StoryId | None] | Parked | None:
-            item = await scope.held.ready(own, arriving=event.data)
-            # The last round resumes nothing: events handled at once resume the same item, which one of them places, and
-            # an event is not to fail for the others'.
-            if item is None and attempt < MAX_ATTEMPTS - 1:
-                parked = await scope.waiting.oldest(ANY_ITEM_EVENT)
-                if parked is None:
-                    return None
-                item = await scope.held.ready(ItemRevisionRef.of_subject(parked.subject).item_id)
-                if item is None:
-                    return parked
-            return None if item is None else (item, await scope.stories.story_of_item(item.item_id))
-
-        match await self._units.run(Actor("story-desk", EventCause(event.id)), read):
-            case (item, held_story):
-                return await self._placing.decide(item, held_story)
-            case nothing_to_place:
-                return nothing_to_place
-
-    async def carry_out[D: (ItemSeen, ItemEvidence)](
-        self, event: Envelope[D], plan: Plan, scope: StoryDeskScope, *, seen: datetime | None
-    ) -> Applied | Stale:
-        """``plan``, with the event's half already held; ``seen`` is when, if the event is a new sighting."""
-        own = event.data.item_id
-        decision = plan if isinstance(plan, Decision) else None
-        if (decision is None or decision.item.item_id != own) and await scope.held.ready(own) is not None:
-            return Stale("the item became ready meanwhile")
-        told: tuple[OutgoingEvent, ...] = ()
-        if decision is not None:
-            changed = await self._placing.commit(scope, decision)
-            if isinstance(changed, Stale):
-                return changed
-            told = tuple(self._emitter.emit(as_event(story), cause=event) for story in changed)
-        if seen is not None:
-            await self._see_again(event.data.item_id, seen, scope)
-        if isinstance(plan, Parked):
-            await failures.drop(scope, plan)
-        return Applied(emit=told)
+    async def apply(self, event: Envelope[ItemSeen], prepared: None, scope: StoryDeskScope) -> Applied | Stale:
+        if await scope.held.hold_sighting(event.data) == "new":  # else another event has carried this sighting
+            await self._see_again(event.data.item_id, event.data.sighted_at, scope)
+        return Applied(emit=())
 
     async def _see_again(self, item_id: ItemId, seen: datetime, scope: StoryDeskScope) -> None:
         """Kept here and not published: nothing a reader sees has changed, and a list page shows most of its entries
@@ -93,27 +52,76 @@ class _Desk:
 
 
 @final
-class ItemSeenHandler:
-    def __init__(self, placing: Placing, units: UnitOfWork[StoryDeskScope], emitter: Emitter, clock: Clock) -> None:
-        """``units`` serves ``prepare``'s short read-only transactions."""
-        self._desk = _Desk(placing, units, emitter, clock)
+class ItemEvidenceHandler:
+    async def prepare(self, event: Envelope[ItemEvidence], attempt: int) -> None:
+        return None
 
-    async def prepare(self, event: Envelope[ItemSeen], attempt: int) -> Plan:
-        return await self._desk.plan(event, attempt)
+    async def apply(self, event: Envelope[ItemEvidence], prepared: None, scope: StoryDeskScope) -> Applied | Stale:
+        await scope.held.hold_evidence(event.data)  # older than what is held: nothing changes
+        return Applied(emit=())
 
-    async def apply(self, event: Envelope[ItemSeen], prepared: Plan, scope: StoryDeskScope) -> Applied | Stale:
-        new = await scope.held.hold_sighting(event.data) == "new"  # else another event has carried this sighting
-        return await self._desk.carry_out(event, prepared, scope, seen=event.data.sighted_at if new else None)
+
+type Plan = Decision | Parked | None
+"""``Parked``: waiting work with nothing to place (handed to ``failures.drop``). ``None``: nothing to do."""
 
 
 @final
-class ItemEvidenceHandler:
-    def __init__(self, placing: Placing, units: UnitOfWork[StoryDeskScope], emitter: Emitter, clock: Clock) -> None:
-        self._desk = _Desk(placing, units, emitter, clock)
+class TickHandler:
+    """Places one item revision: the newest item never tried (``held.next_untried``), else the one that has waited
+    longest since its last try (``waiting.oldest(NEXT_TICK)``). None is ever too old to place. ``StoryChanged`` is
+    emitted for the story whose record changed, told anew or quietly.
 
-    async def prepare(self, event: Envelope[ItemEvidence], attempt: int) -> Plan:
-        return await self._desk.plan(event, attempt)
+    A tick older than ``oldest_tick`` does nothing: after a pause the ticks missed would all be placed at once. Nor
+    does a round after a ``Stale`` one: the item moved while it was judged, and the next tick takes it as it is then,
+    so one delivery never asks for two judgements. Meant for a hop that sends one tick at a time: two at once would
+    judge the same item."""
 
-    async def apply(self, event: Envelope[ItemEvidence], prepared: Plan, scope: StoryDeskScope) -> Applied | Stale:
-        await scope.held.hold_evidence(event.data)  # older than what is held: nothing changes
-        return await self._desk.carry_out(event, prepared, scope, seen=None)
+    def __init__(
+        self,
+        placing: Placing,
+        units: UnitOfWork[StoryDeskScope],
+        emitter: Emitter,
+        clock: Clock,
+        *,
+        oldest_tick: timedelta,
+    ) -> None:
+        """``units`` serves ``prepare``'s short read-only transactions."""
+        self._placing = placing
+        self._units = units
+        self._emitter = emitter
+        self._clock = clock
+        self._oldest_tick = oldest_tick
+
+    async def prepare(self, event: Envelope[Tick], attempt: int) -> Plan:
+        if attempt > 0 or self._clock.now() - event.data.slot > self._oldest_tick:
+            return None
+        match await self._units.run(Actor(_SERVICE, EventCause(event.id)), _next):
+            case (item, held_story):
+                return await self._placing.decide(item, held_story)
+            case nothing_to_place:
+                return nothing_to_place
+
+    async def apply(self, event: Envelope[Tick], prepared: Plan, scope: StoryDeskScope) -> Applied | Stale:
+        match prepared:
+            case None:
+                return Applied(emit=())
+            case Parked():
+                await failures.drop(scope, prepared)
+                return Applied(emit=())
+            case Decision():
+                changed = await self._placing.commit(scope, prepared)
+                if isinstance(changed, Stale):
+                    return changed
+                return Applied(emit=tuple(self._emitter.emit(as_event(story), cause=event) for story in changed))
+
+
+async def _next(scope: StoryDeskScope) -> tuple[ReadyItem, StoryId | None] | Parked | None:
+    item = await scope.held.next_untried()
+    if item is None:
+        parked = await scope.waiting.oldest(NEXT_TICK)
+        if parked is None:
+            return None
+        item = await scope.held.ready(ItemRevisionRef.of_subject(parked.subject).item_id)
+        if item is None:
+            return parked
+    return item, await scope.stories.story_of_item(item.item_id)
