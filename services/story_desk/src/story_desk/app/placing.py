@@ -202,7 +202,7 @@ class Placing:
         self, task: PlaceTask, item: ReadyItem, placement_id: PlacementId, until: float
     ) -> tuple[PlacementId, Outcome]:
         """A verdict kept comes with the placement id it was asked under, which the trace of that call names."""
-        question = _question(self._judge.setup, task, item)
+        question = _question(self._judge.setup, task)
         kept = await self._units.run(_READING, lambda scope: scope.verdicts.kept(item.revision))
         if kept is None or kept.question != question:
             match await _within(until, self._judge.place(task), _LATE):
@@ -356,18 +356,18 @@ def _about(placement_id: PlacementId, item: ReadyItem) -> dict[str, str]:
     }
 
 
-def _question(setup: JudgeSetup, task: PlaceTask, item: ReadyItem) -> Fingerprint:
-    """Names everything a verdict rests on: the judge (its prompt, model and version), the item revision, and the
-    stories, subjects and examples shown beside it, each whole. So a kept verdict needs no rule of its own for when it
-    is out of date. Of the report it takes the revision alone: a list page shows most items again at every read, and
-    that moves ``seen`` without the item saying anything new."""
+def _question(setup: JudgeSetup, task: PlaceTask) -> Fingerprint:
+    """Names everything a verdict rests on: the judge (its prompt, model and version), what it reads of the
+    item, and the stories, subjects and examples shown beside it, each whole. So a kept verdict needs no rule of its own
+    for when it is out of date. Of the item only ``seen`` is left out: a list page shows most items again at every read,
+    and that moves it without the item saying anything new."""
     return fingerprint_of(
         canonical_json(
             {
                 "prompt": setup.prompt,
                 "model": setup.model,
                 "version": task.version.fingerprint,
-                "report": item.revision.subject,
+                "report": task.report.model_dump(mode="json", exclude={"seen"}),
                 "stories": [story.model_dump(mode="json") for story in task.candidates],
                 "subjects": [subject.model_dump(mode="json") for subject in task.subjects],
                 "examples": [pair.pair_id for pair in task.examples],

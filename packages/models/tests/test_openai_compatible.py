@@ -1,5 +1,6 @@
 """The model port against a stub endpoint that speaks HTTP, with tracing off and on."""
 
+import asyncio
 import gzip
 import json
 import logging
@@ -392,6 +393,17 @@ async def test_a_reply_that_trickles_in_is_given_up(stub: Stub) -> None:
     assert judged["name"] == "same-story"
     assert json.loads(judged["langfuse.observation.metadata.item"]) == "item-1"
     assert json.loads(json.loads(judged["langfuse.observation.input"])[1]["content"])["title"] == TITLE
+
+
+async def test_a_call_its_caller_gives_up_is_counted(stub: Stub) -> None:
+    """A limit over several calls cuts one off: it may be paid for, so the count of calls holds it."""
+    stub.body, stub.trickle, before = reply(GOOD), True, counted("judge", "unanswered")
+    models = adapter(stub.url)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.5):
+            await models.judge(TASK)
+    await models.aclose()
+    assert counted("judge", "unanswered") == before + 1
 
 
 async def test_an_endpoint_that_is_not_there_gives_no_answer() -> None:

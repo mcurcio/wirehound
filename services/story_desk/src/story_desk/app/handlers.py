@@ -71,10 +71,14 @@ class TickHandler:
     longest since its last try (``waiting.oldest(NEXT_TICK)``). None is ever too old to place. ``StoryChanged`` is
     emitted for the story whose record changed, told anew or quietly.
 
+    The item is taken in hand (``ports.InHand``) in the transaction that chooses it. A try that then ends without
+    saying how, because its handling raised or the process was stopped, leaves it there: the next tick, or the same one
+    sent again, puts it behind the others, so no item can keep the rest from being placed.
+
     A tick older than ``oldest_tick`` does nothing: after a pause the ticks missed would all be placed at once. Nor
     does a round after a ``Stale`` one: the item moved while it was judged, and the next tick takes it as it is then,
-    so one delivery never asks for two judgements. Meant for a hop that sends one tick at a time: two at once would
-    judge the same item."""
+    so one delivery never asks for two judgements. Meant for a hop that sends one tick at a time: the pace of the
+    spending is the hop's."""
 
     def __init__(
         self,
@@ -85,7 +89,7 @@ class TickHandler:
         *,
         oldest_tick: timedelta,
     ) -> None:
-        """``units`` serves ``prepare``'s short read-only transactions."""
+        """``units`` serves ``prepare``'s short transactions."""
         self._placing = placing
         self._units = units
         self._emitter = emitter
@@ -93,9 +97,13 @@ class TickHandler:
         self._oldest_tick = oldest_tick
 
     async def prepare(self, event: Envelope[Tick], attempt: int) -> Plan:
-        if attempt > 0 or self._clock.now() - event.data.slot > self._oldest_tick:
+        actor = Actor(_SERVICE, EventCause(event.id))
+        if attempt > 0:
+            await self._units.run(actor, lambda scope: scope.in_hand.put_down())
             return None
-        match await self._units.run(Actor(_SERVICE, EventCause(event.id)), _next):
+        if event.data.is_older_than(self._oldest_tick, now=self._clock.now()):
+            return None
+        match await self._units.run(actor, _next):
             case (item, held_story):
                 return await self._placing.decide(item, held_story)
             case nothing_to_place:
@@ -112,16 +120,30 @@ class TickHandler:
                 changed = await self._placing.commit(scope, prepared)
                 if isinstance(changed, Stale):
                     return changed
+                await scope.in_hand.put_down()
                 return Applied(emit=tuple(self._emitter.emit(as_event(story), cause=event) for story in changed))
 
 
 async def _next(scope: StoryDeskScope) -> tuple[ReadyItem, StoryId | None] | Parked | None:
-    item = await scope.held.next_untried()
-    if item is None:
-        parked = await scope.waiting.oldest(NEXT_TICK)
-        if parked is None:
-            return None
+    """The item to place, taken in hand."""
+    await scope.placements.one_at_a_time()  # two ticks at once take two items
+    if (left := await scope.in_hand.left()) is not None:
+        await failures.unfinished(scope, left)
+        await scope.in_hand.put_down()
+    chosen = await scope.held.next_untried() or await _longest_waiting(scope)
+    if chosen is None or isinstance(chosen, Parked):
+        return chosen
+    await scope.in_hand.take(chosen.revision.subject)
+    return chosen, await scope.stories.story_of_item(chosen.item_id)
+
+
+async def _longest_waiting(scope: StoryDeskScope) -> ReadyItem | Parked | None:
+    """Asked once no item is untried, so an item whose newest revision is ready waits under that revision."""
+    while (parked := await scope.waiting.oldest(NEXT_TICK)) is not None:
         item = await scope.held.ready(ItemRevisionRef.of_subject(parked.subject).item_id)
         if item is None:
             return parked
-    return item, await scope.stories.story_of_item(item.item_id)
+        if item.revision.subject == parked.subject:
+            return item
+        await scope.waiting.done(parked.subject)  # left of an older revision: nothing would ever move it back
+    return None

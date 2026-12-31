@@ -1,5 +1,6 @@
 """Items are placed by ticks. ``kept_verdicts`` holds the judge's answer about an item revision until it is carried out,
-and what waited for the next item event (``any-item-event``) waits for the next tick."""
+``item_in_hand`` the revision being placed now, and what waited for the next item event (``any-item-event``) waits for
+the next tick."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -22,5 +23,15 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_by", sa.String(length=200), nullable=False),
         sa.PrimaryKeyConstraint("item_id", "revision"),
+    )
+    op.create_table(
+        "item_in_hand",
+        sa.Column("name", sa.String(), nullable=False),
+        sa.Column("subject", sa.String(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("created_by", sa.String(length=200), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_by", sa.String(length=200), nullable=False),
+        sa.PrimaryKeyConstraint("name"),
     )
     op.execute("UPDATE waiting_work SET trigger = 'next-tick' WHERE trigger = 'any-item-event'")

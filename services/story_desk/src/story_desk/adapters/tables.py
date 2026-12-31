@@ -232,6 +232,15 @@ class ReadingVectorRow(StoryDeskBase, AuditMixin):
     vector: Mapped[list[float]] = mapped_column(VECTOR())
 
 
+class ItemInHandRow(StoryDeskBase, AuditMixin):
+    """One record at most: the item revision being placed now."""
+
+    __tablename__ = "item_in_hand"
+
+    name: Mapped[str] = mapped_column(primary_key=True)
+    subject: Mapped[str]
+
+
 class ModelAnswersRow(StoryDeskBase, AuditMixin):
     """One record: ``updated_at`` is when the models last placed an item, ``updated_by`` the event they did it for."""
 

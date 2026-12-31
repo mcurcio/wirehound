@@ -45,9 +45,10 @@ errors 0, an injected line in wirehound's own voice 0.
 - **Work per reply:** an `ArticleRendered` reply only stores the revision and takes no step; a tick takes at most 2 over
   every due article, at most one per chunk and none started more than 5 s into the tick, so it ends inside the hop's
   call timeout. Articles and ticks come by two hops, so the paid one can be stopped alone; a tick older than
-  `DIGEST_DESK_OLDEST_TICK_SECONDS` takes no step. A chunk is so stated at one tick and verified at a later one. The
-  digest is told once every chunk of the
-  revision is verified by the models now pinned.
+  `DIGEST_DESK_OLDEST_TICK_SECONDS` takes no step. Each step's answer is kept as soon as it comes, by
+  the chunk's text, so neither a later failure of the tick nor a newer revision buys it again. A chunk is so stated at
+  one tick and verified at a later one. The digest is told once every chunk of the revision is verified by the models
+  now pinned.
 - **Failures:** `unavailable` (a 429 among them) defers with no attempt counted and stops the tick; any other failed
   call, of either step, counts one attempt, and the fifth parks the revision (logged; no digest) until a newer one comes.
 - **Withheld:** `preview-rules` (`nosnippet` or `max-snippet: 0`), `unreadable` (also a withdrawn page), `partial`;

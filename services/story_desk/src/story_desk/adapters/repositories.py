@@ -45,6 +45,7 @@ from story_desk.adapters.tables import (
     SHARED,
     HeldEvidenceRow,
     HeldSightingRow,
+    ItemInHandRow,
     JudgeVersionRow,
     KeptVerdictRow,
     MemberRow,
@@ -142,11 +143,9 @@ class SqlHeldItems:
         rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
         read = [rechecked(f"sighting {row.read_id} of item {item_id}", partial(_sighting, row)) for row in rows]
         sightings = [sighting for sighting in read if sighting is not None]
-        evidence = [
-            _evidence(row)
-            for row in await self._session.scalars(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
-        ]
-        item = ReadyItem.of(sightings, evidence)
+        held = await self._session.scalar(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
+        evidence = None if held is None else rechecked(f"evidence of item {item_id}", partial(_evidence, held))
+        item = ReadyItem.of(sightings, () if evidence is None else (evidence,))
         if item is None:
             return None
         waiting = SHARED.waiting_work.c
@@ -204,6 +203,27 @@ class SqlVerdicts:
 
     async def forget(self, item_id: ItemId) -> None:
         await self._session.execute(delete(KeptVerdictRow).where(KeptVerdictRow.item_id == item_id))
+
+
+class SqlInHand:
+    """Satisfies ``story_desk.ports.InHand``: ``item_in_hand``."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def left(self) -> str | None:
+        return await self._session.scalar(select(ItemInHandRow.subject))
+
+    async def take(self, subject: str) -> None:
+        put = insert(ItemInHandRow).values(name="placing", subject=subject)
+        await self._session.execute(
+            put.on_conflict_do_update(
+                index_elements=[ItemInHandRow.name], set_={"subject": put.excluded.subject} | restamped(put)
+            )
+        )
+
+    async def put_down(self) -> None:
+        await self._session.execute(delete(ItemInHandRow))
 
 
 def _stored(text: UntrustedText | None) -> str | None:
@@ -564,6 +584,7 @@ class SqlStoryDeskScope:
         self._replies = SqlStoredReplies(session, SHARED)
         self._held = SqlHeldItems(session)
         self._verdicts = SqlVerdicts(session)
+        self._in_hand = SqlInHand(session)
         self._stories = SqlStories(session)
         self._subjects = SqlSubjects(session)
         self._placements = SqlPlacementLog(session)
@@ -584,6 +605,10 @@ class SqlStoryDeskScope:
     @property
     def verdicts(self) -> SqlVerdicts:
         return self._verdicts
+
+    @property
+    def in_hand(self) -> SqlInHand:
+        return self._in_hand
 
     @property
     def stories(self) -> SqlStories:

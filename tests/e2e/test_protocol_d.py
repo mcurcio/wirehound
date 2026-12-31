@@ -1,4 +1,4 @@
-"""Protocol test (d): the same event at once is one commit, and the same news at once is one story. Its events go
+"""Protocol test (d): the same event at once is one commit, and the same news twice is one story. Its events go
 straight to ``items``, as Sourcing would send them; the model's stand-in judges them by the words of their titles."""
 
 from datetime import UTC, datetime
@@ -78,6 +78,8 @@ def test_the_same_event_at_once_is_one_commit(stack: "Stack") -> None:
         "ce_subject": evidence.subject(),
         "ce_time": NOW.isoformat(),
     }
+    repeated = f'events_handled_total{{outcome="repeated",type="{evidence.event_type}"}}'
+    before = stack.metric("story-desk", repeated)
     copies = 6  # each under a key of its own, so on every partition, and the hop sends several at once
     for copy in range(copies):
         stack.send("items", evidence.model_dump(mode="json"), key=f"copy-{copy}", headers=headers)
@@ -87,11 +89,15 @@ def test_the_same_event_at_once_is_one_commit(stack: "Stack") -> None:
     _stories(stack, seen)
     stack.until_placed()
     told = _stories(stack, seen)
-    assert len({event.id for event in told}) == 1, "every copy was answered with the one stored reply"
+    assert len({event.id for event in told}) == 1, "the item was placed once"
     assert len({(event.data["storyId"], event.data["version"]) for event in told}) == 1
+    stack.eventually(
+        lambda: stack.metric("story-desk", repeated) >= before + copies - 1 or None,
+        "every copy but one answered with the one stored reply",
+    )
 
 
-def test_the_same_news_at_once_is_one_story_and_what_follows_another(stack: "Stack") -> None:
+def test_the_same_news_twice_is_one_story_and_what_follows_another(stack: "Stack") -> None:
     one = _item("protocol-d", "bridge", "Basalt shuts its harbour bridge for two years")
     other = _item("protocol-d-too", "bridge", "Basalt shuts its harbour bridge for two years!")
     for event in (one[0], other[0], one[1], other[1]):

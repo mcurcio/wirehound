@@ -5,7 +5,7 @@ passages hold every word of it (so a negation the passages lack fails, as a mode
 import asyncio
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,7 +25,7 @@ from contracts.ids import EventId, Host, ItemId
 from contracts.internal.events import ArticleDigest, ArticleRendered, Tick
 from contracts.protocol import Envelope, EventPayload
 from contracts.published import BodyPart, Passage, Picture, PreviewRules
-from digest_desk.adapters.repositories import SqlDigestDeskScope
+from digest_desk.adapters.repositories import SqlArticles, SqlDigestDeskScope
 from digest_desk.adapters.tables import DigestDeskBase
 from digest_desk.app.digesting import Digesting, Roles, Verdict, VerifyAnswer
 from digest_desk.app.handlers import ArticleRenderedHandler, TickHandler
@@ -516,31 +516,67 @@ async def test_an_article_is_only_stored_by_its_event_and_digested_by_ticks(desk
     assert len(desk.digest.asked) == 1
 
 
-async def test_a_revision_stored_while_a_tick_commits_is_not_overwritten() -> None:
+async def test_a_revision_stored_while_a_tick_commits_is_not_overwritten(monkeypatch: pytest.MonkeyPatch) -> None:
     """The article's event and a tick come by two hops. A tick that has read the article to change it keeps the event
     waiting, so the event writes over what the tick wrote, never the tick over the event."""
     async with on_postgres() as units:
         desk = Desk(units, DigestModel(), Verifier(), ManualClock(NOW))
         await desk.article(article("The bridge reopened on Sunday."))
-        reading, stored = asyncio.Event(), asyncio.Event()
+        save = SqlArticles.save
+        event: list[asyncio.Task[Any]] = []
 
-        async def commit(scope: DigestDeskScope) -> None:
-            held = await scope.articles.get_to_change(ITEM)
-            assert held is not None
-            reading.set()
-            with suppress(TimeoutError):  # it waits for this transaction, as it should
-                await asyncio.wait_for(stored.wait(), 0.3)
-            await scope.articles.save(held)
+        async def as_the_event_comes(self: SqlArticles, held: HeldArticle) -> None:
+            if not event:  # the tick's own save: it has read the article already
+                event.append(asyncio.create_task(desk.article(article("The bridge reopened on Monday.", revision=2))))
+                await asyncio.wait(event, timeout=0.5)  # it waits for this transaction, as it should
+            await save(self, held)
 
-        async def store() -> None:
-            await reading.wait()
-            await desk.article(article("The bridge reopened on Monday.", revision=2))
-            stored.set()
-
-        await asyncio.gather(units.run(LOOK, commit), store())
+        monkeypatch.setattr(SqlArticles, "save", as_the_event_comes)
+        await desk.ticks()
+        await event[0]
         held = await desk.held()
         assert held is not None
-        assert held.revision == 2
+        assert (held.revision, held.due) == (2, True)
+
+
+async def test_a_step_paid_for_is_kept_when_the_next_one_of_the_tick_breaks_off(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await desk.article(article("The bridge reopened on Sunday.", *[_long(each) for each in range(12)]))
+    judge, calls = desk.digest.judge, 0
+
+    async def stopped(task: JudgeTask[Any]) -> Result[Any, ModelError]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("the process is stopped")
+        return await judge(task)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(desk.digest, "judge", stopped)
+        with pytest.raises(RuntimeError):
+            await desk.ticks()
+    while not desk.told:
+        await desk.ticks()
+    assert len(desk.digest.asked) == len(set(desk.digest.asked)), "no chunk was paid for twice"
+
+
+async def test_a_step_paid_for_is_used_by_a_revision_that_came_meanwhile(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await desk.article(article("The bridge reopened on Sunday."))
+    judge = desk.digest.judge
+
+    async def meanwhile(task: JudgeTask[Any]) -> Result[Any, ModelError]:
+        await desk.article(article("The bridge reopened on Sunday.", revision=2, pictures=1))
+        return await judge(task)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(desk.digest, "judge", meanwhile)
+        await desk.ticks()
+    while not desk.told:
+        await desk.ticks()
+    assert (desk.told[0].revision, len(desk.digest.asked)) == (2, 1)
 
 
 async def test_a_reply_makes_at_most_one_model_call_per_chunk(desk: Desk) -> None:

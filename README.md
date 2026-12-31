@@ -142,7 +142,8 @@ fetches on `reads` still drains. `articles` is the raw layer: each item's articl
 **Upgrading past 2.14.0** adds a hop for Story desk and one for the Digest desk, and an optional setting to the hop
 file. Add `story-desk-placing-hop` and `digest-desk-steps-hop` (each its own group, reading `ticks`) and take `ticks`
 off `digest-desk-hop`, or nothing is placed and nothing digested. Set `HOP_THREADS: 1` wherever
-`HOP_CHECKPOINT_LIMIT` is 1: the limit alone does not keep events that queued up in order. Items held and waiting
+`HOP_CHECKPOINT_LIMIT` is 1: the limit alone does not keep events that queued up in order. Stop Story desk
+while its database is migrated: what the old release puts aside after that no tick takes up. Items held and waiting
 before the upgrade are placed by the ticks that follow it.
 
 ## What the models are paid for, and stopping it
@@ -156,7 +157,15 @@ steps. So the pace of paid work is the clock's, 60 items an hour at most, never 
   one tried longest ago first. No item is too old: one from last year is placed, in last year's story when it belongs
   there, once nothing newer is left.
 - **A paid answer is used.** The judge's verdict on an item is kept before its headline is asked for. When the
-  headline fails, the next try asks for the headline alone, unless what the judge was shown has changed since.
+  headline fails, the next try asks for the headline alone, unless what the judge was shown has changed since. The
+  Digest desk keeps each step's answer as soon as it has it. One answer can still be paid for twice: a headline whose
+  item changed, or whose process stopped, in the moment before its story was saved.
+- **One bad item.** An item whose handling breaks off, whatever the reason, waits behind the others, and is given up
+  after `STORY_DESK_WAITING_MAX_ATTEMPTS` such tries. A try counts only when another item was placed since the last
+  one, so nothing is given up while everything fails.
+- **One at a time.** That is the hop's doing (`HOP_CHECKPOINT_LIMIT: 1` and `HOP_THREADS: 1`). Without both, ticks that
+  queued up are worked on together: Story desk then places several items at once, and the Digest desk may pay for one
+  step twice.
 - **Stopping.** Stop `story-desk-placing-hop` or `digest-desk-steps-hop` alone: the spending stops, and what is new is
   still stored. Start it again and the work goes on from what is stored. Ticks held up meanwhile are skipped once they
   are older than `STORY_DESK_OLDEST_TICK_SECONDS` (`DIGEST_DESK_OLDEST_TICK_SECONDS`), so no burst follows.
@@ -300,7 +309,7 @@ five, which carry no prefix: every service of an install traces to one project.
 | `STORY_DESK_MODEL_BASE_URL`, `STORY_DESK_MODEL_API_KEY` | required | any endpoint that speaks OpenAI's API, up to and with its `/v1` |
 | `STORY_DESK_JUDGE_MODEL`, `STORY_DESK_EMBED_MODEL` | required | the judging model and the embedding model |
 | `STORY_DESK_MODEL_TIMEOUT_SECONDS` | `30` | for one model call |
-| `STORY_DESK_PLACING_TIMEOUT_SECONDS` | `50` | for all the model calls of placing one item; under the 60 its hop waits |
+| `STORY_DESK_PLACING_TIMEOUT_SECONDS` | `50` | for all the model calls of placing one item, under the 60 its hop waits; a longer `STORY_DESK_MODEL_TIMEOUT_SECONDS` is cut to it |
 | `STORY_DESK_OLDEST_TICK_SECONDS` | `300` | a tick older than this places nothing (the Digest desk has its own, `DIGEST_DESK_OLDEST_TICK_SECONDS`) |
 | `STORY_DESK_CANDIDATE_LIMIT` | `5` | stories offered to the judge by meaning, and as many more that share a subject with the item |
 | `STORY_DESK_MAX_DISTANCE` | `0.35` | a story farther than this (cosine distance) is not offered by meaning |

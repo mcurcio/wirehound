@@ -220,9 +220,14 @@ class OpenAICompatibleModels:
 
     async def _ask[R](self, call: _Call, send: Callable[[], Awaitable[object]], kind: type[R]) -> Result[R, ModelError]:
         """Log entries name the failure and never hold its message: an endpoint can repeat the request in it. Counts
-        nothing: whoever calls it counts the call once it has ended."""
+        a call its caller gives up; whoever calls it counts any other once it has ended."""
         try:
             reply = await send()
+        except asyncio.CancelledError:
+            # Whoever asked gave up, with a limit over several calls: the endpoint may still be answering, and be paid.
+            _counted(call, Err("unanswered"))
+            _LOG.warning("%s unanswered: given up by its caller", call)
+            raise
         # From ValueError on: what the client or its tracing raise on a body that is no reply of this API.
         except (OpenAIError, TimeoutError, ValueError, TypeError, AttributeError, LookupError) as error:
             status = getattr(error, "status_code", None)

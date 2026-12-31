@@ -104,8 +104,8 @@ class HeldItemRepository(Protocol):
     async def ready(self, item_id: ItemId) -> ReadyItem | None:
         """``None`` while a half is missing; once a story holds the item at the newest evidence's revision or a later
         one; or when the waiting work of the newest revision (``ItemRevisionRef.subject``) is lost: it was given up,
-        and only a newer revision is placed again. A held sighting whose link no longer passes its check does not count
-        (logged, counted)."""
+        and only a newer revision is placed again. A held sighting or evidence that no longer passes its check does
+        not count (logged, counted)."""
         ...
 
     async def next_untried(self) -> ReadyItem | None:
@@ -137,6 +137,21 @@ class VerdictRepository(Protocol):
 
     async def forget(self, item_id: ItemId) -> None:
         """The item is placed: every verdict kept of its revisions goes."""
+        ...
+
+
+class InHand(Protocol):
+    """The item revision being placed now, by ``ItemRevisionRef.subject``: one at most. Written before its models are
+    asked, so whatever ends the try, the next one knows."""
+
+    async def left(self) -> str | None:
+        """The one a try took and did not put down."""
+        ...
+
+    async def take(self, subject: str) -> None: ...
+
+    async def put_down(self) -> None:
+        """The try has ended and said how."""
         ...
 
 
@@ -266,6 +281,9 @@ class StoryDeskScope(TransactionScope, Protocol):
 
     @property
     def verdicts(self) -> VerdictRepository: ...
+
+    @property
+    def in_hand(self) -> InHand: ...
 
     @property
     def stories(self) -> StoryRepository: ...

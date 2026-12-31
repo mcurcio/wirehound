@@ -34,7 +34,8 @@ class EventHandler[D: EventPayload, P, S: TransactionScope](Protocol):
     """One event type's handler in one service.
 
     ``prepare`` may read through its own short units of work and make at most one outside call (a fetch, or one
-    item's model calls: rule 4); it never writes. ``apply`` runs inside the intake's transaction, after the subject
+    item's model calls: rule 4). In such a unit it may write only what holds whatever becomes of ``apply``: an answer
+    paid for, or that work has begun. ``apply`` runs inside the intake's transaction, after the subject
     lock, and must not call outside the database. Domain failures are written as waiting work and still return
     ``Applied`` (rule 5). ``attempt`` counts rounds that ended ``Stale`` (0 first)."""
 

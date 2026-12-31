@@ -14,6 +14,8 @@ from story_desk.ports import ReadyItem, StoryDeskScope
 
 _LOG: Final = logging.getLogger(__name__)
 
+_UNFINISHED: Final = "unfinished"
+
 
 async def put_back(scope: StoryDeskScope, item: ReadyItem, error: JudgeError, stage: Stage) -> ParkResult:
     """``waiting.failed`` when ``attempts.is_attempt`` (with ``answers.since_tried``), else ``waiting.park``, with
@@ -25,8 +27,17 @@ async def put_back(scope: StoryDeskScope, item: ReadyItem, error: JudgeError, st
     waits = scope.waiting.failed if attempt else scope.waiting.park
     answer = await waits(revision.subject, reason, NEXT_TICK)
     if answer == "lost":
-        _given_up(revision, reason)
+        await _given_up(scope, revision, reason)
     return answer
+
+
+async def unfinished(scope: StoryDeskScope, subject: str) -> None:
+    """The last try of this revision ended without saying how. It waits behind the others, and an attempt is counted
+    when another item has been placed since it was last tried: then it is the item, not everything, that fails."""
+    waits = scope.waiting.failed if await scope.answers.since_tried(subject) else scope.waiting.park
+    _LOG.warning("%s: its last try did not finish", subject)
+    if await waits(subject, _UNFINISHED, NEXT_TICK) == "lost":
+        await _given_up(scope, ItemRevisionRef.of_subject(subject), _UNFINISHED)
 
 
 async def drop(scope: StoryDeskScope, parked: Parked) -> None:
@@ -36,7 +47,7 @@ async def drop(scope: StoryDeskScope, parked: Parked) -> None:
     if await _placed(scope, revision):
         await scope.waiting.done(parked.subject)
     elif await scope.waiting.failed(parked.subject, parked.reason, NEXT_TICK) == "lost":
-        _given_up(revision, parked.reason)
+        await _given_up(scope, revision, parked.reason)
 
 
 async def _placed(scope: StoryDeskScope, revision: ItemRevisionRef) -> bool:
@@ -48,8 +59,9 @@ async def _placed(scope: StoryDeskScope, revision: ItemRevisionRef) -> bool:
     )
 
 
-def _given_up(revision: ItemRevisionRef, reason: str) -> None:
-    # The reason is of the closed vocabulary of ``attempts.reason_of``: no outside text is logged.
+async def _given_up(scope: StoryDeskScope, revision: ItemRevisionRef, reason: str) -> None:
+    await scope.verdicts.forget(revision.item_id)
+    # The reason is of a closed vocabulary (``attempts.reason_of``, ``_UNFINISHED``): no outside text is logged.
     _LOG.warning(
         "item %s revision %d: given up after its last attempt (%s)", revision.item_id, revision.revision, reason
     )
