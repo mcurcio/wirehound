@@ -430,6 +430,21 @@ async def test_an_endpoint_that_is_not_there_gives_no_answer() -> None:
     await nowhere.aclose()
 
 
+async def test_for_an_eval_an_endpoint_that_is_not_there_answers_nobody_now() -> None:
+    """A gateway restarting says nothing of the model: an eval asks again rather than count it against the model."""
+    nowhere = OpenAICompatibleModels(
+        base_url="http://127.0.0.1:1/v1",
+        api_key=SecretStr(KEY),
+        judge_model="judge-1",
+        embed_model=None,
+        timeout_seconds=10,
+        tracing=None,
+        no_connection_is_unavailable=True,
+    )
+    assert await nowhere.judge(TASK) == Err("unavailable")
+    await nowhere.aclose()
+
+
 async def test_what_an_endpoint_says_of_a_failure_stays_out_of_the_log(
     models: OpenAICompatibleModels, stub: Stub, caplog: pytest.LogCaptureFixture
 ) -> None:

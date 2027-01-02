@@ -334,7 +334,8 @@ DESK_TIME_LIMIT: Final = JudgementSettings.model_fields["model_timeout_seconds"]
 class StoryEvalPlan:
     """What ``story-eval`` runs: ``models`` the cheapest first, the judges' model, the window the desk's own calls are
     sampled from (when a set is made), how many of each, the sample's seed, the desk's time limit for a call (graded as
-    ``in_time``), how long a call may take before it counts as unanswered, and how many calls run at once."""
+    ``in_time``), how long a call may take before it counts as unanswered, how many calls run at once, and how long a
+    call the gateway turns away (or that reaches no gateway) is asked again for."""
 
     models: tuple[str, ...]
     judge_model: str
@@ -347,6 +348,7 @@ class StoryEvalPlan:
     time_limit: float
     call_timeout: float
     concurrency: int
+    patience: float
 
 
 def story_eval(
@@ -405,6 +407,7 @@ def story_eval(
                 timeout_seconds=plan.call_timeout,
                 tracing=traced,
                 traced_elsewhere=True,
+                no_connection_is_unavailable=True,
             )
             try:
                 yield adapter
@@ -428,6 +431,7 @@ def story_eval(
                     run_name=f"{model} {started:%Y-%m-%d %H:%M}",
                     time_limit=plan.time_limit,
                     concurrency=plan.concurrency,
+                    patience=plan.patience,
                 )
                 for model in plan.models
             ]

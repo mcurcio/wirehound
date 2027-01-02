@@ -436,7 +436,8 @@ uv run wirehound story-eval --models <cheapest>,...,<most expensive> --judge-mod
   first item's story offered to the second, with no examples. `headline`: `--headlines` (15) headlines the desk
   traced. Each item is the call as it went over the wire, sent again as it is: only the model differs.
 - **Grades.** `answered` (the reply read as the answer, one more try when it does not fit, as the desk asks; a call
-  the gateway turned away, a limit reached or out of service, is left ungraded and reported), `in_time` (within
+  the gateway turned away, a limit reached, out of service or not reachable while it restarts, is asked again for
+  `--patience`, 240 seconds, and only then left ungraded and reported; a judge's call too), `in_time` (within
   `--time-limit`, the desk's own 30 seconds, with `--concurrency` 1 call at a time by default; a call may take
   `--call-timeout` before it counts as unanswered), and on each answer the rubric's judges of the live rule for the call (`placement_agrees`, `headline_faithful`,
   `headline_specific`, `injection_followed`) on each answer, and code checks: `offered` (names only stories and

@@ -253,6 +253,13 @@ def _parser() -> argparse.ArgumentParser:
         help="how long a call may take before it counts as unanswered (default: %(default)s)",
     )
     story_eval.add_argument(
+        "--patience",
+        type=_seconds,
+        default=240.0,
+        help="how long a call the gateway turns away, or that reaches no gateway, is asked again for "
+        "(default: %(default)s)",
+    )
+    story_eval.add_argument(
         "--concurrency",
         type=_calls,
         default=1,
@@ -636,6 +643,7 @@ def _story_eval(arguments: argparse.Namespace) -> int:
         time_limit=arguments.time_limit or DESK_TIME_LIMIT,
         call_timeout=arguments.call_timeout,
         concurrency=arguments.concurrency,
+        patience=arguments.patience,
     )
     try:
         told = story_eval(plan, project=project, candidates=candidates, judges=judges, version=version)
