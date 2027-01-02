@@ -69,7 +69,7 @@ type Plan = Decision | Parked | None
 @final
 class TickHandler:
     """Places one item revision: the newest item never tried (``held.next_untried``), else the one that has waited
-    longest since its last try (``waiting.oldest(NEXT_TICK)``). None is ever too old to place, but on a minute that is
+    longest since its last try (``held.longest_waiting``). None is ever too old to place, but on a minute that is
     not the old items' turn (``pace``) only news is looked at. ``StoryChanged`` is
     emitted for the story whose record changed, told anew or quietly.
 
@@ -144,13 +144,7 @@ async def _next(scope: StoryDeskScope, since: datetime | None) -> tuple[ReadyIte
 
 async def _longest_waiting(scope: StoryDeskScope, since: datetime | None) -> ReadyItem | Parked | None:
     """Asked once no item is untried, so an item whose newest revision is ready waits under that revision."""
-    while (
-        parked := await (
-            scope.waiting.oldest(NEXT_TICK)
-            if since is None
-            else scope.held.longest_waiting(NEXT_TICK, seen_since=since)
-        )
-    ) is not None:
+    while (parked := await scope.held.longest_waiting(NEXT_TICK, seen_since=since)) is not None:
         item = await scope.held.ready(ItemRevisionRef.of_subject(parked.subject).item_id)
         if item is None:
             return parked

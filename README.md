@@ -159,7 +159,8 @@ steps. So the pace of paid work is the clock's, 60 items an hour at most, never 
   there, once nothing newer is left.
 - **After a pause or an outage** many old items wait. `STORY_DESK_OLD_EVERY_MINUTES` gives them a turn only every so
   many minutes; in all others only news is placed, its failed tries included. On their turn the order is the one
-  above, so a news item never tried still goes first.
+  above, so a news item never tried still goes first. A changed page
+  of an old item is old too, so its story changes on a turn.
 - **A paid answer is used.** The judge's verdict on an item is kept before its headline is asked for. When the
   headline fails, the next try asks for the headline alone, unless what the judge was shown has changed since. The
   Digest desk keeps each step's answer as soon as it has it. One answer can still be paid for twice: a headline whose

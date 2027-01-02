@@ -137,13 +137,17 @@ def _version(where: str, read: Result[JudgeVersion, BundleRefusal]) -> JudgeVers
             raise UnusableFile(f"{where}: {refusal.kind}: {refusal.detail}{computed}")
 
 
+_TEN_YEARS: Final = 10 * 365 * 86400.0
+"""In seconds: a longer age could reach back before the calendar starts."""
+
+
 class StoryDeskSettings(JudgementSettings):
     database_url: SecretStr
     hop_token: HopToken
     waiting_max_attempts: PositiveInt = 5
     oldest_tick_seconds: PositiveFloat = 300.0
     """A tick older than this places nothing, so a pause is not followed by a burst of the ticks it held up."""
-    old_after_seconds: PositiveFloat = 86400.0
+    old_after_seconds: float = Field(default=86400.0, gt=0, le=_TEN_YEARS)
     """An item first seen longer ago than this is old (``domain.pace``)."""
     old_every_minutes: PositiveInt = 1
     """Old items have a turn every this many minutes only; 1: whenever no news was left untried."""

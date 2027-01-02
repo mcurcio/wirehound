@@ -182,16 +182,18 @@ class SqlHeldItems:
                 return None
         raise AssertionError("count() has no end")
 
-    async def longest_waiting(self, trigger: Trigger, *, seen_since: datetime) -> Parked | None:
-        held, first_seen = SHARED.waiting_work.c, _first_seen()
-        item_id = func.regexp_replace(held.subject, "/[0-9]+$", "")  # of ``ItemRevisionRef.subject``
+    async def longest_waiting(self, trigger: Trigger, *, seen_since: datetime | None) -> Parked | None:
+        held = SHARED.waiting_work.c
         waiting = (
             select(held.subject, held.reason, held.attempts, held.created_at)
-            .join(first_seen, first_seen.c.item_id == item_id)
-            .where(held.trigger == trigger, held.lost.is_(False), first_seen.c.at >= seen_since)
+            .where(held.trigger == trigger, held.lost.is_(False))
             .order_by(held.updated_at, held.subject)
             .limit(1)
         )
+        if seen_since is not None:
+            first_seen = _first_seen()
+            item_id = func.regexp_replace(held.subject, "/[0-9]+$", "")  # of ``ItemRevisionRef.subject``
+            waiting = waiting.join(first_seen, first_seen.c.item_id == item_id).where(first_seen.c.at >= seen_since)
         row = (await self._session.execute(waiting)).one_or_none()
         if row is None:
             return None

@@ -116,8 +116,9 @@ class HeldItemRepository(Protocol):
         left, unless ``seen_since`` is given: then only items first seen since."""
         ...
 
-    async def longest_waiting(self, trigger: Trigger, *, seen_since: datetime) -> Parked | None:
-        """``WaitingWork.oldest``, of items first seen since ``seen_since`` only."""
+    async def longest_waiting(self, trigger: Trigger, *, seen_since: datetime | None) -> Parked | None:
+        """The item revision waiting for ``trigger`` that was tried longest ago (as ``WaitingWork.oldest``); with
+        ``seen_since``, of items first seen since only."""
         ...
 
 

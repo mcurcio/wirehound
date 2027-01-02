@@ -5,7 +5,7 @@ from datetime import timedelta
 from typing import Final
 
 from prometheus_client import Gauge
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, true
 
 from persistence.sqlalchemy.database import Database
 from persistence.sqlalchemy.metrics import read_figures
@@ -49,13 +49,18 @@ class StoryDeskMetrics:
             .subquery()
         )
         untried = untried_items().subquery()
-        figures = select(
-            *(
-                select(func.count()).select_from(items).where(of_age).scalar_subquery()
-                for items in (late, untried)
-                for of_age in (items.c.at >= now - self._old_after, items.c.at < now - self._old_after)
-            ),
-            select(func.coalesce(func.extract("epoch", func.max(StoryRow.created_at)), 0)).scalar_subquery(),
+        ages = [  # one pass over each, whatever the ages: these are the whole backlog
+            select(
+                func.count().filter(items.c.at >= now - self._old_after).label("news"),
+                func.count().filter(items.c.at < now - self._old_after).label("old"),
+            )
+            .select_from(items)
+            .subquery()
+            for items in (late, untried)
+        ]
+        newest = select(func.coalesce(func.extract("epoch", func.max(StoryRow.created_at)), 0)).scalar_subquery()
+        figures = select(*(count for of in ages for count in (of.c.news, of.c.old)), newest).join_from(
+            ages[0], ages[1], true()
         )
         late_news, late_old, news, old, founded = await read_figures(self._database, figures, count=5)
         _WITHOUT_STORY.labels("news").set(late_news)
