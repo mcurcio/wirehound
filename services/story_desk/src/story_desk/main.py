@@ -56,6 +56,7 @@ from story_desk.app.store_eval import CountedModels, StoreNotEmpty, measure
 from story_desk.app.store_report import report
 from story_desk.app.versions import take_up
 from story_desk.app.words import WordsJudge
+from story_desk.domain.pace import Pace
 from story_desk.ports import StoryDeskScope
 
 _HERE: Final = Path(__file__).parent
@@ -136,12 +137,23 @@ def _version(where: str, read: Result[JudgeVersion, BundleRefusal]) -> JudgeVers
             raise UnusableFile(f"{where}: {refusal.kind}: {refusal.detail}{computed}")
 
 
+_TEN_YEARS: Final = 10 * 365 * 86400.0
+"""In seconds: a longer age could reach back before the calendar starts."""
+
+
 class StoryDeskSettings(JudgementSettings):
     database_url: SecretStr
     hop_token: HopToken
     waiting_max_attempts: PositiveInt = 5
     oldest_tick_seconds: PositiveFloat = 300.0
     """A tick older than this places nothing, so a pause is not followed by a burst of the ticks it held up."""
+    old_after_seconds: float = Field(default=86400.0, gt=0, le=_TEN_YEARS)
+    """An item first seen longer ago than this is old (``domain.pace``)."""
+    old_every_minutes: PositiveInt = 1
+    """Old items have a turn every this many minutes only; 1: whenever no news was left untried."""
+
+    def pace(self) -> Pace:
+        return Pace(old_after=timedelta(seconds=self.old_after_seconds), old_every=self.old_every_minutes)
 
 
 class StoreEvalSettings(JudgementSettings):
@@ -243,7 +255,12 @@ def create_app(settings: StoryDeskSettings) -> FastAPI:
             Route(
                 Tick,
                 TickHandler(
-                    placing, units, emitter, clock, oldest_tick=timedelta(seconds=settings.oldest_tick_seconds)
+                    placing,
+                    units,
+                    emitter,
+                    clock,
+                    oldest_tick=timedelta(seconds=settings.oldest_tick_seconds),
+                    pace=settings.pace(),
                 ),
             ),
         ],
@@ -265,7 +282,7 @@ def create_app(settings: StoryDeskSettings) -> FastAPI:
     install(app, intake)
     app.include_router(observability_router)
     refresh_on_scrape(app, WaitingWorkMetrics(database, SHARED).refresh)
-    refresh_on_scrape(app, StoryDeskMetrics(database).refresh)
+    refresh_on_scrape(app, StoryDeskMetrics(database, settings.pace().old_after).refresh)
     return app
 
 

@@ -111,7 +111,7 @@ async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
                 }
                 answer = await client.post("/v1/events", headers=common | headers, json=body)
                 assert (answer.status_code, answer.json()) == (200, {"status": 200, "emit": []})
-            assert "story_desk_items_to_place 1.0\n" in (await client.get("/metrics")).text
+            assert 'story_desk_items_to_place{age="old"} 1.0\n' in (await client.get("/metrics")).text
             tick = Tick(slot=SystemClock().now())
             headers = {"ce_type": tick.event_type, "ce_id": "01890000-0000-7000-8000-000000000003"}
             headers["ce_subject"] = tick.subject()
@@ -121,8 +121,8 @@ async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
             assert (await client.get("/healthz")).status_code == 200
     assert "waiting_work_parked 1.0\n" in metrics, "nobody answered for the model"
     assert 'model_calls_total{call="embed",outcome="unanswered"}' in metrics
-    assert "story_desk_items_to_place 0.0\n" in metrics, "tried: it is parked"
-    assert "story_desk_items_without_story 1.0\n" in metrics
+    assert 'story_desk_items_to_place{age="old"} 0.0\n' in metrics, "tried: it is parked"
+    assert 'story_desk_items_without_story{age="old"} 1.0\n' in metrics
     assert "story_desk_newest_story_timestamp_seconds 0.0\n" in metrics
     assert 'events_handled_total{outcome="handled",type="news.item.evidence.v1"}' in metrics
 

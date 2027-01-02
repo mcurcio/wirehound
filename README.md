@@ -157,6 +157,10 @@ steps. So the pace of paid work is the clock's, 60 items an hour at most, never 
   one tried longest ago first. An item tried while the models answered nobody (an outage, a spending limit reached)
   counts as never tried again once they have placed another, so afterwards the newest comes first. No item is too old: one from last year is placed, in last year's story when it belongs
   there, once nothing newer is left.
+- **After a pause or an outage** many old items wait. `STORY_DESK_OLD_EVERY_MINUTES` gives them a turn only every so
+  many minutes; in all others only news is placed, its failed tries included. On their turn the order is the one
+  above, so a news item never tried still goes first. A changed page
+  of an old item is old too, so its story changes on a turn.
 - **A paid answer is used.** The judge's verdict on an item is kept before its headline is asked for. When the
   headline fails, the next try asks for the headline alone, unless what the judge was shown has changed since. The
   Digest desk keeps each step's answer as soon as it has it. One answer can still be paid for twice: a headline whose
@@ -172,7 +176,8 @@ steps. So the pace of paid work is the clock's, 60 items an hour at most, never 
   are older than `STORY_DESK_OLDEST_TICK_SECONDS` (`DIGEST_DESK_OLDEST_TICK_SECONDS`), so no burst follows.
 - **Watching.** `story_desk_items_to_place` is how many items were never tried (or count so again, see Order),
   `waiting_work_parked` how many wait to be tried again. The first growing means that more than 60 items an hour come
-  in; the second, that the models fail.
+  in; the second, that the models fail. `story_desk_items_to_place` and `story_desk_items_without_story` carry `age`, `news` or `old`: a count of old ones
+  that grows means that more news turns old than gets a turn.
 
 The Interest desk is not split this way: a story told is judged when it comes.
 
@@ -313,6 +318,8 @@ five, which carry no prefix: every service of an install traces to one project.
 | `STORY_DESK_MODEL_TIMEOUT_SECONDS` | `30` | for one model call |
 | `STORY_DESK_PLACING_TIMEOUT_SECONDS` | `50` | for all the model calls of placing one item, under the 60 its hop waits; a longer `STORY_DESK_MODEL_TIMEOUT_SECONDS` is cut to it |
 | `STORY_DESK_OLDEST_TICK_SECONDS` | `300` | a tick older than this places nothing (the Digest desk has its own, `DIGEST_DESK_OLDEST_TICK_SECONDS`) |
+| `STORY_DESK_OLD_AFTER_SECONDS` | `86400` | an item first seen longer ago than this is old |
+| `STORY_DESK_OLD_EVERY_MINUTES` | `1` | old items have a turn only every this many minutes, so that a backlog neither spends what the day's news needs nor fills the day with old stories. `1`: every minute |
 | `STORY_DESK_CANDIDATE_LIMIT` | `5` | stories offered to the judge by meaning, and as many more that share a subject with the item |
 | `STORY_DESK_MAX_DISTANCE` | `0.35` | a story farther than this (cosine distance) is not offered by meaning |
 | `STORY_DESK_JOIN_DISTANCE` | not set | an item offered one story only, no farther away than this, joins it without the judge being asked: fewer model calls, for an occasional wrong join. Not set: the judge is always asked. Choose it with `placing-report`, below |

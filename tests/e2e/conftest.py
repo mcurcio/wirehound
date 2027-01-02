@@ -355,8 +355,15 @@ class Stack:
     def until_placed(self) -> None:
         """Wait until every item event so far is stored, every stored item is tried, and what that told is written."""
         self.until_caught_up("story-desk")
-        _eventually(lambda: self.metric("story-desk", "story_desk_items_to_place") == 0, "every item placed")
+        _eventually(lambda: self._to_place() == 0, "every item placed")
         self.until_caught_up("story-desk-placing")
+
+    def _to_place(self) -> float:
+        """Of every age. A missing count fails: read as 0, the wait would end before anything was placed."""
+        lines = self._http.get(f"{self.url('story-desk', 8000)}/metrics").text.splitlines()
+        counts = [float(line.split()[-1]) for line in lines if line.startswith("story_desk_items_to_place{")]
+        assert counts, lines
+        return sum(counts)
 
     def _offsets(self, group: str) -> dict[tuple[str, str], tuple[int, int]]:
         """How far the group has acknowledged each partition, and where the partition ends."""
