@@ -16,6 +16,7 @@ from langfuse import Langfuse
 from langfuse.api import NotFoundError
 from pydantic import BaseModel, ConfigDict
 
+import evals.eval_sets
 from evals.eval_sets import EvalSets, IncompleteSetError
 from evals.picks import Bar
 from evals.project import Project
@@ -154,7 +155,9 @@ def test_a_set_whose_making_stopped_part_way_is_never_taken_for_whole(sets: tupl
         eval_sets.items(SPEC)
 
 
-def run(eval_sets: EvalSets, items: Sequence[object], candidate: Models, judges: Models) -> Any:
+def run(
+    eval_sets: EvalSets, items: Sequence[object], candidate: Models, judges: Models, *, patience: float = 0.0
+) -> Any:
     return eval_sets.run(
         SPEC,
         items,
@@ -164,6 +167,7 @@ def run(eval_sets: EvalSets, items: Sequence[object], candidate: Models, judges:
         run_name="luna 2026-12-22",
         time_limit=30,
         concurrency=2,
+        patience=patience,
     )
 
 
@@ -199,6 +203,39 @@ def test_a_call_the_gateway_turned_away_is_never_counted_against_the_model(sets:
     assert str(done.outcome.tallies[ANSWERED]) == "1 of 1, 1 ungraded"
     assert done.outcome.passed
     assert done.turned_away == 1
+
+
+def test_a_call_turned_away_while_the_gateway_restarts_is_asked_again_and_graded(
+    sets: tuple[EvalSets, FakeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The candidate's and the judges' first tries are turned away; the next ones are answered and graded."""
+    monkeypatch.setattr(evals.eval_sets, "_FIRST_PAUSE", 0.01)
+    eval_sets, _ = sets
+    items = eval_sets.make(SPEC, [item("a", '{"n": 1}', label="same")])
+
+    def once_away(answers: Callable[[SentCall], Result[Any, ModelError]]) -> Callable[[SentCall], Any]:
+        seen: set[str] = set()
+
+        def answered(call: SentCall) -> Result[Any, ModelError]:
+            if call.instructions not in seen:
+                seen.add(call.instructions)
+                return Err("unavailable")
+            return answers(call)
+
+        return answered
+
+    candidate = Models(once_away(lambda call: Ok({"verdict": "same"})))
+    judges = Models(once_away(FAIR_JUDGES.answers))
+    done = run(eval_sets, items, candidate, judges, patience=10)
+    assert candidate.calls.count("place") == 2
+    assert done.turned_away == 0
+    assert str(done.outcome.tallies[ANSWERED]) == "1 of 1"
+    assert str(done.outcome.tallies["placement_agrees"]) == "1 of 1"
+
+
+def test_the_pauses_double_up_to_the_longest_and_fill_the_patience() -> None:
+    assert list(evals.eval_sets._pauses(100)) == [5.0, 10.0, 20.0, 30.0, 30.0, 5.0]
+    assert list(evals.eval_sets._pauses(0)) == []
 
 
 def test_a_run_not_graded_whole_has_no_outcome(sets: tuple[EvalSets, FakeClient]) -> None:

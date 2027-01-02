@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 from uuid import UUID
 
-from openai import AsyncOpenAI, OpenAIError
+from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, OpenAIError
 from openai.types import CreateEmbeddingResponse
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from prometheus_client import Counter
@@ -101,13 +101,18 @@ class OpenAICompatibleModels:
         timeout_seconds: float,
         tracing: LangfuseProject | None,
         traced_elsewhere: bool = False,
+        no_connection_is_unavailable: bool = False,
     ) -> None:
         """``tracing``: ``observability.tracing.TracingSettings.project()``; ``None`` traces nothing. ``embed_model``:
         ``None`` where nothing is embedded (every embedding is then ``unavailable``). ``traced_elsewhere``: the
         process already traces to ``tracing`` (``observability.tracing.trace_openai``) and ends that itself, so this
-        adapter neither starts nor ends it: many adapters can then share one client, as an eval's do."""
+        adapter neither starts nor ends it: many adapters can then share one client, as an eval's do.
+        ``no_connection_is_unavailable``: a call that reaches no endpoint (a gateway restarting) is ``unavailable``,
+        not ``unanswered``, so an eval asks it again rather than count it against the model; a desk keeps the
+        default."""
         self._judge_model = judge_model
         self._embed_model = embed_model
+        self._no_connection_is_unavailable = no_connection_is_unavailable
         self._tracing = tracing
         self._flush = trace_openai(tracing) if tracing and not traced_elsewhere else None
         self._trace: dict[str, Any] = {"langfuse_public_key": tracing.public_key} if tracing else {}
@@ -231,7 +236,9 @@ class OpenAICompatibleModels:
         # From ValueError on: what the client or its tracing raise on a body that is no reply of this API.
         except (OpenAIError, TimeoutError, ValueError, TypeError, AttributeError, LookupError) as error:
             status = getattr(error, "status_code", None)
-            failed: ModelError = "unavailable" if status in _ANSWERS_NOBODY else "unanswered"
+            unreached = isinstance(error, APIConnectionError) and not isinstance(error, APITimeoutError)
+            answers_nobody = status in _ANSWERS_NOBODY or (unreached and self._no_connection_is_unavailable)
+            failed: ModelError = "unavailable" if answers_nobody else "unanswered"
             _LOG.warning("%s %s: %s%s", call, failed, type(error).__name__, f", status {status}" if status else "")
             return Err(failed)
         if not isinstance(reply, kind):
