@@ -5,7 +5,7 @@ import re
 from hypothesis import given
 from hypothesis import strategies as st
 
-from primitives.fingerprint import FINGERPRINT_PATTERN, fingerprint_of, fingerprint_of_parts
+from primitives.fingerprint import FINGERPRINT_PATTERN, fingerprint_of, fingerprint_of_parts, short_of
 
 
 def test_a_fingerprint_is_sha256_of_the_bytes_exactly() -> None:
@@ -24,3 +24,7 @@ def test_parts_are_length_prefixed() -> None:
 @given(st.lists(st.text()), st.lists(st.text()))
 def test_two_lists_of_parts_share_a_fingerprint_only_when_equal(one: list[str], other: list[str]) -> None:
     assert (fingerprint_of_parts(*one) == fingerprint_of_parts(*other)) == (one == other)
+
+
+def test_a_short_fingerprint_is_its_first_eight_hex_digits() -> None:
+    assert short_of(fingerprint_of(b"")) == "e3b0c442"

@@ -17,6 +17,7 @@ with no examples, so it tests the guide alone."""
 
 import json
 import math
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -35,6 +36,7 @@ from evals.rubric import HEADLINE_RULES
 from evals.sets import ANSWERED, IN_TIME, RecordedCall, SetItem, SetSpec
 from models.port import PromptRef, SentCall
 from models.wire import sent
+from primitives.fingerprint import short_of
 from sameness.place import NewAnswer, PlaceAnswer, SameAnswer, not_offered, place_task
 from sameness.readings import ReportReading, StoryReading
 from sameness.seeds import SeedCase, SeedItem
@@ -54,6 +56,8 @@ _LATER: Final = timedelta(hours=6)
 """How long after it its second item was seen."""
 _SEED_STORIES: Final = UUID("6c1f1a52-6f3c-4f57-9f39-8a4a1c3c5e01")
 """The namespace of a seed case's story id, so one case always offers the same id."""
+_OTHERS_TOLD: Final = 3
+"""How many other prompt versions a stocking report names."""
 _WITH_CANDIDATES: Final = 2 / 3
 """The share of the sampled placements that had a story to join, at most."""
 
@@ -61,7 +65,7 @@ _WITH_CANDIDATES: Final = 2 / 3
 def place_set(prompt: PromptRef, version: JudgeVersion) -> SetSpec:
     """The placement set of ``prompt``'s version and the judge ``version``: either new is a new set."""
     return SetSpec(
-        name=f"story-desk/place {prompt.version[:8]} {version.fingerprint[:8]}",
+        name=f"story-desk/place {short_of(prompt.version)} {short_of(version.fingerprint)}",
         observation=PLACE,
         description="Story desk's placements: calls it made, and labelled seed cases",
         answer=PlaceAnswer,
@@ -110,6 +114,21 @@ def asked_with(
         if each.about.get("prompt_version") == prompt.version
         and (version is None or each.about.get("version") == version.fingerprint)
     ]
+
+
+def stocked(calls: Sequence[RecordedCall], taken: Sequence[RecordedCall]) -> str:
+    """How many of the window's readable ``calls`` were ``taken`` (asked with the set's prompt and judge version), and
+    the prompt versions the others were asked with: so a set with no recorded items says why."""
+    ids = {each.id for each in taken}
+    others = Counter(
+        f"{each.about.get('prompt_version', 'none')} {each.about.get('version', '')}".strip()
+        for each in calls
+        if each.id not in ids
+    )
+    told = ", ".join(f"{count} with {asked}" for asked, count in others.most_common(_OTHERS_TOLD))
+    return f"{len(taken)} of {len(calls)} recorded calls asked with this set's prompt" + (
+        f"; others: {told}" if told else ""
+    )
 
 
 def recorded_items(calls: Iterable[RecordedCall], size: int, rng: Random, *, prefer_candidates: bool) -> list[SetItem]:
