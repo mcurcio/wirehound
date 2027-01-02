@@ -83,7 +83,7 @@ async def test_items_never_tried_come_before_those_that_failed_and_those_in_the_
     assert placed == [never_tried, first, second]
 
 
-async def test_while_the_models_answer_nobody_every_item_keeps_its_place_and_the_newest_comes_first_afterwards(
+async def test_after_the_models_answered_nobody_the_newest_comes_first(
     desk: "Desk", kit: "Kit", database: Database
 ) -> None:
     """A spent limit lasts for hours: what came last must not wait behind all that was tried in vain."""
@@ -91,15 +91,33 @@ async def test_while_the_models_answer_nobody_every_item_keeps_its_place_and_the
     waited = await _hold(desk, kit, "harbor", read=9)
     await desk.tick()
     desk.models.fails = "unavailable"
-    older = await _hold(desk, kit, "basalt", read=1)
-    for _ in range(3):
+    tried = []
+    for read, name in enumerate(("basalt", "quay", "ferry")):
+        tried.append(await _hold(desk, kit, name, read=read))
         assert await desk.tick() == []
-    newer = await _hold(desk, kit, "quay", read=2)
-    for _ in range(3):
-        assert await desk.tick() == []
-    assert await _why(database) == ["judge-model-unanswered"], "nothing new waits, and no attempt is counted"
+    assert sorted(await _why(database)) == ["judge-model-unanswered"] + ["judge-model-unavailable"] * 3
     desk.models.fails = None
-    assert [lead for _ in range(3) for lead in _leads(await desk.tick())] == [newer, older, waited]
+    placed = [lead for _ in range(4) for lead in _leads(await desk.tick())]
+    assert placed == [waited, *reversed(tried)], "the longest waiting shows that they answer, then the newest first"
+
+
+async def test_one_item_the_models_are_unavailable_for_holds_up_no_other(
+    desk: "Desk", kit: "Kit", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    older = await _hold(desk, kit, "harbor")
+    newest = await _hold(desk, kit, "basalt", read=1)
+    judge = desk.models.judge
+
+    async def not_basalt(task: "JudgeTask[Any]") -> Result[Any, ModelError]:
+        if task.answer is PlaceAnswer and kit.first_word(task.data["report"]) == "basalt":
+            return Err("unavailable")
+        return await judge(task)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(desk.models, "judge", not_basalt)
+        assert await desk.tick() == []
+        assert _leads(await desk.tick()) == [older]
+    assert _leads(await desk.tick()) == [newest]
 
 
 async def test_a_tick_held_up_too_long_places_nothing(desk: "Desk", kit: "Kit") -> None:
@@ -138,7 +156,7 @@ async def test_a_verdict_whose_words_failed_is_not_asked_for_again(
         _without_words(desk, patched)
         item = await _hold(desk, kit, "harbor")
         assert await desk.tick() == []
-        assert await _why(database) == []
+        assert await _why(database) == ["words-model-unavailable"]
     assert await _verdicts(database) == 1
 
     await desk.deliver(kit.seen("harbor", read=1))  # its list page was read again: the item says nothing new

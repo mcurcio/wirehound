@@ -22,7 +22,7 @@ class Placed:
     """How many stories it was offered."""
     distance: float | None
     """From the one story it was offered. ``None`` with none or several, and where it can no longer be measured: the
-    item has changed since, or gives that story its words, so that the story's vector is its own."""
+    item has changed since, or this reading gives that story its words, so that the story's vector is its own."""
     judged: bool
 
 

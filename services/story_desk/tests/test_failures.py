@@ -79,7 +79,7 @@ async def test_an_outage_longer_than_any_bound_loses_nothing_and_places_the_item
     await desk.told(item, kit.evidence("a"))
     for read in range(1, 6):  # the bound is 2 attempts
         assert await desk.take(kit.seen("a", read=read)) == []
-    assert await waiting(database, first(item.item_id)) is None, "its place in the order is as it was"
+    assert await waiting(database, first(item.item_id)) == (0, False, "judge-model-unavailable")
 
     desk.models.fails = None
     (founded,) = await desk.take(kit.seen("a", read=6))

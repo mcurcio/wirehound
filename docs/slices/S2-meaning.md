@@ -58,7 +58,8 @@ folded-in links (`consumer_api`).
    offered;
 3. the examples: the graded pairs of the version in force nearest the report (`sameness.examples.pick_examples`, at
    most `STORY_DESK_EXAMPLE_LIMIT`);
-4. `judge.place`, asked even with no candidates;
+4. `judge.place`, asked even with no candidates; not asked when the one story offered lies within
+   `STORY_DESK_JOIN_DISTANCE` (not set by default);
 5. the words (headline and summary) of a story the verdict founds, or of a story whose lead can now be read for the
    first time.
 
@@ -78,7 +79,7 @@ is known by the next tick, which puts the item behind the others (`failures.unfi
 3. the subjects the judge named are applied (a new subject, or a new alias of a known one);
 4. the story is founded, joined or reread, and saved over the version it was read at (`moved` is `Stale` too);
 5. the placement record is appended, the finder's vector of a story's lead kept current, the waiting work done, and
-   `answers.note()` records that the models placed an item.
+   `answers.note()` records that the models placed an item, when the judge was asked.
 
 **No story without the judge.** Every story's description is the judge's. Which story an item belongs to, and which
 story it follows, is the judge's alone: no address or title founds or follows one. A held item's newer revision is
@@ -95,7 +96,7 @@ newer revision starts its attempts anew.
 
 | Failure | Attempt? | Then |
 |---|---|---|
-| `unavailable` | never | parked; an outage loses nothing, however long |
+| `unavailable` | never | parked; an outage loses nothing, however long. As good as never tried once the models have placed another item |
 | `unanswered` | only when the models have placed another item since this one was last tried | `failed`, else parked |
 | `malformed`, `refused`, `NotOffered` | always | `failed` |
 

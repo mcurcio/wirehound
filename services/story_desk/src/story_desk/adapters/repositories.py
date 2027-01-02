@@ -8,7 +8,7 @@ from itertools import count
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
-from sqlalchemy import ColumnElement, Select, String, cast, delete, exists, func, select, update
+from sqlalchemy import ColumnElement, Select, String, and_, cast, delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,6 +58,7 @@ from story_desk.adapters.tables import (
     SubjectRow,
     VersionInForceRow,
 )
+from story_desk.domain.attempts import NOBODY_ANSWERED
 from story_desk.domain.headline import StoryWords
 from story_desk.domain.placement import Founded, ItemRevisionRef, PlacementId, PlacementRecord
 from story_desk.domain.story import Story, reading_of
@@ -74,13 +75,18 @@ _PAGE: Final = 50
 
 
 def untried_items() -> Select[str]:
-    """Items with both halves held, whose newest revision is in no story and has no waiting work (so was never tried,
-    nor given up): those first seen last come first. ``adapters.metrics`` counts them."""
+    """Items with both halves held, whose newest revision is in no story and is as good as never tried
+    (``ports.HeldItemRepository.next_untried``): those first seen last come first. ``adapters.metrics`` counts them."""
     row, waiting = HeldEvidenceRow, SHARED.waiting_work.c
     first_seen = (
         select(HeldSightingRow.item_id, func.min(HeldSightingRow.sighted_at).label("at"))
         .group_by(HeldSightingRow.item_id)
         .subquery()
+    )
+    tried_in_vain = and_(
+        waiting.reason.in_(NOBODY_ANSWERED),
+        ~waiting.lost,
+        exists().where(ModelAnswersRow.updated_at > waiting.updated_at),
     )
     subject: ColumnElement[str] = row.item_id + "/" + cast(row.version, String)  # ``ItemRevisionRef.subject``
     return (
@@ -88,7 +94,7 @@ def untried_items() -> Select[str]:
         .join(first_seen, first_seen.c.item_id == row.item_id)
         .where(
             ~exists().where(MemberRow.item_id == row.item_id, MemberRow.revision >= row.version),
-            ~exists().where(waiting.subject == subject),
+            ~exists().where(waiting.subject == subject, ~tried_in_vain),
         )
         .order_by(first_seen.c.at.desc(), row.item_id)
     )

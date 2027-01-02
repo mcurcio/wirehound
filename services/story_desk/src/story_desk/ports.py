@@ -109,8 +109,11 @@ class HeldItemRepository(Protocol):
         ...
 
     async def next_untried(self) -> ReadyItem | None:
-        """Of the items :meth:`ready` answers whose newest revision has no waiting work, so was never tried: the one
-        first seen last. However old an item is, it is answered once nothing newer is left."""
+        """Of the items :meth:`ready` answers whose newest revision is as good as never tried, the one first seen last:
+        it has no waiting work, or it waits because the models were ``unavailable`` and they have placed another item
+        since (``ModelAnswers``). While they answer nobody such an item waits behind the others, so none holds them up;
+        once they answer again the newest comes first. However old an item is, it is answered once nothing newer is
+        left."""
         ...
 
 
@@ -266,7 +269,8 @@ class CandidateFinder(Protocol):
 
 class ModelAnswers(Protocol):
     """When the models last placed an item: what tells an endpoint that is down from an item revision it gives no
-    answer for. Kept with the records, because several pods place items."""
+    answer for. An item that joined with the judge not asked does not count. Kept with the records, because several
+    pods place items."""
 
     async def note(self) -> None:
         """They have placed an item."""

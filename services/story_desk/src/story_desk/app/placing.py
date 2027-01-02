@@ -265,7 +265,8 @@ class Placing:
         story other than ``held_story`` now holds it, or ``finder.still_holds`` is false. ``Judged``: subjects applied,
         the story founded or joined, and told anew when the decision brought it words (``Stale`` when it ``moved``, or
         when whether the item gives the story its words is no longer what was decided), the placement record appended,
-        the finder's projection kept current, the waiting work done, the kept verdict forgotten, ``answers.note``.
+        the finder's projection kept current, the waiting work done, the kept verdict forgotten, ``answers.note``
+        when the judge was asked.
         ``JudgeFailed`` and ``WordsFailed``: handed to ``story_desk.app.failures.put_back``; ``WordsFailed`` past its
         bound is carried out with the title's words."""
         await scope.placements.one_at_a_time()
@@ -361,7 +362,8 @@ class Placing:
             await scope.finder.recorded(after.story_id, decision.vector)
         await scope.waiting.done(item.revision.subject)
         await scope.verdicts.forget(item.item_id)
-        await scope.answers.note()
+        if decision.joined_within is None:  # else the judge was not asked: nothing shows that it answers
+            await scope.answers.note()
         return [after] if worth_sending(before, after) else []
 
 

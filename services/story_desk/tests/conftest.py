@@ -323,6 +323,7 @@ class Kit:
     evidence = staticmethod(evidence)
     picture = staticmethod(picture)
     founds = staticmethod(founds)
+    first_word = staticmethod(first_word)
     plain = staticmethod(plain)
     scopes = staticmethod(scopes)
     placing = staticmethod(placing)

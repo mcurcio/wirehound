@@ -1,13 +1,15 @@
 """Joining a very near story without the judge, and the report that says what each distance would have joined."""
 
 from datetime import date
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import select
 
 from contracts.internal.events import StoryChanged
+from models.port import ModelError
 from persistence.sqlalchemy.database import Database
+from primitives.result import Err, Result
 from story_desk.adapters.placed import placed
 from story_desk.adapters.tables import PlacementRow
 from story_desk.app.placing_report import Placed, report
@@ -74,6 +76,27 @@ async def test_a_report_farther_than_the_distance_is_judged(
     assert len(desk.models.placed) == 2
 
 
+async def test_joining_without_the_judge_is_no_sign_that_the_judge_answers(
+    units: "Units", kit: "Kit", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound is 2 attempts: counted after each near join, they would lose the item in the judge's outage."""
+    desk = kit.Desk(units, join_distance=0.05)
+    await _place(desk, kit, "one", "Basalt shuts its bridge")
+
+    async def no_answer(task: object) -> Result[Any, ModelError]:
+        return Err("unanswered")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(desk.models, "judge", no_answer)
+        await desk.deliver(kit.seen("far", title="Quay floods"))
+        await desk.deliver(kit.evidence("far", "Quay floods"))
+        assert await desk.tick() == []
+        for near in ("two", "three", "four"):
+            await _place(desk, kit, near, f"Basalt shuts its bridge {near}")
+            assert await desk.tick() == []
+    assert len(await desk.tick()) == 1, "it was not given up"
+
+
 async def test_the_first_article_that_can_be_read_still_gives_the_story_its_words(units: "Units", kit: "Kit") -> None:
     desk = kit.Desk(units, join_distance=0.05)
     await _place(desk, kit, "one", "Basalt shuts its bridge", readable=False)
@@ -102,6 +125,18 @@ async def test_the_log_is_read_back_with_the_distances_that_can_still_be_measure
     ]
     assert [each.distance for each in found] == [None, pytest.approx(0), pytest.approx(0), None, None]
     assert [each.distance for each in await placed(database, "another-model")] == [None] * 5
+
+
+async def test_a_changed_page_judged_to_be_another_story_is_measured_from_the_story_it_leads(
+    desk: "Desk", kit: "Kit", database: Database
+) -> None:
+    await _place(desk, kit, "one", "Basalt shuts its bridge")
+    desk.models.verdict = lambda asked: kit.founds()
+    await desk.deliver(kit.evidence("one", "Basalt opens a school", revision=2))
+    await desk.tick()
+    (_, again) = await placed(database, kit.finder.embed_model)
+    assert (again.outcome, again.offered) == ("founded", 1)
+    assert again.distance == pytest.approx(0)
 
 
 async def test_a_reading_that_has_changed_since_is_not_measured(desk: "Desk", kit: "Kit", database: Database) -> None:
