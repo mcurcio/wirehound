@@ -217,5 +217,5 @@ def _before_site(words: list[str]) -> list[str] | None:
     return words[:last] if 0 < site <= _SITE_WORDS and site < last else None
 
 
-ANY_ITEM_EVENT: Trigger = Trigger("any-item-event")
-"""Story desk's one waiting-work trigger: the next item event of any item."""
+NEXT_TICK: Trigger = Trigger("next-tick")
+"""Story desk's one waiting-work trigger."""

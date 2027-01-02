@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from random import Random
 from typing import Final, Self, final
@@ -68,6 +69,8 @@ class ModelSettings(BaseSettings):
 class DigestDeskSettings(ModelSettings):
     database_url: SecretStr
     hop_token: HopToken
+    oldest_tick_seconds: PositiveFloat = 300.0
+    """A tick older than this takes no step, so a pause is not followed by a burst of the ticks it held up."""
     digest_model: str
     """States each chunk's facts, with no tools. A pinned model, not an alias that moves: it is named in each digest."""
 
@@ -115,8 +118,13 @@ def create_app(settings: DigestDeskSettings) -> FastAPI:
         service="digest-desk",
         token=settings.hop_token,
         routes=[
-            Route(ArticleRendered, ArticleRenderedHandler(digesting, units, emitter)),
-            Route(Tick, TickHandler(digesting, units, emitter)),
+            Route(ArticleRendered, ArticleRenderedHandler(digesting.makers, emitter)),
+            Route(
+                Tick,
+                TickHandler(
+                    digesting, units, emitter, clock, oldest_tick=timedelta(seconds=settings.oldest_tick_seconds)
+                ),
+            ),
         ],
         unit_of_work=units,
         clock=clock,

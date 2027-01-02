@@ -19,7 +19,7 @@ import story_desk
 from checked_line.link import CheckedLink, check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import EventId, Host, ItemId, ReadId, SourceId, StoryId
-from contracts.internal.events import ItemEvidence, ItemSeen, SourceTitle, StoryChanged
+from contracts.internal.events import ItemEvidence, ItemSeen, SourceTitle, StoryChanged, Tick
 from contracts.internal.fetch import PreviewRefusal
 from events.emitter import Emitter
 from events.handler import Route
@@ -39,7 +39,7 @@ from sameness.version import ExampleSet, Guide, JudgeVersion
 from story_desk.adapters.finder import FinderSettings
 from story_desk.adapters.repositories import SqlStoryDeskScope
 from story_desk.adapters.vectors import CachedReadingVectors
-from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler
+from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler, TickHandler
 from story_desk.app.placing import Placing
 from story_desk.app.versions import take_up
 from story_desk.app.words import WordsJudge
@@ -51,6 +51,7 @@ NOW: Final = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
 TOKEN: Final = token_urlsafe(24)
 OPERATOR: Final = Actor("story-desk", CommandCause("look"))
 FINDER: Final = FinderSettings(embed_model="embed-1", limit=5, max_distance=0.35)
+OLDEST_TICK: Final = timedelta(minutes=5)
 VERSION: Final = JudgeVersion(Guide("Same event, same news."), ExampleSet(()))
 MIGRATIONS: Final = Path(story_desk.__file__).parent / "migrations"
 
@@ -133,7 +134,9 @@ class Models:
         return Ok(cast("A", answer))
 
 
-def placing(models: Models, units: Units, clock: ManualClock, *, version: JudgeVersion = VERSION) -> Placing:
+def placing(
+    models: Models, units: Units, clock: ManualClock, *, version: JudgeVersion = VERSION, seconds: float = 30.0
+) -> Placing:
     return Placing(
         judge=SamenessJudge(models=models, mechanics=files.mechanics(), judge_model="judge-1"),
         words=WordsJudge(models=models, prompt=PromptRef("headline", "1", "What happened?")),
@@ -142,6 +145,7 @@ def placing(models: Models, units: Units, clock: ManualClock, *, version: JudgeV
         units=units,
         clock=clock,
         example_limit=4,
+        seconds=seconds,
     )
 
 
@@ -176,25 +180,39 @@ async def units(database: Database) -> Units:
 class Desk:
     """The service over one database, given events as the hop would."""
 
-    def __init__(self, units: Units, models: Models | None = None, *, version: JudgeVersion = VERSION) -> None:
+    def __init__(
+        self, units: Units, models: Models | None = None, *, version: JudgeVersion = VERSION, seconds: float = 30.0
+    ) -> None:
         """``version`` is taken up already."""
         self.units = units
         self.models = models or Models()
         self.clock = ManualClock(NOW)
-        self.placing = placing(self.models, units, self.clock, version=version)
+        self.placing = placing(self.models, units, self.clock, version=version, seconds=seconds)
         emitter = Emitter("story-desk", self.clock)
         self._intake = Intake[StoryDeskScope](
             service="story-desk",
             token=SecretStr(TOKEN),
             routes=[
-                Route(ItemSeen, ItemSeenHandler(self.placing, units, emitter, self.clock)),
-                Route(ItemEvidence, ItemEvidenceHandler(self.placing, units, emitter, self.clock)),
+                Route(ItemSeen, ItemSeenHandler(self.clock)),
+                Route(ItemEvidence, ItemEvidenceHandler()),
+                Route(Tick, TickHandler(self.placing, units, emitter, self.clock, oldest_tick=OLDEST_TICK)),
             ],
             unit_of_work=units,
             clock=self.clock,
         )
 
-    async def take(self, payload: ItemSeen | ItemEvidence, event_id: EventId | None = None) -> list[StoryChanged]:
+    async def take(self, payload: ItemSeen | ItemEvidence) -> list[StoryChanged]:
+        """The event, then a tick: the stories the tick changed."""
+        assert await self.deliver(payload) == [], "an item event only stores"
+        return await self.tick()
+
+    async def tick(self, *, late: timedelta = timedelta()) -> list[StoryChanged]:
+        """A tick that comes ``late``."""
+        return await self.deliver(Tick(slot=self.clock.now() - late))
+
+    async def deliver(
+        self, payload: ItemSeen | ItemEvidence | Tick, event_id: EventId | None = None
+    ) -> list[StoryChanged]:
         """The stories the event changed, as the next service decodes them."""
         headers = {
             "authorization": f"Bearer {TOKEN}",

@@ -1,113 +1,66 @@
-"""Digest desk's event handlers. ``ArticleRendered`` holds the item's newest revision and takes the first steps of its
-chunks (``domain.article.steps``: state, then verify); ``Tick`` takes the steps still due, the earliest read article
-first. Either tells the revision's ``ArticleDigest`` once every chunk of it is verified. A withheld article is told at
-once, with no model call.
+"""Digest desk's event handlers. ``ArticleRendered`` only stores the item's newest revision and asks no model, so
+articles are taken in at any rate and at no cost; ``Tick`` takes the steps due (``domain.article.steps``: state a
+chunk, then verify it), the earliest read article first. So what the models are paid for is bounded by the ticks, and
+stopping the ticks' hop stops the spending while articles are still taken in. The revision's ``ArticleDigest`` is told
+once every chunk of it is verified: by a tick, or by its own event when no step is left (a withheld article, or one
+whose every chunk was verified before).
 
-Each step is one model call, and a reply takes at most a few steps (:data:`EVENT_STEPS`, :data:`TICK_STEPS`) and at
-most one per chunk, so it stays well inside the hop's call timeout; an article is digested over several replies, each
-step's result kept, so a retry repeats only the step whose call failed.
+Each step is one model call, and a tick takes at most :data:`TICK_STEPS`, and at most one per chunk, so it stays well
+inside the hop's call timeout; an article is digested over several ticks, each step's result kept, so a retry repeats
+only the step whose call failed.
 
-``prepare`` reads in its own short transaction and calls the models with no transaction open; ``apply`` reads again,
-and when the article or its chunks moved meanwhile answers ``Stale`` (``ArticleRendered``) or leaves that article for
-the next tick (``Tick``)."""
+``Tick``'s ``prepare`` calls the models with no transaction open, and keeps each answer in a short one of its own as
+soon as it has it. ``apply`` then goes by what is kept: it counts a failed call, and tells a digest once it is
+complete."""
 
 import logging
 import time
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Final, final
 
 from contracts.internal.events import ArticleRendered, Tick
 from contracts.protocol import Envelope, EventPayload, OutgoingEvent
-from contracts.published import Fact
 from digest_desk.app.digesting import Digesting
-from digest_desk.domain.article import HeldArticle, State, Step, StoredChunk, Verify, progressed, steps, taken, withheld
+from digest_desk.domain.article import HeldArticle, Makers, State, Step, Verify, progressed, steps, taken
 from digest_desk.ports import DigestDeskScope
 from events.emitter import Emitter
 from events.handler import Applied, Stale
 from models.port import ModelError
 from persistence.ports import Actor, EventCause, UnitOfWork
+from primitives.clock import Clock
 from primitives.result import Err, Ok
 
 _LOG: Final = logging.getLogger(__name__)
 
-EVENT_STEPS: Final = 2
-"""Steps an ``ArticleRendered`` reply takes at most (placeholder); ticks take the rest."""
 TICK_STEPS: Final = 2
 """Steps one tick takes at most, over every due article (placeholder)."""
 TICK_ARTICLES: Final = 16
 """Due articles one tick reads at most."""
 START_WITHIN_SECONDS: Final = 5.0
-"""A reply starts another step only this soon after its first (placeholder): each step is one call, bounded by the
-model timeout, so the reply then ends inside the hop's call timeout."""
+"""A tick starts another step only this soon after its first (placeholder): each step is one call, bounded by the
+model timeout, so the tick then ends inside the hop's call timeout."""
 
 _SERVICE: Final = "digest-desk"
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class _Read:
-    held: HeldArticle | None
-    stored: Mapping[str, StoredChunk]
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class _Work:
-    stated: Mapping[str, tuple[Fact, ...]]
-    verified: Mapping[str, tuple[Fact, ...]]
-    failure: ModelError | None
-
-    @property
-    def calls(self) -> int:
-        return len(self.stated) + len(self.verified) + (self.failure is not None)
-
-
-_NOTHING: Final = _Work({}, {}, None)
-
-
-async def _read(scope: DigestDeskScope, held: HeldArticle | None) -> _Read:
-    return _Read(held, {} if held is None else dict(await scope.chunks.of(held.item_id)))
-
-
-async def _digest(digesting: Digesting, due: Sequence[Step], held: HeldArticle, started: float) -> _Work:
-    """Each step in turn, up to the first call that fails, starting none past :data:`START_WITHIN_SECONDS` after
-    ``started`` (``time.monotonic``)."""
-    stated: dict[str, tuple[Fact, ...]] = {}
-    verified: dict[str, tuple[Fact, ...]] = {}
-    for step in due:
-        if (stated or verified) and time.monotonic() - started > START_WITHIN_SECONDS:
-            break
-        match step:
-            case State(chunk=chunk):
-                done, into = await digesting.state(chunk, held.article), stated
-            case Verify(chunk=chunk, facts=facts):
-                done, into = await digesting.verify(chunk, facts, held.article), verified
-        match done:
-            case Ok(value=facts):
-                into[chunk.key] = facts
-            case Err(error=error):
-                return _Work(stated, verified, error)
-    return _Work(stated, verified, None)
-
-
 async def _moved_on[C: EventPayload](
     held: HeldArticle,
-    stored: Mapping[str, StoredChunk],
-    work: _Work,
+    failure: ModelError | None,
     *,
-    digesting: Digesting,
+    makers: Makers,
     scope: DigestDeskScope,
     emitter: Emitter,
     cause: Envelope[C],
 ) -> tuple[OutgoingEvent, ...]:
-    progress = progressed(
-        held, stored, stated=work.stated, verified=work.verified, failure=work.failure, makers=digesting.makers
-    )
+    """``held`` saved after ``failure``, with the chunks of its revision that are kept; its digest, once all are
+    verified."""
+    stored = await scope.chunks.of(held.item_id)
+    progress = progressed(held, stored, stated={}, verified={}, failure=failure, makers=makers)
     await scope.articles.save(progress.held)
     await scope.chunks.keep(held.item_id, progress.chunks)
-    if work.failure is not None:
-        _LOG.info("item %s revision %d: a model call failed (%s)", held.item_id, held.revision, work.failure)
+    if failure is not None:
+        _LOG.info("item %s revision %d: a model call failed (%s)", held.item_id, held.revision, failure)
     if progress.held.parked and not held.parked:
         _LOG.warning(
             "item %s revision %d: parked after %d failed model calls",
@@ -118,50 +71,23 @@ async def _moved_on[C: EventPayload](
     return () if progress.told is None else (emitter.emit(progress.told, cause=cause),)
 
 
-@final
-@dataclass(frozen=True, slots=True)
-class ArticlePlan:
-    read: _Read
-    held: HeldArticle | None
-    """The revision as it will be held; ``None``: an older revision, nothing to do."""
-    work: _Work
-
-
 class ArticleRenderedHandler:
-    def __init__(self, digesting: Digesting, units: UnitOfWork[DigestDeskScope], emitter: Emitter) -> None:
-        self._digesting = digesting
-        self._units = units
+    def __init__(self, makers: Makers, emitter: Emitter) -> None:
+        """``makers``: whose chunks count as digested already."""
+        self._makers = makers
         self._emitter = emitter
 
-    async def prepare(self, event: Envelope[ArticleRendered], attempt: int) -> ArticlePlan:
-        article = event.data
+    async def prepare(self, event: Envelope[ArticleRendered], attempt: int) -> None:
+        return None
 
-        async def read(scope: DigestDeskScope) -> _Read:
-            return await _read(scope, await scope.articles.get(article.item_id))
-
-        read_now = await self._units.run(Actor(_SERVICE, EventCause(event.id)), read)
-        if read_now.held is not None and article.revision <= read_now.held.revision:
-            return ArticlePlan(read_now, None, _NOTHING)
-        held = taken(article, read_now.held)
-        stored = read_now.stored if read_now.held is not None else {}
-        if withheld(article) is not None:
-            return ArticlePlan(read_now, held, _NOTHING)
-        due = steps(article, stored, self._digesting.makers)[:EVENT_STEPS]
-        return ArticlePlan(read_now, held, await _digest(self._digesting, due, held, time.monotonic()))
-
-    async def apply(
-        self, event: Envelope[ArticleRendered], prepared: ArticlePlan, scope: DigestDeskScope
-    ) -> Applied | Stale:
-        now = await _read(scope, await scope.articles.get(event.data.item_id))
-        if now != prepared.read:
-            return Stale("the article or its chunks changed meanwhile")
-        if prepared.held is None:
+    async def apply(self, event: Envelope[ArticleRendered], prepared: None, scope: DigestDeskScope) -> Applied | Stale:
+        now = await scope.articles.get_to_change(event.data.item_id)
+        if now is not None and event.data.revision <= now.revision:
             return Applied(emit=())
         told = await _moved_on(
-            prepared.held,
-            now.stored,
-            prepared.work,
-            digesting=self._digesting,
+            taken(event.data, now),
+            None,
+            makers=self._makers,
             scope=scope,
             emitter=self._emitter,
             cause=event,
@@ -172,54 +98,107 @@ class ArticleRenderedHandler:
 @final
 @dataclass(frozen=True, slots=True)
 class TickPlan:
-    articles: tuple[tuple[_Read, _Work], ...]
-    """Each due article as read (``held`` set), and the steps taken of it."""
+    articles: tuple[tuple[HeldArticle, ModelError | None], ...]
+    """Each article worked on, as it was read, and why its last call failed. What its other calls answered is kept
+    already."""
 
 
 class TickHandler:
     """Takes up to :data:`TICK_STEPS` steps of the due articles, the earliest read first. A rate limit or an endpoint
-    that answers nobody stops the tick: the next one tries again."""
+    that answers nobody stops the tick: the next one tries again. A tick older than ``oldest_tick`` does nothing: after
+    a pause the ticks missed would all be worked through at once."""
 
-    def __init__(self, digesting: Digesting, units: UnitOfWork[DigestDeskScope], emitter: Emitter) -> None:
+    def __init__(
+        self,
+        digesting: Digesting,
+        units: UnitOfWork[DigestDeskScope],
+        emitter: Emitter,
+        clock: Clock,
+        *,
+        oldest_tick: timedelta,
+    ) -> None:
         self._digesting = digesting
         self._units = units
         self._emitter = emitter
+        self._clock = clock
+        self._oldest_tick = oldest_tick
 
     async def prepare(self, event: Envelope[Tick], attempt: int) -> TickPlan:
-        async def read(scope: DigestDeskScope) -> tuple[_Read, ...]:
-            return tuple([await _read(scope, held) for held in await scope.articles.due(TICK_ARTICLES)])
+        if event.data.is_older_than(self._oldest_tick, now=self._clock.now()):
+            return TickPlan(())
+        actor = Actor(_SERVICE, EventCause(event.id))
 
-        due = await self._units.run(Actor(_SERVICE, EventCause(event.id)), read)
-        planned: list[tuple[_Read, _Work]] = []
-        budget, started = TICK_STEPS, time.monotonic()
-        for each in due:
-            held = each.held
-            assert held is not None  # noqa: S101 - due articles are held
-            left = steps(held.article, each.stored, self._digesting.makers)
-            if not left:  # every chunk verified: tell its digest now
-                planned.append((each, _NOTHING))
-                continue
-            if budget == 0 or (budget < TICK_STEPS and time.monotonic() - started > START_WITHIN_SECONDS):
-                continue
-            work = await _digest(self._digesting, left[:budget], held, started)
-            planned.append((each, work))
-            budget -= work.calls
-            if work.failure == "unavailable":
+        async def read(scope: DigestDeskScope) -> tuple[tuple[HeldArticle, tuple[Step, ...]], ...]:
+            return tuple(
+                [
+                    (held, steps(held.article, await scope.chunks.of(held.item_id), self._digesting.makers))
+                    for held in await scope.articles.due(TICK_ARTICLES)
+                ]
+            )
+
+        planned: list[tuple[HeldArticle, ModelError | None]] = []
+        taken_up, started = 0, time.monotonic()
+        for held, left in await self._units.run(actor, read):
+            failure: ModelError | None = None
+            before = taken_up
+            for step in left:
+                if taken_up == TICK_STEPS or (taken_up and time.monotonic() - started > START_WITHIN_SECONDS):
+                    break
+                taken_up += 1
+                if (failure := await self._take(step, held, actor)) is not None:
+                    break
+            if taken_up > before or not left:  # with no step left, its digest is told now
+                planned.append((held, failure))
+            if failure == "unavailable":
                 break
         return TickPlan(tuple(planned))
 
+    async def _take(self, step: Step, held: HeldArticle, actor: Actor) -> ModelError | None:
+        """One step: one model call, whose answer is kept at once. A chunk is known by its text, so the answer is good
+        for a newer revision that came meanwhile and still holds the chunk."""
+        key = step.chunk.key
+        match step:
+            case State(chunk=chunk):
+                answer = await self._digesting.state(chunk, held.article)
+            case Verify(chunk=chunk, facts=facts):
+                answer = await self._digesting.verify(chunk, facts, held.article)
+        match answer:
+            case Err(error=error):
+                return error
+            case Ok(value=said):
+                pass
+
+        async def keep(scope: DigestDeskScope) -> None:
+            now = await scope.articles.get_to_change(held.item_id)
+            if now is None:
+                return
+            stored = await scope.chunks.of(now.item_id)
+            verified = isinstance(step, Verify)
+            if isinstance(step, Verify) and (key not in stored or stored[key].facts != step.facts):
+                return  # the facts it checked are gone: others may bear their numbers now
+            progress = progressed(
+                now,
+                stored,
+                stated={} if verified else {key: said},
+                verified={key: said} if verified else {},
+                failure=None,
+                makers=self._digesting.makers,
+            )
+            await scope.chunks.keep(now.item_id, progress.chunks)
+
+        await self._units.run(actor, keep)
+        return None
+
     async def apply(self, event: Envelope[Tick], prepared: TickPlan, scope: DigestDeskScope) -> Applied | Stale:
         told: list[OutgoingEvent] = []
-        for read, work in prepared.articles:
-            held = read.held
-            assert held is not None  # noqa: S101 - due articles are held
-            if await _read(scope, await scope.articles.get(held.item_id)) != read:
-                continue  # its own event moved it on meanwhile
+        for read, failure in prepared.articles:
+            held = await scope.articles.get_to_change(read.item_id)
+            if held is None or not held.due:
+                continue  # its own event brought a revision that needed no step
             told += await _moved_on(
                 held,
-                read.stored,
-                work,
-                digesting=self._digesting,
+                failure if held.revision == read.revision else None,
+                makers=self._digesting.makers,
                 scope=scope,
                 emitter=self._emitter,
                 cause=event,

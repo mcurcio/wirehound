@@ -12,6 +12,11 @@ from persistence.ports import TransactionScope
 class ArticleRepository(Protocol):
     async def get(self, item_id: ItemId) -> HeldArticle | None: ...
 
+    async def get_to_change(self, item_id: ItemId) -> HeldArticle | None:
+        """:meth:`get`, and no other transaction changes the article, if one is held, until this one ends: a tick and
+        the article's own event come by two hops, at any time."""
+        ...
+
     async def save(self, article: HeldArticle) -> None:
         """Add or replace."""
         ...

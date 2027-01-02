@@ -1,0 +1,20 @@
+# A tick a second for the two hops that work through what is stored, one tick at a time: at the clock's one a minute a
+# test would wait half an hour for its items. On a topic of its own, so the services the clock drives keep its pace.
+input:
+  generate:
+    interval: 1s
+    mapping: |
+      root.slot = now().ts_format("2006-01-02T15:04:05Z07:00", "UTC")
+      meta ce_id = uuid_v4()
+      meta ce_source = "clock"
+      meta ce_type = "news.tick.v1"
+      meta ce_subject = "tick"
+      meta ce_time = now()
+output:
+  kafka_franz:
+    seed_brokers: ["${KAFKA_BOOTSTRAP_SERVERS}"]
+    topic: fast-ticks
+    key: tick
+    metadata: { include_prefixes: ["ce_"] }
+    tls: { enabled: true, root_cas_file: "${KAFKA_CA_CERT}" }
+    sasl: [{ mechanism: "${KAFKA_SASL_MECHANISM}", username: "${KAFKA_USERNAME}", password: "${KAFKA_PASSWORD}" }]

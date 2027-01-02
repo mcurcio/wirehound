@@ -8,12 +8,14 @@ that cost much memory; ``/<owner>/<name>`` a repository page. A list page or a f
 reads it opens it, because the clock reads every new source once by itself.
 http port 8000, the tests' own: ``GET /requests`` every page asked for; ``POST /open`` ``{"path"}`` opens a list;
 ``POST /fail`` ``{"path", "times"}`` answers 500 for a page that often; ``POST /v1/events`` answers each event from the
-list of answers in its own body, the last one again and again; ``GET /calls`` each event's calls."""
+list of answers in its own body, the last one again and again, after the ``seconds`` the body names; ``GET /calls`` each
+event's calls, with when each ``began`` and ``ended``."""
 
 import json
 import re
 import ssl
 import threading
+import time
 from collections import Counter
 from email.utils import formatdate
 from http import HTTPStatus
@@ -127,10 +129,13 @@ class Control(Answering):
             with lock:
                 failures[body["path"]] = body["times"]
             return self.answer(HTTPStatus.OK, "{}")
+        began = time.monotonic()
+        time.sleep(body.get("seconds", 0))
         with lock:
             made = calls.setdefault(self.headers["ce_id"], [])
             status, reply = body["answers"][min(len(made), len(body["answers"]) - 1)]
-            made.append({name.lower(): value for name, value in self.headers.items()})
+            when = {"began": str(began), "ended": str(time.monotonic())}
+            made.append({name.lower(): value for name, value in self.headers.items()} | when)
         return self.answer(status, json.dumps(reply))
 
 

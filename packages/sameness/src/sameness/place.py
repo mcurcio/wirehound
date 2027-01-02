@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from checked_line.untrusted import UntrustedText
+from checked_line.untrusted import UntrustedText, storable_json
 from contracts.ids import StoryId
 from models.port import JudgeTask, ModelPort, PromptRef
 from primitives.result import Err, Ok, Result
@@ -55,7 +55,9 @@ async def ask_place(models: ModelPort, prompt: PromptRef, task: PlaceTask) -> Re
         case Err(error=error):
             return Err(ModelFailed(error))
         case Ok(value=place):
-            return _taken(place.answer, task)
+            # Its texts go into records: one Postgres refuses would fail its item at every try, and be paid for again.
+            kept = PlaceAnswer.model_validate(storable_json(place.model_dump(mode="json")))
+            return _taken(kept.answer, task)
 
 
 def not_offered(

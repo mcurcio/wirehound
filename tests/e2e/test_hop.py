@@ -2,7 +2,7 @@
 of an app that answers as told. The file's header states what these prove."""
 
 import json
-from itertools import count
+from itertools import count, pairwise
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
@@ -79,3 +79,16 @@ def test_the_hop_moves_on_only_when_the_whole_reply_is_written(stack: "Stack") -
 
     stack.create_topic("trial-late")
     stack.eventually(lambda: _committed(stack).get("trial-a") == 6, "the whole reply written, and its event committed")
+
+
+def test_a_hop_of_one_thread_takes_one_event_at_a_time_in_order(stack: "Stack") -> None:
+    """The first event keeps the hop busy while the others queue, so they are fetched together: without ``HOP_THREADS``
+    they would be handled together, whatever ``HOP_CHECKPOINT_LIMIT`` is."""
+    names = [f"serial-{number}" for number in range(8)]
+    for name in names:
+        data = {"answers": [_handled()], "seconds": 0.5}
+        stack.send("trial-serial", data, key="one", headers={"ce_id": name, "ce_type": "trial", "ce_subject": name})
+    stack.eventually(lambda: set(names) <= stack.calls().keys(), "every event handled")
+    made = [(float(call["began"]), float(call["ended"])) for name in names for call in stack.calls()[name]]
+    assert len(made) == len(names)
+    assert all(ended <= began for (_, ended), (began, _) in pairwise(made))

@@ -40,7 +40,7 @@ built on that design.
 | U2 Story desk | stories as events, with subjects and aliases; the placement log; the version archive and the version in force; the loader; the candidate finder on Postgres tables; the reading-vectors adapter; what happens when the judge cannot answer | `services/story_desk` |
 | U3 store eval | the `store-eval` command, its report, and the seed cases shipped in the repository, run through the same placing core | `story_desk.app.store_eval`, `store_report`, `src/launcher` |
 
-Placing and measuring share one definition: the event handlers and the store eval both run `app.placing.Placing`.
+Placing and measuring share one definition: the tick's handler and the store eval both run `app.placing.Placing`.
 
 **Kept from PR 2's first cut:** the model port and its OpenAI-compatible adapter (`unanswered`, `PromptRef.text`,
 `JudgeTask.about`, no `str` field in an answer), pruning of what a reader cannot see (`checked_line.pruning`), waiting
@@ -61,6 +61,12 @@ folded-in links (`consumer_api`).
 4. `judge.place`, asked even with no candidates;
 5. the words (headline and summary) of a story the verdict founds, or of a story whose lead can now be read for the
    first time.
+
+A tick decides and commits one item (`app.handlers.TickHandler`): the newest never tried, else the one that has waited
+longest; an item event only stores. The verdict of step 4 is kept (`kept_verdicts`) before step 5, and used again
+while the judge would be asked the same question. The calls share `STORY_DESK_PLACING_TIMEOUT_SECONDS`; the one it runs
+out on is `unanswered`. The item is taken in hand (`item_in_hand`) before any of it: a try that ends without saying how
+is known by the next tick, which puts the item behind the others (`failures.unfinished`).
 
 `Placing.commit(scope, decision)` makes no model call, in one transaction:
 
@@ -218,20 +224,21 @@ def trace_openai(project: LangfuseProject) -> Callable[[], None]
 #   CandidateFinder: fingerprint; candidates(report, vector | None); still_holds(report, vector, answer) -> bool;
 #     recorded(story_id, lead_vector); embedding_models()
 #   ModelAnswers: note(); since_tried(subject: str)
-#   StoryDeskScope: held, stories, subjects, placements, versions, finder, waiting, answers
+#   StoryDeskScope: held, verdicts, in_hand, stories, subjects, placements, versions, finder, waiting, answers
 # story_desk.app
 #   placing: Judged(verdict, words | None) | JudgeFailed(error) | WordsFailed(verdict, error);
 #     Decision(placement_id, item, held_story, report, vector, candidates, offered, subjects, examples, version,
-#     outcome); Placing(*, judge, words, vectors, version, units, clock, example_limit).decide / .commit
+#     outcome); Placing(*, judge, words, vectors, version, units, clock, example_limit, seconds).decide / .commit
 #   words: WordsJudge(*, models, prompt).words(report, *, earlier) -> Result[StoryWords, ModelFailed]
 #   versions: take_up(units, version)
-#   handlers: ItemSeenHandler, ItemEvidenceHandler(placing, units, emitter, clock); Plan = Decision | Parked | None
+#   handlers: ItemSeenHandler(clock), ItemEvidenceHandler();
+#     TickHandler(placing, units, emitter, clock, *, oldest_tick); Plan = Decision | Parked | None
 #   store_eval: CountedModels(models).calls; Measured(case, answer, found_first, model_calls, seconds) with
 #     wrong_join, wrong_split; StoreNotEmpty; measure(cases, *, placing, units, counted, clock)
 # story_desk.adapters
 #   tables (the migration's columns): stories gains description, lead_reading, summary (jsonb), loses versions;
 #     subjects, subject_aliases, story_subjects, judge_versions, versions_in_force, placements, story_vectors,
-#     reading_vectors, model_answers; every table with the four audit columns
+#     reading_vectors, model_answers, kept_verdicts, item_in_hand; every table with the four audit columns
 #   repositories: SqlStories, SqlSubjects, SqlPlacementLog, SqlJudgeVersions,
 #     SqlStoryDeskScope(session, *, waiting_max_attempts, finder: FinderSettings)
 #   finder: FinderSettings(embed_model, limit, max_distance); TablesFinder(session, settings)
@@ -330,6 +337,8 @@ async def drop(scope: StoryDeskScope, parked: Parked) -> None
 |---|---|---|
 | `MODEL_BASE_URL`, `MODEL_API_KEY`, `JUDGE_MODEL`, `EMBED_MODEL` | required | any OpenAI-compatible endpoint, up to and with its `/v1` |
 | `MODEL_TIMEOUT_SECONDS` | 30 | for one call |
+| `PLACING_TIMEOUT_SECONDS` | 50 | for all the calls of placing one item |
+| `OLDEST_TICK_SECONDS` | 300 | a tick older than this places nothing |
 | `CANDIDATE_LIMIT` | 5 | stories offered by meaning, and as many more by subject (was `NEAREST_K`) |
 | `MAX_DISTANCE` | 0.35 | cosine distance beyond which a story is not offered by meaning |
 | `EXAMPLE_LIMIT` | 4 | graded pairs shown to the judge |

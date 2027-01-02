@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from random import Random
 from typing import Final, Self, final
@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from pydantic import AnyHttpUrl, Field, PositiveFloat, PositiveInt, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from contracts.internal.events import ItemEvidence, ItemSeen
+from contracts.internal.events import ItemEvidence, ItemSeen, Tick
 from evals import picks
 from evals.eval_sets import EXPERIMENT_ENVIRONMENT, EvalSets
 from evals.project import Project
@@ -48,7 +48,7 @@ from story_desk.adapters.repositories import SqlStoryDeskScope
 from story_desk.adapters.tables import SHARED
 from story_desk.adapters.vectors import CachedReadingVectors
 from story_desk.app.eval_sets import asked_with, headline_set, place_set, recorded_items, seed_items, stocked
-from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler
+from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler, TickHandler
 from story_desk.app.placing import Placing
 from story_desk.app.store_eval import CountedModels, StoreNotEmpty, measure
 from story_desk.app.store_report import report
@@ -72,6 +72,8 @@ class JudgementSettings(BaseSettings):
     judge_model: str
     embed_model: str
     model_timeout_seconds: PositiveFloat = 30.0
+    placing_timeout_seconds: PositiveFloat = Field(default=50.0, lt=60)
+    """What placing one item may take, its model calls together: less than the 60 s the hop waits for an answer."""
     candidate_limit: PositiveInt = 5
     """At most this many stories by meaning, and as many more sharing a subject (``FinderSettings.limit``)."""
     max_distance: PositiveFloat = 0.35
@@ -133,6 +135,8 @@ class StoryDeskSettings(JudgementSettings):
     database_url: SecretStr
     hop_token: HopToken
     waiting_max_attempts: PositiveInt = 5
+    oldest_tick_seconds: PositiveFloat = 300.0
+    """A tick older than this places nothing, so a pause is not followed by a burst of the ticks it held up."""
 
 
 class StoreEvalSettings(JudgementSettings):
@@ -199,11 +203,12 @@ def _placing(
         units=units,
         clock=clock,
         example_limit=settings.example_limit,
+        seconds=settings.placing_timeout_seconds,
     )
 
 
 def create_app(settings: StoryDeskSettings) -> FastAPI:
-    """Intake routes ``ItemSeen``, ``ItemEvidence``, ``/metrics``, ``/healthz``. Before the app is built:
+    """Intake routes ``ItemSeen``, ``ItemEvidence`` and ``Tick``; ``/metrics``, ``/healthz``. Before the app is built:
     ``settings.version()`` and ``sameness.files.mechanics()`` (an ``UnusableFile`` stops the start). In its lifespan:
     the embedding-model check, then ``app.versions.take_up``; at shutdown the models are closed and the traces sent."""
     version = settings.version()
@@ -218,8 +223,14 @@ def create_app(settings: StoryDeskSettings) -> FastAPI:
         service="story-desk",
         token=settings.hop_token,
         routes=[
-            Route(ItemSeen, ItemSeenHandler(placing, units, emitter, clock)),
-            Route(ItemEvidence, ItemEvidenceHandler(placing, units, emitter, clock)),
+            Route(ItemSeen, ItemSeenHandler(clock)),
+            Route(ItemEvidence, ItemEvidenceHandler()),
+            Route(
+                Tick,
+                TickHandler(
+                    placing, units, emitter, clock, oldest_tick=timedelta(seconds=settings.oldest_tick_seconds)
+                ),
+            ),
         ],
         unit_of_work=units,
         clock=clock,

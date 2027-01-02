@@ -25,6 +25,11 @@ class SqlArticles:
         row = await self._session.get(ArticleRow, item_id, populate_existing=True)
         return None if row is None else _held(row)
 
+    async def get_to_change(self, item_id: ItemId) -> HeldArticle | None:
+        """``SELECT ... FOR UPDATE``."""
+        row = await self._session.get(ArticleRow, item_id, populate_existing=True, with_for_update=True)
+        return None if row is None else _held(row)
+
     async def save(self, article: HeldArticle) -> None:
         row = await self._session.get(ArticleRow, article.item_id)
         if row is None:

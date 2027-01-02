@@ -1,5 +1,6 @@
 """Inside event payloads (interfaces §7). Each names its type and topic once; ``subject()`` is its Kafka key."""
 
+from datetime import datetime, timedelta
 from typing import Annotated, ClassVar, Literal, Self, final
 
 from pydantic import Field, model_validator
@@ -40,6 +41,10 @@ class Tick(EventPayload):
 
     def subject(self) -> str:
         return "tick"
+
+    def is_older_than(self, age: timedelta, *, now: datetime) -> bool:
+        """Held up for longer than ``age``: a desk that pays for its work by the tick skips it."""
+        return now - self.slot > age
 
 
 @final

@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from checked_line.untrusted import UntrustedText
 from contracts.ids import ItemId, StoryId
@@ -18,7 +18,7 @@ from persistence.sqlalchemy.database import Database
 from primitives.result import Err, Result
 from sameness.place import NewAnswer, PlaceAnswer, SameAnswer
 from sameness.tasks import JudgeError, ModelFailed, NotOffered
-from story_desk.adapters.tables import SHARED, PlacementRow
+from story_desk.adapters.tables import SHARED, HeldEvidenceRow, PlacementRow
 from story_desk.domain.attempts import Stage, is_attempt, reason_of
 from story_desk.domain.headline import StoryWords
 from story_desk.domain.placement import ItemRevisionRef
@@ -197,13 +197,11 @@ async def test_waiting_work_that_can_no_longer_be_placed_ends_lost_at_the_bound(
     desk.models.fails = "unavailable"
     item = kit.seen("a")
     await desk.told(item, kit.evidence("a"))
-    desk.models.fails = "malformed"
-    await desk.told(kit.evidence("a", revision=2), kit.seen("a", read=1))
-    assert await waiting(database, ItemRevisionRef(item.item_id, 2)) == (2, True, "judge-model-malformed")
-
     desk.models.fails = None
-    await desk.take(kit.seen("b"))
+    async with database.engine.begin() as connection:  # a release made a check stricter
+        await connection.execute(update(HeldEvidenceRow).values(refuses=["no such reason"]))
+    await desk.tick()
     assert await waiting(database, first(item.item_id)) == (1, False, "judge-model-unavailable")
-    await desk.take(kit.seen("b", read=1))
+    await desk.tick()
     assert await waiting(database, first(item.item_id)) == (2, True, "judge-model-unavailable")
     assert await desk.story_of(item.item_id) is None

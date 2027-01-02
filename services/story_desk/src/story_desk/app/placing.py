@@ -1,8 +1,12 @@
 """Placing one item revision: the decision (model calls, no transaction open across one) and its commit (one
-transaction, no model call). The one placing core: the event handlers and the store eval both run it, so placing and
-evaluating share one definition."""
+transaction, no model call). The one placing core: the tick's handler and the store eval both run it, so placing and
+evaluating share one definition.
 
-from collections.abc import Mapping
+A verdict is paid for once. It is kept (``ports.VerdictRepository``) before the words are asked for, and a later try of
+the same revision takes it as it is while the judge would be asked the same question (:func:`_question`)."""
+
+import asyncio
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from typing import Final, final
 
@@ -12,11 +16,19 @@ from events.handler import Stale
 from models.port import TRACE_GROUP, TRACE_SESSION, Vector
 from persistence.ports import Actor, CommandCause, UnitOfWork
 from primitives.clock import Clock
-from primitives.fingerprint import Fingerprint
-from primitives.result import Err, Ok
+from primitives.fingerprint import Fingerprint, fingerprint_of
+from primitives.result import Err, Ok, Result
 from sameness.examples import ReadingVectors, pick_examples
-from sameness.judge import SamenessJudge
-from sameness.readings import GradedPair, PairId, ReportReading, StoryReading, SubjectId, SubjectReading
+from sameness.judge import JudgeSetup, SamenessJudge
+from sameness.readings import (
+    GradedPair,
+    PairId,
+    ReportReading,
+    StoryReading,
+    SubjectId,
+    SubjectReading,
+    canonical_json,
+)
 from sameness.tasks import JudgeError, ModelFailed, New, PlaceTask, Same, Verdict
 from sameness.version import JudgeVersion
 from story_desk.app import failures
@@ -43,10 +55,14 @@ from story_desk.domain.story import (
     worth_sending,
 )
 from story_desk.domain.telling import Telling
-from story_desk.ports import Candidates, ReadyItem, StoryDeskScope
+from story_desk.ports import Candidates, KeptVerdict, ReadyItem, StoryDeskScope
 
 _READING: Final = Actor("story-desk", CommandCause("place"))
 """Of transactions that only read: it is written nowhere."""
+_KEEPING: Final = Actor("story-desk", CommandCause("verdict"))
+
+_LATE: Final = ModelFailed("unanswered")
+"""No answer within the time a placing has: the same as a call that timed out by itself."""
 
 _MOVED: Final = Stale("what the item was judged by has changed meanwhile")
 _STORY_MOVED: Final = Stale("the story was written meanwhile")
@@ -120,8 +136,10 @@ class Placing:
         units: UnitOfWork[StoryDeskScope],
         clock: Clock,
         example_limit: int,
+        seconds: float,
     ) -> None:
-        """``version``: the judge version in force, loaded once at start; every decision names it."""
+        """``version``: the judge version in force, loaded once at start; every decision names it. ``seconds``: what one
+        decision's model calls may take together; the call it runs out on is ``unanswered``."""
         self._judge = judge
         self._words = words
         self._vectors = vectors
@@ -129,17 +147,20 @@ class Placing:
         self._units = units
         self._clock = clock
         self._example_limit = example_limit
+        self._seconds = seconds
 
     async def decide(self, item: ReadyItem, held_story: StoryId | None) -> Decision:
         """In order: the report's vector (``vectors``); the finder's candidates (a short read transaction); the readings
         of the stories offered (the finder's and ``held_story``) and of the subjects; the examples
-        (``sameness.examples.pick_examples`` over ``version.examples``); ``judge.place``; then the words of a story it
-        founds, or of a story to which it gives its words (``story.gives_words``). A failed embedding is
+        (``sameness.examples.pick_examples`` over ``version.examples``); the verdict kept of this very question, else
+        ``judge.place``, whose verdict is kept in a transaction of its own; then the words of a story it founds, or
+        of a story to which it gives its words (``story.gives_words``). A failed embedding is
         ``JudgeFailed(ModelFailed(...))``. Never holds a transaction across a model call."""
+        until = asyncio.get_running_loop().time() + self._seconds
         placement_id = PlacementId(self._clock.new_id())
         report = item.reading()
         failed: ModelFailed | None = None
-        match await self._vectors.vectors([report]):
+        match await _within(until, self._vectors.vectors([report]), _LATE.error):
             case Ok(value=(vector,)):
                 pass
             case Ok():
@@ -154,18 +175,14 @@ class Placing:
         if failed is not None:
             outcome = JudgeFailed(failed)
         else:
-            match await pick_examples(self._version.examples, [report], self._vectors, limit=self._example_limit):
+            picked = pick_examples(self._version.examples, [report], self._vectors, limit=self._example_limit)
+            match await _within(until, picked, _LATE.error):
                 case Err(error=error):
                     outcome = JudgeFailed(ModelFailed(error))
                 case Ok(value=pairs):
-                    about = {
-                        TRACE_GROUP: str(placement_id),
-                        TRACE_SESSION: item.item_id,
-                        "revision": str(item.revision.revision),
-                    }
-                    outcome = await self._judged(
-                        PlaceTask(report, offered, subjects, self._version, pairs, about), item
-                    )
+                    about = _about(placement_id, item)
+                    task = PlaceTask(report, offered, subjects, self._version, pairs, about)
+                    placement_id, outcome = await self._judged(task, item, placement_id, until)
         return Decision(
             placement_id=placement_id,
             item=item,
@@ -181,30 +198,35 @@ class Placing:
             outcome=outcome,
         )
 
-    async def _judged(self, task: PlaceTask, item: ReadyItem) -> Outcome:
-        match await self._judge.place(task):
-            case Err(error=refused):
-                return JudgeFailed(refused)
-            case Ok(value=verdict):
-                return await self._told(item, verdict, task.about)
+    async def _judged(
+        self, task: PlaceTask, item: ReadyItem, placement_id: PlacementId, until: float
+    ) -> tuple[PlacementId, Outcome]:
+        """A verdict kept comes with the placement id it was asked under, which the trace of that call names."""
+        question = _question(self._judge.setup, task)
+        kept = await self._units.run(_READING, lambda scope: scope.verdicts.kept(item.revision))
+        if kept is None or kept.question != question:
+            match await _within(until, self._judge.place(task), _LATE):
+                case Err(error=refused):
+                    return placement_id, JudgeFailed(refused)
+                case Ok(value=verdict):
+                    answered = KeptVerdict(placement_id, question, verdict)
+            await self._units.run(_KEEPING, lambda scope: scope.verdicts.keep(item.revision, answered))
+            kept = answered
+        return kept.placement_id, await self._told(item, kept.verdict, _about(kept.placement_id, item), until)
 
-    async def _told(self, item: ReadyItem, verdict: Verdict, about: Mapping[str, str]) -> Outcome:
+    async def _told(self, item: ReadyItem, verdict: Verdict, about: Mapping[str, str], until: float) -> Outcome:
         """The verdict with the words a reader gets: of a story it founds (after the headline of the story it follows),
         or of a story it joins or reads again to which it gives its words (``story.gives_words``)."""
         match verdict:
             case New(follows=follows):
                 earlier = None if follows is None else await self._units.run(_READING, lambda s: s.stories.get(follows))
-                asked = await self._words.words(
-                    item.words_reading(),
-                    earlier=None if earlier is None else earlier.telling.words.headline,
-                    about=about,
-                )
+                headline = None if earlier is None else earlier.telling.words.headline
             case Same(story_id=story_id):
                 story = await self._units.run(_READING, lambda scope: scope.stories.get(story_id))
                 if story is None or not gives_words(story, _member(item)):
                     return Judged(verdict, None)
-                asked = await self._words.words(item.words_reading(), earlier=None, about=about)
-        match asked:
+                headline = None
+        match await _within(until, self._words.words(item.words_reading(), earlier=headline, about=about), _LATE):
             case Ok(value=words):
                 return Judged(verdict, words)
             case Err(error=error):
@@ -218,10 +240,9 @@ class Placing:
         story other than ``held_story`` now holds it, or ``finder.still_holds`` is false. ``Judged``: subjects applied,
         the story founded or joined, and told anew when the decision brought it words (``Stale`` when it ``moved``, or
         when whether the item gives the story its words is no longer what was decided), the placement record appended,
-        the finder's
-        projection kept current, the waiting work done, ``answers.note``. ``JudgeFailed`` and ``WordsFailed``: handed
-        to ``story_desk.app.failures.put_back``; ``WordsFailed`` past its bound is carried out with the title's
-        words."""
+        the finder's projection kept current, the waiting work done, the kept verdict forgotten, ``answers.note``.
+        ``JudgeFailed`` and ``WordsFailed``: handed to ``story_desk.app.failures.put_back``; ``WordsFailed`` past its
+        bound is carried out with the title's words."""
         await scope.placements.one_at_a_time()
         item = await scope.held.ready(decision.item.item_id)
         if (
@@ -313,8 +334,46 @@ class Placing:
         if words is not None and decision.vector is not None:  # the lead's vector, with the lead's words
             await scope.finder.recorded(after.story_id, decision.vector)
         await scope.waiting.done(item.revision.subject)
+        await scope.verdicts.forget(item.item_id)
         await scope.answers.note()
         return [after] if worth_sending(before, after) else []
+
+
+async def _within[T, E](until: float, asked: Awaitable[Result[T, E]], late: E) -> Result[T, E]:
+    """``asked``, given up at ``until`` (the event loop's time) as ``Err(late)``."""
+    try:
+        async with asyncio.timeout_at(until):
+            return await asked
+    except TimeoutError:
+        return Err(late)
+
+
+def _about(placement_id: PlacementId, item: ReadyItem) -> dict[str, str]:
+    return {
+        TRACE_GROUP: str(placement_id),
+        TRACE_SESSION: item.item_id,
+        "revision": str(item.revision.revision),
+    }
+
+
+def _question(setup: JudgeSetup, task: PlaceTask) -> Fingerprint:
+    """Names everything a verdict rests on: the judge (its prompt, model and version), what it reads of the
+    item, and the stories, subjects and examples shown beside it, each whole. So a kept verdict needs no rule of its own
+    for when it is out of date. Of the item only ``seen`` is left out: a list page shows most items again at every read,
+    and that moves it without the item saying anything new."""
+    return fingerprint_of(
+        canonical_json(
+            {
+                "prompt": setup.prompt,
+                "model": setup.model,
+                "version": task.version.fingerprint,
+                "report": task.report.model_dump(mode="json", exclude={"seen"}),
+                "stories": [story.model_dump(mode="json") for story in task.candidates],
+                "subjects": [subject.model_dump(mode="json") for subject in task.subjects],
+                "examples": [pair.pair_id for pair in task.examples],
+            }
+        )
+    )
 
 
 async def _offered(

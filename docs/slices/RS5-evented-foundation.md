@@ -37,8 +37,8 @@ answers them as before. The README's "Layers and topics" table states each topic
 
 **Order (RS5a).** Every state payload carries its per-key counter (`seq`, or a story's `revision`). Receivers keep the
 highest and drop the rest: the Consumer API upserts by `revision`, and the feed's validator follows it. The hops of
-state topics run one event at a time (`HOP_CHECKPOINT_LIMIT: 1`: `stories` now, `articles` and `digests` once they
-are read); the others keep 8.
+state topics run one event at a time (`HOP_CHECKPOINT_LIMIT: 1` with `HOP_THREADS: 1`: `stories` now, `articles` and
+`digests` once they are read); the others keep 8.
 
 **Raw layer (RS5a).** With each new evidence revision Sourcing emits `ArticleRendered` beside `ItemEvidence`, with
 `seq` and `revision` the evidence revision: one passage per paragraph of the extracted text, after the page's preview

@@ -21,7 +21,7 @@ from checked_line.line import check_line
 from checked_line.link import check_link
 from checked_line.untrusted import UntrustedText
 from contracts.ids import Host, ItemId, ReadId, SourceId, StoryId
-from contracts.internal.events import ItemSeen
+from contracts.internal.events import ItemSeen, Tick
 from contracts.published import CitedLine, Lead, Summary
 from persistence.ports import Actor, CommandCause
 from persistence.sqlalchemy.database import connect
@@ -30,6 +30,7 @@ from persistence.sqlalchemy.uow import SqlUnitOfWork
 from persistence.testing.postgres import fresh_database
 from primitives.errors import UnusableFile
 from primitives.result import Ok, Result
+from primitives.system_clock import SystemClock
 from sameness import files
 from sameness.bundle import write_bundle
 from sameness.readings import ReportReading, StoryDescription
@@ -37,6 +38,7 @@ from sameness.version import ExampleSet, Guide, JudgeVersion, VersionFingerprint
 from story_desk.adapters.finder import FinderSettings
 from story_desk.adapters.repositories import SqlStoryDeskScope
 from story_desk.adapters.tables import JudgeVersionRow, StoryDeskBase, VersionInForceRow
+from story_desk.domain.headline import NEXT_TICK
 from story_desk.domain.story import Story
 from story_desk.main import StoryDeskSettings, bundle_fingerprint, create_app
 from story_desk.ports import ReadyItem
@@ -109,10 +111,17 @@ async def test_the_app_takes_item_events_and_shows_its_metrics() -> None:
                 }
                 answer = await client.post("/v1/events", headers=common | headers, json=body)
                 assert (answer.status_code, answer.json()) == (200, {"status": 200, "emit": []})
+            assert "story_desk_items_to_place 1.0\n" in (await client.get("/metrics")).text
+            tick = Tick(slot=SystemClock().now())
+            headers = {"ce_type": tick.event_type, "ce_id": "01890000-0000-7000-8000-000000000003"}
+            headers["ce_subject"] = tick.subject()
+            answer = await client.post("/v1/events", headers=common | headers, content=tick.model_dump_json())
+            assert (answer.status_code, answer.json()) == (200, {"status": 200, "emit": []})
             metrics = (await client.get("/metrics")).text
             assert (await client.get("/healthz")).status_code == 200
     assert "waiting_work_parked 1.0\n" in metrics, "nobody answered for the model"
     assert 'model_calls_total{call="embed",outcome="unanswered"}' in metrics
+    assert "story_desk_items_to_place 0.0\n" in metrics, "tried: it is parked"
     assert "story_desk_items_without_story 1.0\n" in metrics
     assert "story_desk_newest_story_timestamp_seconds 0.0\n" in metrics
     assert 'events_handled_total{outcome="handled",type="news.item.evidence.v1"}' in metrics
@@ -179,9 +188,9 @@ _STORY_HELD = (
 async def test_what_a_story_and_held_evidence_said_before_is_read_in_the_new_shape(tmp_path: Path) -> None:
     """Revision 0003: three lines become the opening, none no summary (never an empty one, which could not be read
     back), and evidence held before has no picture and refuses nothing. Revision 0004: a story held before was told
-    at its version, which is its revision too."""
+    at its version, which is its revision too. Revision 0005: what waited for the next item event waits for a tick."""
     before = tmp_path / "migrations"
-    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*"))
+    shutil.copytree(MIGRATIONS, before, ignore=shutil.ignore_patterns("0003*", "0004*", "0005*"))
     item = ItemId("ab" * 32)
     lead = Lead(url=_checked(check_link("https://example.com/a")), publisher=Host("example.com"), readable=True)
     reading = ReportReading(titles=(UntrustedText("A title"),), text=None, readable=False, seen=NOW)
@@ -200,6 +209,12 @@ async def test_what_a_story_and_held_evidence_said_before_is_read_in_the_new_sha
                 " VALUES (%s, '[]', 'A title', 1, 'A text', true, 1, now(), 'a test', now(), 'a test')",
                 (item,),
             )
+            connection.execute(
+                "INSERT INTO waiting_work (subject, reason, trigger, attempts, lost,"
+                " created_at, created_by, updated_at, updated_by)"
+                " VALUES ('x/1', 'judge-model-unavailable', 'any-item-event', 0, false,"
+                " now(), 'a test', now(), 'a test')"
+            )
         upgrade_to_head(url, MIGRATIONS)
         database = connect(url)
         units = SqlUnitOfWork[SqlStoryDeskScope](
@@ -216,11 +231,16 @@ async def test_what_a_story_and_held_evidence_said_before_is_read_in_the_new_sha
                 title=UntrustedText("A title"),
                 sighted_at=NOW,
             )
-            ready = await scope.held.ready(item, arriving=sighting)
+            await scope.held.hold_sighting(sighting)
+            ready = await scope.held.ready(item)
             return await scope.stories.get(said), await scope.stories.get(silent), ready
 
-        told, untold, ready = await units.run(Actor("story-desk", CommandCause("look")), read)
+        look = Actor("story-desk", CommandCause("look"))
+        told, untold, ready = await units.run(look, read)
+        waits = await units.run(look, lambda scope: scope.waiting.oldest(NEXT_TICK))
         await database.dispose()
+    assert waits is not None
+    assert waits.subject == "x/1"
     assert told is not None
     assert untold is not None
     assert told.telling.words.summary == Summary(

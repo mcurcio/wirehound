@@ -46,10 +46,10 @@ curl --user "reader:$(sed -n 's/^FEED_PASSWORD=//p' local/.env)" http://localhos
 ```
 
 **The first hour:** the feed answers at once and is empty. The example source list, `examples/sources.yaml`, reads GitHub
-Trending on the hour, so nothing is wrong until then. About a minute after the hour the feed holds one entry for each
-repository on the page. Every later hour adds the repositories not seen before, and when there are none the feed stays
-as it is, to the byte. To see the first entries sooner, copy the list, set `every_minutes: 5` and point `SOURCE_LIST` at
-your copy.
+Trending on the hour, so nothing is wrong until then. From a minute after the hour the feed gains an entry a minute,
+the newest item first, until it holds one for each repository on the page. Every later hour adds the repositories not
+seen before, and when there are none the feed stays as it is, to the byte. To see the first entries sooner, copy the
+list, set `every_minutes: 5` and point `SOURCE_LIST` at your copy.
 
 Set these in the shell with `export`, before the first `docker compose`. Every later command needs them too: one that
 runs without them takes the defaults, and an `up` then makes the containers again with those.
@@ -139,11 +139,46 @@ by a build older than the first release (1.0.0) are not upgraded by `migrate`: s
 the second hop of Sourcing (`sourcing-fetches-hop`: its own group, reading `fetches`). What is left of the old ticks and
 fetches on `reads` still drains. `articles` is the raw layer: each item's article as read, nothing reads it yet.
 
+**Upgrading past 2.14.0** adds a hop for Story desk and one for the Digest desk, and an optional setting to the hop
+file. Add `story-desk-placing-hop` and `digest-desk-steps-hop` (each its own group, reading `ticks`) and take `ticks`
+off `digest-desk-hop`, or nothing is placed and nothing digested. Set `HOP_THREADS: 1` wherever
+`HOP_CHECKPOINT_LIMIT` is 1: the limit alone does not keep events that queued up in order. Stop Story desk
+while its database is migrated: what the old release puts aside after that no tick takes up. Items held and waiting
+before the upgrade are placed by the ticks that follow it.
+
+## What the models are paid for, and stopping it
+
+Story desk and the Digest desk each have two hops. One brings what is new (`items`, `articles`) and only stores it: it
+asks no model, so it keeps up at any rate and costs nothing. The other brings the clock's ticks, one at a time, and
+each tick does a bounded piece of the stored work: Story desk places **one item**, the Digest desk takes at most two
+steps. So the pace of paid work is the clock's, 60 items an hour at most, never that of the events.
+
+- **Order.** Story desk takes the newest item it has never tried first; items a model failed for come after those, the
+  one tried longest ago first. No item is too old: one from last year is placed, in last year's story when it belongs
+  there, once nothing newer is left.
+- **A paid answer is used.** The judge's verdict on an item is kept before its headline is asked for. When the
+  headline fails, the next try asks for the headline alone, unless what the judge was shown has changed since. The
+  Digest desk keeps each step's answer as soon as it has it. One answer can still be paid for twice: a headline whose
+  item changed, or whose process stopped, in the moment before its story was saved.
+- **One bad item.** An item whose handling breaks off, whatever the reason, waits behind the others, and is given up
+  after `STORY_DESK_WAITING_MAX_ATTEMPTS` such tries. A try counts only when another item was placed since the last
+  one, so nothing is given up while everything fails.
+- **One at a time.** That is the hop's doing (`HOP_CHECKPOINT_LIMIT: 1` and `HOP_THREADS: 1`). Without both, ticks that
+  queued up are worked on together: Story desk then places several items at once, and the Digest desk may pay for one
+  step twice.
+- **Stopping.** Stop `story-desk-placing-hop` or `digest-desk-steps-hop` alone: the spending stops, and what is new is
+  still stored. Start it again and the work goes on from what is stored. Ticks held up meanwhile are skipped once they
+  are older than `STORY_DESK_OLDEST_TICK_SECONDS` (`DIGEST_DESK_OLDEST_TICK_SECONDS`), so no burst follows.
+- **Watching.** `story_desk_items_to_place` is how many items were never tried, `waiting_work_parked` how many wait to
+  be tried again. A count that keeps growing means that more than 60 items an hour come in.
+
+The Interest desk is not split this way: a story told is judged when it comes.
+
 ## Layers and topics
 
 | Topic | What is on it | Key | Written by | Read by |
 |---|---|---|---|---|
-| `ticks` | one tick a minute | `tick` | the clock | Sourcing, Interest desk, Digest desk |
+| `ticks` | one tick a minute | `tick` | the clock | Sourcing, Interest desk; Story desk and the Digest desk, each by a hop of its own |
 | `reads` | reads due | source | Sourcing | Sourcing |
 | `fetches` | article reads due | item | Sourcing | Sourcing, by a hop of its own |
 | `items` | sightings and evidence | item | Sourcing | Story desk |
@@ -154,8 +189,8 @@ fetches on `reads` still drains. `articles` is the raw layer: each item's articl
 | `dead-letter` | events an app can never handle | the event's | every hop | the operator |
 
 Each service's database is the record; a topic is a change stream with the horizon its retention gives it. A topic of
-state records is read one event at a time (`HOP_CHECKPOINT_LIMIT: 1`), and every receiver keeps the highest counter of
-a key, so records that come late or twice change nothing.
+state records is read one event at a time (`HOP_CHECKPOINT_LIMIT: 1` and `HOP_THREADS: 1`), and every receiver keeps
+the highest counter of a key, so records that come late or twice change nothing.
 
 A consumer that starts later than a topic keeps its records gets them again from the service that owns the layer:
 
@@ -248,11 +283,11 @@ holds back part of itself (a teaser) is told with no fact and says why (`withhel
 
 Passages are digested in chunks of up to 500 words, each known by the hash of its text: a new revision re-digests only
 the chunks that changed, and the facts of the others keep their ids. Each chunk takes two steps, one call each, and
-keeps each result: the first model states its facts, then, in a later reply, the second checks them; only checked facts
-are told. A reply takes at most two steps, never two for one chunk; a tick a minute takes the rest. A failed check is
-tried again by itself, without asking the first model again. A call that is rate-limited, or finds the endpoint
-answering nobody, waits for the next tick and costs no attempt; five failed calls park a revision until the next one
-comes.
+keeps each result: the first model states its facts, then, at a later tick, the second checks them; only checked facts
+are told. An article is only stored when it comes, and a tick takes at most two steps, never two for one chunk. A
+failed check is tried again by itself, without asking the first model again. A call that is rate-limited, or finds the
+endpoint answering nobody, waits for the next tick and costs no attempt; five failed calls park a revision until the
+next one comes.
 
 ```bash
 DIGEST_MODEL=<a pinned model> VERIFY_MODEL=<another family's pinned model>   # in local/.env; the stand-in by default
@@ -274,6 +309,8 @@ five, which carry no prefix: every service of an install traces to one project.
 | `STORY_DESK_MODEL_BASE_URL`, `STORY_DESK_MODEL_API_KEY` | required | any endpoint that speaks OpenAI's API, up to and with its `/v1` |
 | `STORY_DESK_JUDGE_MODEL`, `STORY_DESK_EMBED_MODEL` | required | the judging model and the embedding model |
 | `STORY_DESK_MODEL_TIMEOUT_SECONDS` | `30` | for one model call |
+| `STORY_DESK_PLACING_TIMEOUT_SECONDS` | `50` | for all the model calls of placing one item, under the 60 its hop waits; a longer `STORY_DESK_MODEL_TIMEOUT_SECONDS` is cut to it |
+| `STORY_DESK_OLDEST_TICK_SECONDS` | `300` | a tick older than this places nothing (the Digest desk has its own, `DIGEST_DESK_OLDEST_TICK_SECONDS`) |
 | `STORY_DESK_CANDIDATE_LIMIT` | `5` | stories offered to the judge by meaning, and as many more that share a subject with the item |
 | `STORY_DESK_MAX_DISTANCE` | `0.35` | a story farther than this (cosine distance) is not offered by meaning |
 | `STORY_DESK_EXAMPLE_LIMIT` | `4` | graded example pairs shown to the judge, the nearest first |

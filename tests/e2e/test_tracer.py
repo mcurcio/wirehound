@@ -65,7 +65,7 @@ def test_a_read_becomes_the_feed_and_the_next_one_changes_nothing(stack: "Stack"
     _, second = stack.read("trending", "2026-01-02T00:00Z")
     assert len(stack.tap.until(REPOSITORIES, "items", "news.item.seen.v1", readId=second)) == REPOSITORIES
 
-    stack.until_caught_up("story-desk")
+    stack.until_placed()
     stack.until_caught_up("consumer-api")  # so nothing of the second read is still on its way to the feed
     assert stack.feed().content == answer.content
     assert stack.feed(if_none_match=answer.headers["etag"]).status_code == 304

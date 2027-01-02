@@ -14,9 +14,10 @@ from models.port import Vector
 from persistence.ports import TransactionScope, WaitingWork
 from primitives.fingerprint import Fingerprint
 from sameness.readings import ReportReading, StoryReading, SubjectChoice, SubjectId, SubjectReading
+from sameness.tasks import Verdict
 from sameness.version import JudgeVersion, VersionFingerprint
 from story_desk.domain.headline import WordsReading
-from story_desk.domain.placement import IndexMark, ItemRevisionRef, PlacementRecord
+from story_desk.domain.placement import IndexMark, ItemRevisionRef, PlacementId, PlacementRecord
 from story_desk.domain.story import Story
 from story_desk.domain.titles import newest_title, titles_since
 
@@ -100,11 +101,57 @@ class HeldItemRepository(Protocol):
 
     async def hold_evidence(self, evidence: ItemEvidence) -> Literal["newer", "stale"]: ...
 
-    async def ready(self, item_id: ItemId, *, arriving: ItemSeen | ItemEvidence | None = None) -> ReadyItem | None:
+    async def ready(self, item_id: ItemId) -> ReadyItem | None:
         """``None`` while a half is missing; once a story holds the item at the newest evidence's revision or a later
         one; or when the waiting work of the newest revision (``ItemRevisionRef.subject``) is lost: it was given up,
-        and only a newer revision is placed again. ``arriving`` is the event in hand, counted as if held. A held
-        sighting whose link no longer passes its check does not count (logged, counted)."""
+        and only a newer revision is placed again. A held sighting or evidence that no longer passes its check does
+        not count (logged, counted)."""
+        ...
+
+    async def next_untried(self) -> ReadyItem | None:
+        """Of the items :meth:`ready` answers whose newest revision has no waiting work, so was never tried: the one
+        first seen last. However old an item is, it is answered once nothing newer is left."""
+        ...
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class KeptVerdict:
+    placement_id: PlacementId
+    """The one it was asked under."""
+    question: Fingerprint
+    """Names all that the judge was asked (``app.placing``): it answers that question only."""
+    verdict: Verdict
+
+
+class VerdictRepository(Protocol):
+    """The judge's answer about an item revision not placed yet, one each: paid for, so kept until it is carried out."""
+
+    async def kept(self, revision: ItemRevisionRef) -> KeptVerdict | None:
+        """``None`` also for one that can no longer be read (logged, counted): the judge is asked again."""
+        ...
+
+    async def keep(self, revision: ItemRevisionRef, verdict: KeptVerdict) -> None:
+        """Insert or replace."""
+        ...
+
+    async def forget(self, item_id: ItemId) -> None:
+        """The item is placed: every verdict kept of its revisions goes."""
+        ...
+
+
+class InHand(Protocol):
+    """The item revision being placed now, by ``ItemRevisionRef.subject``: one at most. Written before its models are
+    asked, so whatever ends the try, the next one knows."""
+
+    async def left(self) -> str | None:
+        """The one a try took and did not put down."""
+        ...
+
+    async def take(self, subject: str) -> None: ...
+
+    async def put_down(self) -> None:
+        """The try has ended and said how."""
         ...
 
 
@@ -231,6 +278,12 @@ class ModelAnswers(Protocol):
 class StoryDeskScope(TransactionScope, Protocol):
     @property
     def held(self) -> HeldItemRepository: ...
+
+    @property
+    def verdicts(self) -> VerdictRepository: ...
+
+    @property
+    def in_hand(self) -> InHand: ...
 
     @property
     def stories(self) -> StoryRepository: ...

@@ -41,8 +41,39 @@ services:
       KAFKA_TOPIC_LATE: trial-late # made by the test, late
     restart: "no"
 
+  serial-hop: # as trial-hop, with the settings of a hop that takes one event at a time
+    extends: { file: compose.yaml, service: consumer-api-hop }
+    environment:
+      KAFKA_GROUP: trial-serial
+      HOP_INPUT_TOPICS: trial-serial
+      HOP_APP_URL: http://web:8000
+
+  metronome:
+    extends: { file: compose.yaml, service: sourcing-hop }
+    command: ["-c", "/tests/metronome.yaml"]
+    volumes: ["./tests/e2e/pipelines:/tests:ro"]
+
+  story-desk-placing-hop:
+    environment: { HOP_INPUT_TOPICS: "ticks,fast-ticks" }
+  digest-desk-steps-hop:
+    environment: { HOP_INPUT_TOPICS: "ticks,fast-ticks" }
+
   topics:
-    command: [ticks, reads, fetches, items, articles, digests, stories, interest, dead-letter, trial-a, trial-b, trial-out]
+    command:
+      - ticks
+      - reads
+      - fetches
+      - items
+      - articles
+      - digests
+      - stories
+      - interest
+      - dead-letter
+      - trial-a
+      - trial-b
+      - trial-out
+      - trial-serial
+      - fast-ticks
 
   # A test that kills one of these starts it again itself.
   kafka: { restart: "no" }

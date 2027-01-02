@@ -191,6 +191,8 @@ services:
       STORY_DESK_JUDGE_MODEL: ${JUDGE_MODEL:-stub}
       STORY_DESK_EMBED_MODEL: ${EMBED_MODEL:-stub}
       STORY_DESK_MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-}
+      STORY_DESK_PLACING_TIMEOUT_SECONDS: ${PLACING_TIMEOUT_SECONDS:-}
+      STORY_DESK_OLDEST_TICK_SECONDS: ${OLDEST_TICK_SECONDS:-}
       STORY_DESK_CANDIDATE_LIMIT: ${CANDIDATE_LIMIT:-}
       STORY_DESK_MAX_DISTANCE: ${MAX_DISTANCE:-}
       STORY_DESK_EXAMPLE_LIMIT: ${EXAMPLE_LIMIT:-}
@@ -262,6 +264,7 @@ services:
       DIGEST_DESK_DIGEST_MODEL: ${DIGEST_MODEL:-stub}
       DIGEST_DESK_VERIFY_MODEL: ${VERIFY_MODEL:-stub}
       DIGEST_DESK_MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-}
+      DIGEST_DESK_OLDEST_TICK_SECONDS: ${OLDEST_TICK_SECONDS:-}
       TRACER: ${TRACER:-off}
       LANGFUSE_HOST: ${LANGFUSE_HOST:-}
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
@@ -317,12 +320,25 @@ services:
       HOP_APP_URL: http://sourcing:8000
       HOP_TOKEN: ${SOURCING_HOP_TOKEN}
 
+  # Only stores what it brings: it costs nothing, however much comes.
   story-desk-hop:
     <<: *hop
     environment:
       <<: [*kafka-login, *topics]
       KAFKA_GROUP: story-desk
       HOP_INPUT_TOPICS: items
+      HOP_APP_URL: http://story-desk:8000
+      HOP_TOKEN: ${STORY_DESK_HOP_TOKEN}
+
+  # Pays for the models: each tick places one stored item. Stop this hop, and only this one, to stop the spending.
+  story-desk-placing-hop:
+    <<: *hop
+    environment:
+      <<: [*kafka-login, *topics]
+      KAFKA_GROUP: story-desk-placing
+      HOP_INPUT_TOPICS: ticks
+      HOP_CHECKPOINT_LIMIT: 1
+      HOP_THREADS: 1
       HOP_APP_URL: http://story-desk:8000
       HOP_TOKEN: ${STORY_DESK_HOP_TOKEN}
 
@@ -333,6 +349,7 @@ services:
       KAFKA_GROUP: consumer-api
       HOP_INPUT_TOPICS: stories,interest
       HOP_CHECKPOINT_LIMIT: 1
+      HOP_THREADS: 1
       HOP_APP_URL: http://consumer-api:8000
       HOP_TOKEN: ${CONSUMER_API_HOP_TOKEN}
 
@@ -343,16 +360,31 @@ services:
       KAFKA_GROUP: interest-desk
       HOP_INPUT_TOPICS: ticks,stories
       HOP_CHECKPOINT_LIMIT: 1
+      HOP_THREADS: 1
       HOP_APP_URL: http://interest-desk:8000
       HOP_TOKEN: ${INTEREST_DESK_HOP_TOKEN}
 
+  # Only stores what it brings, as story-desk-hop does.
   digest-desk-hop:
     <<: *hop
     environment:
       <<: [*kafka-login, *topics]
       KAFKA_GROUP: digest-desk
-      HOP_INPUT_TOPICS: ticks,articles
+      HOP_INPUT_TOPICS: articles
       HOP_CHECKPOINT_LIMIT: 1
+      HOP_THREADS: 1
+      HOP_APP_URL: http://digest-desk:8000
+      HOP_TOKEN: ${DIGEST_DESK_HOP_TOKEN}
+
+  # Pays for the models: each tick takes a few steps of the stored articles.
+  digest-desk-steps-hop:
+    <<: *hop
+    environment:
+      <<: [*kafka-login, *topics]
+      KAFKA_GROUP: digest-desk-steps
+      HOP_INPUT_TOPICS: ticks
+      HOP_CHECKPOINT_LIMIT: 1
+      HOP_THREADS: 1
       HOP_APP_URL: http://digest-desk:8000
       HOP_TOKEN: ${DIGEST_DESK_HOP_TOKEN}
 
