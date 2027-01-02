@@ -11,7 +11,7 @@ from checked_line.untrusted import UntrustedText, storable
 from contracts.ids import ItemId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, SourceTitle
 from models.port import Vector
-from persistence.ports import TransactionScope, WaitingWork
+from persistence.ports import Parked, TransactionScope, Trigger, WaitingWork
 from primitives.fingerprint import Fingerprint
 from sameness.readings import ReportReading, StoryReading, SubjectChoice, SubjectId, SubjectReading
 from sameness.tasks import Verdict
@@ -108,12 +108,16 @@ class HeldItemRepository(Protocol):
         not count (logged, counted)."""
         ...
 
-    async def next_untried(self) -> ReadyItem | None:
+    async def next_untried(self, *, seen_since: datetime | None) -> ReadyItem | None:
         """Of the items :meth:`ready` answers whose newest revision is as good as never tried, the one first seen last:
         it has no waiting work, or it waits because the models were ``unavailable`` and they have placed another item
         since (``ModelAnswers``). While they answer nobody such an item waits behind the others, so none holds them up;
         once they answer again the newest comes first. However old an item is, it is answered once nothing newer is
-        left."""
+        left, unless ``seen_since`` is given: then only items first seen since."""
+        ...
+
+    async def longest_waiting(self, trigger: Trigger, *, seen_since: datetime) -> Parked | None:
+        """``WaitingWork.oldest``, of items first seen since ``seen_since`` only."""
         ...
 
 

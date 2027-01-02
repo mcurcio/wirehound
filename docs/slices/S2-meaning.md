@@ -64,7 +64,7 @@ folded-in links (`consumer_api`).
    first time.
 
 A tick decides and commits one item (`app.handlers.TickHandler`): the newest never tried, else the one that has waited
-longest; an item event only stores. The verdict of step 4 is kept (`kept_verdicts`) before step 5, and used again
+longest (on most minutes only of the news, when `STORY_DESK_OLD_EVERY_MINUTES` is set: `domain.pace`); an item event only stores. The verdict of step 4 is kept (`kept_verdicts`) before step 5, and used again
 while the judge would be asked the same question. The calls share `STORY_DESK_PLACING_TIMEOUT_SECONDS`; the one it runs
 out on is `unanswered`. The item is taken in hand (`item_in_hand`) before any of it: a try that ends without saying how
 is known by the next tick, which puts the item behind the others (`failures.unfinished`).
@@ -233,7 +233,7 @@ def trace_openai(project: LangfuseProject) -> Callable[[], None]
 #   words: WordsJudge(*, models, prompt).words(report, *, earlier) -> Result[StoryWords, ModelFailed]
 #   versions: take_up(units, version)
 #   handlers: ItemSeenHandler(clock), ItemEvidenceHandler();
-#     TickHandler(placing, units, emitter, clock, *, oldest_tick); Plan = Decision | Parked | None
+#     TickHandler(placing, units, emitter, clock, *, oldest_tick, pace); Plan = Decision | Parked | None
 #   store_eval: CountedModels(models).calls; Measured(case, answer, found_first, model_calls, seconds) with
 #     wrong_join, wrong_split; StoreNotEmpty; measure(cases, *, placing, units, counted, clock)
 # story_desk.adapters
@@ -340,6 +340,8 @@ async def drop(scope: StoryDeskScope, parked: Parked) -> None
 | `MODEL_TIMEOUT_SECONDS` | 30 | for one call |
 | `PLACING_TIMEOUT_SECONDS` | 50 | for all the calls of placing one item |
 | `OLDEST_TICK_SECONDS` | 300 | a tick older than this places nothing |
+| `OLD_AFTER_SECONDS` | 86400 | an item first seen longer ago is old |
+| `OLD_EVERY_MINUTES` | 1 | old items have a turn every this many minutes |
 | `CANDIDATE_LIMIT` | 5 | stories offered by meaning, and as many more by subject (was `NEAREST_K`) |
 | `MAX_DISTANCE` | 0.35 | cosine distance beyond which a story is not offered by meaning |
 | `EXAMPLE_LIMIT` | 4 | graded pairs shown to the judge |

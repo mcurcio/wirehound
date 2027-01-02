@@ -44,6 +44,7 @@ from story_desk.app.placing import Placing
 from story_desk.app.versions import take_up
 from story_desk.app.words import WordsJudge
 from story_desk.domain.headline import HeadlineAnswer
+from story_desk.domain.pace import Pace
 from story_desk.domain.story import Story
 from story_desk.ports import StoryDeskScope
 
@@ -52,6 +53,7 @@ TOKEN: Final = token_urlsafe(24)
 OPERATOR: Final = Actor("story-desk", CommandCause("look"))
 FINDER: Final = FinderSettings(embed_model="embed-1", limit=5, max_distance=0.35)
 OLDEST_TICK: Final = timedelta(minutes=5)
+EVERY_MINUTE: Final = Pace(old_after=timedelta(days=1), old_every=1)
 VERSION: Final = JudgeVersion(Guide("Same event, same news."), ExampleSet(()))
 MIGRATIONS: Final = Path(story_desk.__file__).parent / "migrations"
 
@@ -195,6 +197,7 @@ class Desk:
         version: JudgeVersion = VERSION,
         seconds: float = 30.0,
         join_distance: float | None = None,
+        pace: Pace = EVERY_MINUTE,
     ) -> None:
         """``version`` is taken up already."""
         self.units = units
@@ -210,7 +213,7 @@ class Desk:
             routes=[
                 Route(ItemSeen, ItemSeenHandler(self.clock)),
                 Route(ItemEvidence, ItemEvidenceHandler()),
-                Route(Tick, TickHandler(self.placing, units, emitter, self.clock, oldest_tick=OLDEST_TICK)),
+                Route(Tick, TickHandler(self.placing, units, emitter, self.clock, oldest_tick=OLDEST_TICK, pace=pace)),
             ],
             unit_of_work=units,
             clock=self.clock,

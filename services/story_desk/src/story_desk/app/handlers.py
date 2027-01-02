@@ -17,6 +17,7 @@ from primitives.clock import Clock
 from story_desk.app import failures
 from story_desk.app.placing import Decision, Placing
 from story_desk.domain.headline import NEXT_TICK
+from story_desk.domain.pace import Pace
 from story_desk.domain.placement import ItemRevisionRef
 from story_desk.domain.story import as_event, sighted
 from story_desk.ports import ReadyItem, StoryDeskScope
@@ -68,7 +69,8 @@ type Plan = Decision | Parked | None
 @final
 class TickHandler:
     """Places one item revision: the newest item never tried (``held.next_untried``), else the one that has waited
-    longest since its last try (``waiting.oldest(NEXT_TICK)``). None is ever too old to place. ``StoryChanged`` is
+    longest since its last try (``waiting.oldest(NEXT_TICK)``). None is ever too old to place, but on a minute that is
+    not the old items' turn (``pace``) only news is looked at. ``StoryChanged`` is
     emitted for the story whose record changed, told anew or quietly.
 
     The item is taken in hand (``ports.InHand``) in the transaction that chooses it. A try that then ends without
@@ -88,6 +90,7 @@ class TickHandler:
         clock: Clock,
         *,
         oldest_tick: timedelta,
+        pace: Pace,
     ) -> None:
         """``units`` serves ``prepare``'s short transactions."""
         self._placing = placing
@@ -95,6 +98,7 @@ class TickHandler:
         self._emitter = emitter
         self._clock = clock
         self._oldest_tick = oldest_tick
+        self._pace = pace
 
     async def prepare(self, event: Envelope[Tick], attempt: int) -> Plan:
         actor = Actor(_SERVICE, EventCause(event.id))
@@ -103,7 +107,8 @@ class TickHandler:
             return None
         if event.data.is_older_than(self._oldest_tick, now=self._clock.now()):
             return None
-        match await self._units.run(actor, _next):
+        since = self._pace.news_only_since(event.data.slot)
+        match await self._units.run(actor, lambda scope: _next(scope, since)):
             case (item, held_story):
                 return await self._placing.decide(item, held_story)
             case nothing_to_place:
@@ -124,22 +129,28 @@ class TickHandler:
                 return Applied(emit=tuple(self._emitter.emit(as_event(story), cause=event) for story in changed))
 
 
-async def _next(scope: StoryDeskScope) -> tuple[ReadyItem, StoryId | None] | Parked | None:
-    """The item to place, taken in hand."""
+async def _next(scope: StoryDeskScope, since: datetime | None) -> tuple[ReadyItem, StoryId | None] | Parked | None:
+    """The item to place, taken in hand: with ``since``, one first seen since."""
     await scope.placements.one_at_a_time()  # two ticks at once take two items
     if (left := await scope.in_hand.left()) is not None:
         await failures.unfinished(scope, left)
         await scope.in_hand.put_down()
-    chosen = await scope.held.next_untried() or await _longest_waiting(scope)
+    chosen = await scope.held.next_untried(seen_since=since) or await _longest_waiting(scope, since)
     if chosen is None or isinstance(chosen, Parked):
         return chosen
     await scope.in_hand.take(chosen.revision.subject)
     return chosen, await scope.stories.story_of_item(chosen.item_id)
 
 
-async def _longest_waiting(scope: StoryDeskScope) -> ReadyItem | Parked | None:
+async def _longest_waiting(scope: StoryDeskScope, since: datetime | None) -> ReadyItem | Parked | None:
     """Asked once no item is untried, so an item whose newest revision is ready waits under that revision."""
-    while (parked := await scope.waiting.oldest(NEXT_TICK)) is not None:
+    while (
+        parked := await (
+            scope.waiting.oldest(NEXT_TICK)
+            if since is None
+            else scope.held.longest_waiting(NEXT_TICK, seen_since=since)
+        )
+    ) is not None:
         item = await scope.held.ready(ItemRevisionRef.of_subject(parked.subject).item_id)
         if item is None:
             return parked

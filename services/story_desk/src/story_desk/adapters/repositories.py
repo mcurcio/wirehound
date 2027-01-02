@@ -3,12 +3,13 @@ log, the judge versions), the held items and when the models last answered. Ever
 Postgres only; no fake repeats it."""
 
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from functools import partial
 from itertools import count
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
-from sqlalchemy import ColumnElement, Select, String, and_, cast, delete, exists, func, select, update
+from sqlalchemy import ColumnElement, Select, String, Subquery, and_, cast, delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +21,7 @@ from contracts.ids import Host, ItemId, SourceId, StoryId
 from contracts.internal.events import ItemEvidence, ItemSeen, Member
 from contracts.published import Lead, StoryPicture, Summary
 from models.port import Vector
-from persistence.ports import StoredReplies, WaitingWork
+from persistence.ports import Parked, StoredReplies, Trigger, WaitingWork
 from persistence.sqlalchemy.audit import restamped
 from persistence.sqlalchemy.repositories import SqlStoredReplies, SqlWaitingWork
 from persistence.sqlalchemy.stored import rechecked
@@ -74,15 +75,17 @@ _PAGE: Final = 50
 """Untried items read at once. One is wanted; more are read only past items whose link no longer passes its check."""
 
 
-def untried_items() -> Select[str]:
+def _first_seen() -> Subquery:
+    row = HeldSightingRow
+    return select(row.item_id, func.min(row.sighted_at).label("at")).group_by(row.item_id).subquery()
+
+
+def untried_items() -> Select[str, datetime]:
     """Items with both halves held, whose newest revision is in no story and is as good as never tried
-    (``ports.HeldItemRepository.next_untried``): those first seen last come first. ``adapters.metrics`` counts them."""
+    (``ports.HeldItemRepository.next_untried``), each with when it was first seen. ``adapters.metrics`` counts
+    them."""
     row, waiting = HeldEvidenceRow, SHARED.waiting_work.c
-    first_seen = (
-        select(HeldSightingRow.item_id, func.min(HeldSightingRow.sighted_at).label("at"))
-        .group_by(HeldSightingRow.item_id)
-        .subquery()
-    )
+    first_seen = _first_seen()
     tried_in_vain = and_(
         waiting.reason.in_(NOBODY_ANSWERED),
         ~waiting.lost,
@@ -90,13 +93,12 @@ def untried_items() -> Select[str]:
     )
     subject: ColumnElement[str] = row.item_id + "/" + cast(row.version, String)  # ``ItemRevisionRef.subject``
     return (
-        select(row.item_id)
+        select(row.item_id, first_seen.c.at)
         .join(first_seen, first_seen.c.item_id == row.item_id)
         .where(
             ~exists().where(MemberRow.item_id == row.item_id, MemberRow.revision >= row.version),
             ~exists().where(waiting.subject == subject, ~tried_in_vain),
         )
-        .order_by(first_seen.c.at.desc(), row.item_id)
     )
 
 
@@ -166,15 +168,35 @@ class SqlHeldItems:
         evidence = None if held is None else rechecked(f"evidence of item {item_id}", partial(_evidence, held))
         return ReadyItem.of(sightings, () if evidence is None else (evidence,))
 
-    async def next_untried(self) -> ReadyItem | None:
+    async def next_untried(self, *, seen_since: datetime | None) -> ReadyItem | None:
+        untried = untried_items().subquery()
+        ids = select(untried.c.item_id).order_by(untried.c.at.desc(), untried.c.item_id)
+        if seen_since is not None:
+            ids = ids.where(untried.c.at >= seen_since)
         for start in count(0, _PAGE):
-            page = (await self._session.scalars(untried_items().offset(start).limit(_PAGE))).all()
+            page = (await self._session.scalars(ids.offset(start).limit(_PAGE))).all()
             for item_id in page:
                 if (item := await self.ready(ItemId(item_id))) is not None:
                     return item
             if len(page) < _PAGE:
                 return None
         raise AssertionError("count() has no end")
+
+    async def longest_waiting(self, trigger: Trigger, *, seen_since: datetime) -> Parked | None:
+        held, first_seen = SHARED.waiting_work.c, _first_seen()
+        item_id = func.regexp_replace(held.subject, "/[0-9]+$", "")  # of ``ItemRevisionRef.subject``
+        waiting = (
+            select(held.subject, held.reason, held.attempts, held.created_at)
+            .join(first_seen, first_seen.c.item_id == item_id)
+            .where(held.trigger == trigger, held.lost.is_(False), first_seen.c.at >= seen_since)
+            .order_by(held.updated_at, held.subject)
+            .limit(1)
+        )
+        row = (await self._session.execute(waiting)).one_or_none()
+        if row is None:
+            return None
+        subject, reason, attempts, parked_at = row
+        return Parked(subject=subject, reason=reason, trigger=trigger, attempts=attempts, parked_at=parked_at)
 
 
 class SqlVerdicts:
