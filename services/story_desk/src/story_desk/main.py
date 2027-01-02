@@ -47,7 +47,7 @@ from story_desk.adapters.metrics import StoryDeskMetrics
 from story_desk.adapters.repositories import SqlStoryDeskScope
 from story_desk.adapters.tables import SHARED
 from story_desk.adapters.vectors import CachedReadingVectors
-from story_desk.app.eval_sets import asked_with, headline_set, place_set, recorded_items, seed_items
+from story_desk.app.eval_sets import asked_with, headline_set, place_set, recorded_items, seed_items, stocked
 from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler, TickHandler
 from story_desk.app.placing import Placing
 from story_desk.app.store_eval import CountedModels, StoreNotEmpty, measure
@@ -350,16 +350,20 @@ def story_eval(
     rng = Random(plan.seed)  # noqa: S311 - a sample, not a secret
     place, headline = place_set(place_prompt, version), headline_set(headline_prompt)
 
+    stocking: dict[str, str] = {}
+
     def stock(spec: SetSpec) -> list[SetItem]:
-        calls = live.recorded(spec.observation, since=plan.since, until=plan.until)
+        calls = list(live.recorded(spec.observation, since=plan.since, until=plan.until))
         if spec is place:
+            taken = asked_with(calls, place_prompt, version)
+            stocking[spec.name] = stocked(calls, taken)
             return [
-                *recorded_items(
-                    asked_with(calls, place_prompt, version), plan.recorded_places, rng, prefer_candidates=True
-                ),
+                *recorded_items(taken, plan.recorded_places, rng, prefer_candidates=True),
                 *seed_items(files.seed_cases(), plan.seed_places_per_label, place_prompt, version),
             ]
-        return recorded_items(asked_with(calls, headline_prompt), plan.headlines, rng, prefer_candidates=False)
+        taken = asked_with(calls, headline_prompt)
+        stocking[spec.name] = stocked(calls, taken)
+        return recorded_items(taken, plan.headlines, rng, prefer_candidates=False)
 
     def opened(model: str, endpoint: EndpointSettings) -> Callable[[], AbstractAsyncContextManager[ReplayPort]]:
         @asynccontextmanager
@@ -401,8 +405,9 @@ def story_eval(
             sources = Counter(str(item.metadata.get("source")) for item in items)
             held = ", ".join(f"{count} {source}" for source, count in sorted(sources.items()))
             outcomes = [run.outcome for run in runs if run.outcome is not None]
+            made = f"; made now: {stocking[spec.name]}" if spec.name in stocking else ""
             told.append(
-                picks.report(f'set "{spec.name}": {len(items)} items ({held})', plan.models, outcomes, spec.bars)
+                picks.report(f'set "{spec.name}": {len(items)} items ({held}){made}', plan.models, outcomes, spec.bars)
             )
             for run in runs:
                 notes = [] if run.outcome is not None else ["not graded whole: left out of the table"]
