@@ -11,21 +11,21 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import pytest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue
 from prometheus_client import REGISTRY
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from checked_line.line import CheckedLine, check_line
 from checked_line.untrusted import UntrustedText
 from contracts.ids import StoryId
 from models.openai_compatible import OpenAICompatibleModels
 from models.port import TRACE_GROUP, TRACE_SESSION, JudgeTask, ModelError, ModelPort, PromptRef, ReplayPort, SentCall
-from models.wire import sent
+from models.wire import sent, strict_schema
 from observability.tracing import LangfuseProject
 from primitives.result import Err, Ok
 
@@ -225,6 +225,24 @@ async def test_the_schema_is_one_that_structured_output_takes(models: OpenAIComp
     assert (verdict["required"], verdict["additionalProperties"]) == (["verdict", "story_id"], False)
     assert (asked["schema"]["required"], asked["schema"]["additionalProperties"]) == (["answer", "line"], False)
     assert '"default"' not in json.dumps(asked)
+
+
+def test_a_choice_of_shapes_is_sent_in_keywords_structured_output_takes() -> None:
+    """A discriminated union is ``anyOf`` with one-value ``enum`` tags: the ChatGPT backend refuses ``oneOf``."""
+
+    class Same(BaseModel):
+        verdict: Literal["same"]
+
+    class New(BaseModel):
+        verdict: Literal["new"]
+
+    class Chosen(BaseModel):
+        answer: Annotated[Same | New, Field(discriminator="verdict")]
+
+    schema = json.dumps(strict_schema(Chosen))
+    assert all(word not in schema for word in ('"oneOf"', '"discriminator"', '"const"'))
+    assert json.loads(schema)["properties"]["answer"]["anyOf"] == [{"$ref": "#/$defs/Same"}, {"$ref": "#/$defs/New"}]
+    assert json.loads(schema)["$defs"]["Same"]["properties"]["verdict"]["enum"] == ["same"]
 
 
 async def test_vectors_come_in_the_order_of_the_texts(models: OpenAICompatibleModels, stub: Stub) -> None:

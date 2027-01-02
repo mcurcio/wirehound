@@ -120,12 +120,11 @@ def test_a_headline_is_checked_by_the_headline_rules() -> None:
 
 
 def test_only_the_desks_calls_asked_with_the_sets_prompt_and_judge_version_are_taken() -> None:
+    asked, older = SentCall(f"{PROMPT.text.rstrip()}\n\nguide", "{}"), SentCall("an older prompt", "{}")
     calls = [
-        RecordedCall(
-            "a", "t", SentCall("i", "{}"), "{}", {"prompt_version": PROMPT.version, "version": VERSION.fingerprint}
-        ),
-        RecordedCall("b", "t", SentCall("i", "{}"), "{}", {"prompt_version": "older", "version": VERSION.fingerprint}),
-        RecordedCall("c", "t", SentCall("i", "{}"), "{}", {"prompt_version": PROMPT.version, "version": "other"}),
+        RecordedCall("a", "t", asked, "{}", {"prompt_version": PROMPT.version, "version": VERSION.fingerprint}),
+        RecordedCall("b", "t", older, "{}", {"prompt_version": "older", "version": VERSION.fingerprint}),
+        RecordedCall("c", "t", asked, "{}", {"prompt_version": PROMPT.version, "version": "other"}),
     ]
     assert [each.id for each in asked_with(calls, PROMPT, VERSION)] == ["a"]
     assert [each.id for each in asked_with(calls, PROMPT)] == ["a", "c"]
@@ -133,6 +132,11 @@ def test_only_the_desks_calls_asked_with_the_sets_prompt_and_judge_version_are_t
         f"1 of 3 recorded calls asked with this set's prompt; others: 1 with older {VERSION.fingerprint}, "
         f"1 with {PROMPT.version} other"
     )
+
+
+def test_a_call_whose_trace_names_no_prompt_version_is_taken_by_what_it_was_sent() -> None:
+    calls = [RecordedCall("a", "t", SentCall(f"{PROMPT.text.rstrip()}\n\nschema", "{}"), "{}", {})]
+    assert [each.id for each in asked_with(calls, PROMPT)] == ["a"]
 
 
 def test_a_place_sets_name_holds_both_fingerprints_short_and_without_their_kind() -> None:

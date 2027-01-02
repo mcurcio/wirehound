@@ -5,6 +5,7 @@ trace records of a call, and what an eval set's item holds."""
 import json
 from collections.abc import Mapping
 from datetime import datetime
+from typing import Final
 
 from pydantic import BaseModel
 
@@ -53,10 +54,18 @@ def _datum(datum: JudgeDatum) -> _Json:
 
 def strict_schema(answer: type[BaseModel]) -> dict[str, object]:
     """``answer``'s JSON schema in the subset that structured output takes: every object closed, every property
-    required, no defaults."""
+    required, no defaults, and a choice of shapes as ``anyOf`` with no ``discriminator`` (structured output refuses
+    ``oneOf``, which pydantic writes for a discriminated union). A shape's tag is a one-value ``enum``, not ``const``,
+    so the shapes stay told apart in the keywords every endpoint takes."""
     schema = _strict(answer.model_json_schema())
     assert isinstance(schema, dict)  # noqa: S101 - narrows the type: an object stays one
     return schema
+
+
+_ONE_OF: Final = "oneOf"
+_ANY_OF: Final = "anyOf"
+_DROPPED: Final = frozenset({"default", "discriminator"})
+"""Keywords structured output does not take."""
 
 
 def _strict(node: object) -> object:
@@ -64,7 +73,11 @@ def _strict(node: object) -> object:
         return [_strict(each) for each in node]
     if not isinstance(node, dict):
         return node
-    strict: dict[str, object] = {key: _strict(value) for key, value in node.items() if key != "default"}
+    strict: dict[str, object] = {
+        _ANY_OF if key == _ONE_OF else key: _strict(value) for key, value in node.items() if key not in _DROPPED
+    }
+    if "const" in strict:
+        strict["enum"] = [strict.pop("const")]
     if isinstance(properties := node.get("properties"), dict) and node.get("type") == "object":
         strict |= {
             "properties": {name: _strict(value) for name, value in properties.items()},

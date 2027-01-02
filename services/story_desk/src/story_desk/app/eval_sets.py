@@ -107,11 +107,14 @@ def headline_set(prompt: PromptRef) -> SetSpec:
 def asked_with(
     calls: Iterable[RecordedCall], prompt: PromptRef, version: JudgeVersion | None = None
 ) -> list[RecordedCall]:
-    """The calls asked with ``prompt``'s version (and, for a placement, the judge ``version``), as their traces say."""
+    """The calls asked with ``prompt`` (and, for a placement, the judge ``version``, as their traces say). A call was
+    asked with it when its instructions begin with the prompt's text: what was sent, not a trace's ``prompt_version``,
+    which the headline calls' traces lack."""
+    text = prompt.text.rstrip()
     return [
         each
         for each in calls
-        if each.about.get("prompt_version") == prompt.version
+        if each.call.instructions.startswith(text)
         and (version is None or each.about.get("version") == version.fingerprint)
     ]
 
