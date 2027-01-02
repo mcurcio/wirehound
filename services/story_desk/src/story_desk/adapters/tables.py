@@ -208,6 +208,8 @@ class PlacementRow(StoryDeskBase, AuditMixin):
     offered_descriptions: Mapped[list[str]] = mapped_column(JSONB)
     subjects: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     """``SubjectChoice`` as the judge named them."""
+    joined_within: Mapped[float | None]
+    """``PlacementRecord.joined_within``."""
 
 
 class StoryVectorRow(StoryDeskBase, AuditMixin):

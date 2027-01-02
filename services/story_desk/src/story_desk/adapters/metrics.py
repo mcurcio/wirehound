@@ -16,7 +16,9 @@ _WITHOUT_STORY: Final = Gauge(
     "story_desk_items_without_story", "Items seen over an hour ago that have no story (NaN: database unreachable)"
 )
 _TO_PLACE: Final = Gauge(
-    "story_desk_items_to_place", "Items held and never tried: a tick places one (NaN: database unreachable)"
+    "story_desk_items_to_place",
+    "Items held and never tried, or as good as that after an outage of the models: a tick places one"
+    " (NaN: database unreachable)",
 )
 _NEWEST_STORY: Final = Gauge(
     "story_desk_newest_story_timestamp_seconds", "When the newest story was founded; 0 when there is none"

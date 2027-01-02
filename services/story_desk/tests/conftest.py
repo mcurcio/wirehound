@@ -135,7 +135,13 @@ class Models:
 
 
 def placing(
-    models: Models, units: Units, clock: ManualClock, *, version: JudgeVersion = VERSION, seconds: float = 30.0
+    models: Models,
+    units: Units,
+    clock: ManualClock,
+    *,
+    version: JudgeVersion = VERSION,
+    seconds: float = 30.0,
+    join_distance: float | None = None,
 ) -> Placing:
     return Placing(
         judge=SamenessJudge(models=models, mechanics=files.mechanics(), judge_model="judge-1"),
@@ -146,6 +152,7 @@ def placing(
         clock=clock,
         example_limit=4,
         seconds=seconds,
+        join_distance=join_distance,
     )
 
 
@@ -181,13 +188,21 @@ class Desk:
     """The service over one database, given events as the hop would."""
 
     def __init__(
-        self, units: Units, models: Models | None = None, *, version: JudgeVersion = VERSION, seconds: float = 30.0
+        self,
+        units: Units,
+        models: Models | None = None,
+        *,
+        version: JudgeVersion = VERSION,
+        seconds: float = 30.0,
+        join_distance: float | None = None,
     ) -> None:
         """``version`` is taken up already."""
         self.units = units
         self.models = models or Models()
         self.clock = ManualClock(NOW)
-        self.placing = placing(self.models, units, self.clock, version=version, seconds=seconds)
+        self.placing = placing(
+            self.models, units, self.clock, version=version, seconds=seconds, join_distance=join_distance
+        )
         emitter = Emitter("story-desk", self.clock)
         self._intake = Intake[StoryDeskScope](
             service="story-desk",
@@ -308,6 +323,7 @@ class Kit:
     evidence = staticmethod(evidence)
     picture = staticmethod(picture)
     founds = staticmethod(founds)
+    first_word = staticmethod(first_word)
     plain = staticmethod(plain)
     scopes = staticmethod(scopes)
     placing = staticmethod(placing)

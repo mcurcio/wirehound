@@ -1,7 +1,7 @@
 """What a failed placement counts as: whether it is an attempt against the item revision's bound, and why it waits.
 No item revision is lost to an outage, however long (moved from PR 2's ``domain.placement``)."""
 
-from typing import Literal, assert_never
+from typing import Final, Literal, assert_never
 
 from sameness.tasks import JudgeError, ModelFailed, NotOffered
 
@@ -19,6 +19,10 @@ def reason_of(error: JudgeError, stage: Stage) -> str:
             return f"{stage}-not-offered"
         case _:
             assert_never(error)
+
+
+NOBODY_ANSWERED: Final = tuple(reason_of(ModelFailed("unavailable"), stage) for stage in ("judge", "words"))
+"""The reasons that say nothing about the item: an outage, or a spent limit."""
 
 
 def is_attempt(error: JudgeError, *, others_answered: bool) -> bool:

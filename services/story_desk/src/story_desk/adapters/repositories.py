@@ -8,7 +8,7 @@ from itertools import count
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
-from sqlalchemy import ColumnElement, Select, String, cast, delete, exists, func, select, update
+from sqlalchemy import ColumnElement, Select, String, and_, cast, delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,6 +58,7 @@ from story_desk.adapters.tables import (
     SubjectRow,
     VersionInForceRow,
 )
+from story_desk.domain.attempts import NOBODY_ANSWERED
 from story_desk.domain.headline import StoryWords
 from story_desk.domain.placement import Founded, ItemRevisionRef, PlacementId, PlacementRecord
 from story_desk.domain.story import Story, reading_of
@@ -74,13 +75,18 @@ _PAGE: Final = 50
 
 
 def untried_items() -> Select[str]:
-    """Items with both halves held, whose newest revision is in no story and has no waiting work (so was never tried,
-    nor given up): those first seen last come first. ``adapters.metrics`` counts them."""
+    """Items with both halves held, whose newest revision is in no story and is as good as never tried
+    (``ports.HeldItemRepository.next_untried``): those first seen last come first. ``adapters.metrics`` counts them."""
     row, waiting = HeldEvidenceRow, SHARED.waiting_work.c
     first_seen = (
         select(HeldSightingRow.item_id, func.min(HeldSightingRow.sighted_at).label("at"))
         .group_by(HeldSightingRow.item_id)
         .subquery()
+    )
+    tried_in_vain = and_(
+        waiting.reason.in_(NOBODY_ANSWERED),
+        ~waiting.lost,
+        exists().where(ModelAnswersRow.updated_at > waiting.updated_at),
     )
     subject: ColumnElement[str] = row.item_id + "/" + cast(row.version, String)  # ``ItemRevisionRef.subject``
     return (
@@ -88,7 +94,7 @@ def untried_items() -> Select[str]:
         .join(first_seen, first_seen.c.item_id == row.item_id)
         .where(
             ~exists().where(MemberRow.item_id == row.item_id, MemberRow.revision >= row.version),
-            ~exists().where(waiting.subject == subject),
+            ~exists().where(waiting.subject == subject, ~tried_in_vain),
         )
         .order_by(first_seen.c.at.desc(), row.item_id)
     )
@@ -140,12 +146,7 @@ class SqlHeldItems:
     async def ready(self, item_id: ItemId) -> ReadyItem | None:
         """``story_desk.ports.HeldItemRepository.ready``; the lost check joins the shared ``waiting_work`` table on
         ``ItemRevisionRef.subject``."""
-        rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
-        read = [rechecked(f"sighting {row.read_id} of item {item_id}", partial(_sighting, row)) for row in rows]
-        sightings = [sighting for sighting in read if sighting is not None]
-        held = await self._session.scalar(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
-        evidence = None if held is None else rechecked(f"evidence of item {item_id}", partial(_evidence, held))
-        item = ReadyItem.of(sightings, () if evidence is None else (evidence,))
+        item = await self.both_halves(item_id)
         if item is None:
             return None
         waiting = SHARED.waiting_work.c
@@ -155,6 +156,15 @@ class SqlHeldItems:
         if given_up or (in_a_story is not None and in_a_story >= item.evidence.revision):
             return None
         return item
+
+    async def both_halves(self, item_id: ItemId) -> ReadyItem | None:
+        """The item as it is held now, placed or not; ``None`` while a half is missing or no longer passes its check."""
+        rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
+        read = [rechecked(f"sighting {row.read_id} of item {item_id}", partial(_sighting, row)) for row in rows]
+        sightings = [sighting for sighting in read if sighting is not None]
+        held = await self._session.scalar(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
+        evidence = None if held is None else rechecked(f"evidence of item {item_id}", partial(_evidence, held))
+        return ReadyItem.of(sightings, () if evidence is None else (evidence,))
 
     async def next_untried(self) -> ReadyItem | None:
         for start in count(0, _PAGE):
@@ -497,6 +507,7 @@ class SqlPlacementLog:
                 offered_subjects=[str(subject) for subject in record.offered.subjects],
                 offered_descriptions=list(record.offered.descriptions),
                 subjects=[choice.model_dump(mode="json") for choice in record.subjects],
+                joined_within=record.joined_within,
             )
             .on_conflict_do_nothing(index_elements=[PlacementRow.placement_id])
             .returning(PlacementRow.placement_id)

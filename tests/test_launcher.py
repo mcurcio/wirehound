@@ -320,6 +320,26 @@ def test_store_eval_runs_every_shipped_case_on_a_scratch_store_once(
         assert told.out == ""
 
 
+def test_placing_report_reads_the_desks_own_database(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for setting in ("STORY_DESK_DATABASE_URL", "STORY_DESK_EMBED_MODEL"):
+        monkeypatch.delenv(setting, raising=False)
+    assert launcher.main(["placing-report"]) == 1
+    said = capsys.readouterr().err
+    assert said.startswith("placing-report cannot start:\n")
+    assert "STORY_DESK_DATABASE_URL" in said
+    assert "STORY_DESK_EMBED_MODEL" in said
+
+    with fresh_database() as url:
+        monkeypatch.setenv("STORY_DESK_DATABASE_URL", url.get_secret_value())
+        monkeypatch.setenv("STORY_DESK_EMBED_MODEL", "embed-1")
+        assert launcher.main(["migrate", "story-desk"]) == 0
+        capsys.readouterr()
+        assert launcher.main(["placing-report"]) == 0
+        assert capsys.readouterr().out == "no placement the judge was asked for\n"
+
+
 def test_store_eval_names_each_setting_it_lacks_by_its_own_name(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -6,6 +6,7 @@
 ``<cli> republish sourcing --layer articles --since <time>``  put a layer's records again in the outbox, then exit
 ``<cli> check-sources <file>``                   parse and check a source list, then exit (non-zero on a bad entry)
 ``<cli> store-eval``                             run the seed cases through Story desk on a scratch store, then exit
+``<cli> placing-report``                         print what Story desk's recorded placements asked the judge, then exit
 ``<cli> judge-version <directory>``              print the fingerprint of the judge version bundle there, then exit
 ``<cli> evals-setup``                            write the prompts' quality checks into the Langfuse project, then exit
 ``<cli> evals-check --hours H``                  score the headline rules on the last H hours' headlines, then exit
@@ -77,6 +78,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _republish(arguments.service, layer=arguments.layer, since=arguments.since)
         case "store-eval":
             return _store_eval()
+        case "placing-report":
+            return _placing_report()
         case "judge-version":
             return _judge_version(arguments.directory)
         case "evals-setup":
@@ -132,6 +135,12 @@ def _parser() -> argparse.ArgumentParser:
         help="place the shipped seed cases with the configured models on an empty scratch store "
         "(STORE_EVAL_DATABASE_URL) and print what the desk gets wrong, then exit (Story desk's model and judge "
         "settings from the environment; every case costs a few model calls)",
+    )
+    commands.add_parser(
+        "placing-report",
+        help="print how many stories Story desk's recorded placements were offered, and how many placements each "
+        "STORY_DESK_JOIN_DISTANCE would have joined without the judge, then exit (STORY_DESK_DATABASE_URL, "
+        "STORY_DESK_EMBED_MODEL; reads only, asks no model)",
     )
     judge_version = commands.add_parser(
         "judge-version", help="print the fingerprint of a judge version bundle, for STORY_DESK_JUDGE_VERSION"
@@ -409,6 +418,23 @@ def _store_eval() -> int:
         told = store_eval(settings)
     except (UnusableFile, Unavailable, StoreNotEmpty) as error:
         return _fail(f"store-eval cannot run: {error}")
+    print(told)
+    return 0
+
+
+def _placing_report() -> int:
+    """``story_desk.main.placing_report`` printed; unusable settings as ``serve`` names them, a database that cannot
+    be reached in one line; exit 1."""
+    from story_desk.main import PlacingReportSettings, placing_report
+
+    try:
+        settings = PlacingReportSettings()
+    except ValidationError as error:
+        return _fail(_unusable("placing-report", error, (PlacingReportSettings, _env_prefix("story-desk"))))
+    try:
+        told = placing_report(settings)
+    except Unavailable as error:
+        return _fail(f"placing-report cannot run: {error}")
     print(told)
     return 0
 

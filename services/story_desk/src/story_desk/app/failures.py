@@ -18,9 +18,10 @@ _UNFINISHED: Final = "unfinished"
 
 
 async def put_back(scope: StoryDeskScope, item: ReadyItem, error: JudgeError, stage: Stage) -> ParkResult:
-    """``waiting.failed`` when ``attempts.is_attempt`` (with ``answers.since_tried``), else ``waiting.park``, with
-    ``attempts.reason_of``. ``lost``: the revision is given up and logged (never its text); ``HeldItemRepository.ready``
-    no longer answers it."""
+    """It waits behind the others: ``waiting.failed`` when ``attempts.is_attempt`` (with ``answers.since_tried``), else
+    ``waiting.park``, with ``attempts.reason_of``. ``lost``: the revision is given up and logged (never its text);
+    ``HeldItemRepository.ready`` no longer answers it. One the models were ``unavailable`` for is as good as never
+    tried once they have placed another (``HeldItemRepository.next_untried``)."""
     revision = item.revision
     reason = reason_of(error, stage)
     attempt = is_attempt(error, others_answered=await scope.answers.since_tried(revision.subject))

@@ -3,7 +3,9 @@ transaction, no model call). The one placing core: the tick's handler and the st
 evaluating share one definition.
 
 A verdict is paid for once. It is kept (``ports.VerdictRepository``) before the words are asked for, and a later try of
-the same revision takes it as it is while the judge would be asked the same question (:func:`_question`)."""
+the same revision takes it as it is while the judge would be asked the same question (:func:`_question`).
+
+With a ``join_distance``, a report whose one story offered is that near joins it, and the judge is not asked."""
 
 import asyncio
 from collections.abc import Awaitable, Mapping
@@ -122,6 +124,8 @@ class Decision:
     examples: tuple[PairId, ...]
     version: JudgeVersion
     outcome: Outcome
+    joined_within: float | None
+    """The ``join_distance`` it joined under, with the judge not asked; ``None``: the judge was asked."""
 
 
 @final
@@ -137,9 +141,11 @@ class Placing:
         clock: Clock,
         example_limit: int,
         seconds: float,
+        join_distance: float | None,
     ) -> None:
         """``version``: the judge version in force, loaded once at start; every decision names it. ``seconds``: what one
-        decision's model calls may take together; the call it runs out on is ``unanswered``."""
+        decision's model calls may take together; the call it runs out on is ``unanswered``. ``join_distance``: a report
+        offered one story only, no farther away than this, is the same news without asking; ``None``: always ask."""
         self._judge = judge
         self._words = words
         self._vectors = vectors
@@ -148,12 +154,14 @@ class Placing:
         self._clock = clock
         self._example_limit = example_limit
         self._seconds = seconds
+        self._join_distance = join_distance
 
     async def decide(self, item: ReadyItem, held_story: StoryId | None) -> Decision:
         """In order: the report's vector (``vectors``); the finder's candidates (a short read transaction); the readings
         of the stories offered (the finder's and ``held_story``) and of the subjects; the examples
         (``sameness.examples.pick_examples`` over ``version.examples``); the verdict kept of this very question, else
-        ``judge.place``, whose verdict is kept in a transaction of its own; then the words of a story it founds, or
+        ``judge.place``, whose verdict is kept in a transaction of its own (neither examples nor judge for a report
+        very near the one story offered: :meth:`_very_near`); then the words of a story it founds, or
         of a story to which it gives its words (``story.gives_words``). A failed embedding is
         ``JudgeFailed(ModelFailed(...))``. Never holds a transaction across a model call."""
         until = asyncio.get_running_loop().time() + self._seconds
@@ -171,9 +179,13 @@ class Placing:
             _READING, lambda scope: _offered(scope, report, vector, held_story)
         )
         pairs: tuple[GradedPair, ...] = ()
+        joined_within: float | None = None
         outcome: Outcome
         if failed is not None:
             outcome = JudgeFailed(failed)
+        elif (near := self._very_near(candidates, offered)) is not None:
+            joined_within = self._join_distance
+            outcome = await self._told(item, near, _about(placement_id, item), until)
         else:
             picked = pick_examples(self._version.examples, [report], self._vectors, limit=self._example_limit)
             match await _within(until, picked, _LATE.error):
@@ -196,7 +208,20 @@ class Placing:
             examples=tuple(pair.pair_id for pair in pairs),
             version=self._version,
             outcome=outcome,
+            joined_within=joined_within,
         )
+
+    def _very_near(self, candidates: Candidates, offered: tuple[StoryReading, ...]) -> Same | None:
+        """The report joins the one story offered when meaning found it within ``join_distance``. With a second story
+        offered, by meaning, by subject or because it holds the item, the judge chooses. Names no subjects: what the
+        judge would have added (an alias, a new subject) is not learned."""
+        if self._join_distance is None or candidates.nearest is None or candidates.nearest > self._join_distance:
+            return None
+        match offered:
+            case (only,) if only.story_id == candidates.stories[0]:
+                return Same(story_id=only.story_id, subjects=())
+            case _:
+                return None
 
     async def _judged(
         self, task: PlaceTask, item: ReadyItem, placement_id: PlacementId, until: float
@@ -240,7 +265,8 @@ class Placing:
         story other than ``held_story`` now holds it, or ``finder.still_holds`` is false. ``Judged``: subjects applied,
         the story founded or joined, and told anew when the decision brought it words (``Stale`` when it ``moved``, or
         when whether the item gives the story its words is no longer what was decided), the placement record appended,
-        the finder's projection kept current, the waiting work done, the kept verdict forgotten, ``answers.note``.
+        the finder's projection kept current, the waiting work done, the kept verdict forgotten, ``answers.note``
+        when the judge was asked.
         ``JudgeFailed`` and ``WordsFailed``: handed to ``story_desk.app.failures.put_back``; ``WordsFailed`` past its
         bound is carried out with the title's words."""
         await scope.placements.one_at_a_time()
@@ -328,6 +354,7 @@ class Placing:
                 descriptions=decision.descriptions,
             ),
             subjects=verdict.subjects if isinstance(verdict, Same) else verdict.description.subjects,
+            joined_within=decision.joined_within,
         )
         if await scope.placements.append(record) == "held":
             return Stale("the placement is recorded already")
@@ -335,7 +362,8 @@ class Placing:
             await scope.finder.recorded(after.story_id, decision.vector)
         await scope.waiting.done(item.revision.subject)
         await scope.verdicts.forget(item.item_id)
-        await scope.answers.note()
+        if decision.joined_within is None:  # else the judge was not asked: nothing shows that it answers
+            await scope.answers.note()
         return [after] if worth_sending(before, after) else []
 
 

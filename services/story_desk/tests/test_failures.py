@@ -180,7 +180,7 @@ async def test_past_the_bound_a_words_failure_places_the_item_on_the_verdict_wit
 async def test_waiting_work_whose_revision_is_placed_already_is_done(
     database: Database, desk: "Desk", kit: "Kit"
 ) -> None:
-    desk.models.fails = "unavailable"
+    desk.models.fails = "unanswered"
     item = kit.seen("a")
     await desk.told(item, kit.evidence("a"))
     desk.models.fails = None
@@ -194,14 +194,14 @@ async def test_waiting_work_whose_revision_is_placed_already_is_done(
 async def test_waiting_work_that_can_no_longer_be_placed_ends_lost_at_the_bound(
     database: Database, desk: "Desk", kit: "Kit"
 ) -> None:
-    desk.models.fails = "unavailable"
+    desk.models.fails = "unanswered"
     item = kit.seen("a")
     await desk.told(item, kit.evidence("a"))
     desk.models.fails = None
     async with database.engine.begin() as connection:  # a release made a check stricter
         await connection.execute(update(HeldEvidenceRow).values(refuses=["no such reason"]))
     await desk.tick()
-    assert await waiting(database, first(item.item_id)) == (1, False, "judge-model-unavailable")
+    assert await waiting(database, first(item.item_id)) == (1, False, "judge-model-unanswered")
     await desk.tick()
-    assert await waiting(database, first(item.item_id)) == (2, True, "judge-model-unavailable")
+    assert await waiting(database, first(item.item_id)) == (2, True, "judge-model-unanswered")
     assert await desk.story_of(item.item_id) is None

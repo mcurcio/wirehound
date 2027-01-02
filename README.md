@@ -154,7 +154,8 @@ each tick does a bounded piece of the stored work: Story desk places **one item*
 steps. So the pace of paid work is the clock's, 60 items an hour at most, never that of the events.
 
 - **Order.** Story desk takes the newest item it has never tried first; items a model failed for come after those, the
-  one tried longest ago first. No item is too old: one from last year is placed, in last year's story when it belongs
+  one tried longest ago first. An item tried while the models answered nobody (an outage, a spending limit reached)
+  counts as never tried again once they have placed another, so afterwards the newest comes first. No item is too old: one from last year is placed, in last year's story when it belongs
   there, once nothing newer is left.
 - **A paid answer is used.** The judge's verdict on an item is kept before its headline is asked for. When the
   headline fails, the next try asks for the headline alone, unless what the judge was shown has changed since. The
@@ -169,8 +170,9 @@ steps. So the pace of paid work is the clock's, 60 items an hour at most, never 
 - **Stopping.** Stop `story-desk-placing-hop` or `digest-desk-steps-hop` alone: the spending stops, and what is new is
   still stored. Start it again and the work goes on from what is stored. Ticks held up meanwhile are skipped once they
   are older than `STORY_DESK_OLDEST_TICK_SECONDS` (`DIGEST_DESK_OLDEST_TICK_SECONDS`), so no burst follows.
-- **Watching.** `story_desk_items_to_place` is how many items were never tried, `waiting_work_parked` how many wait to
-  be tried again. A count that keeps growing means that more than 60 items an hour come in.
+- **Watching.** `story_desk_items_to_place` is how many items were never tried (or count so again, see Order),
+  `waiting_work_parked` how many wait to be tried again. The first growing means that more than 60 items an hour come
+  in; the second, that the models fail.
 
 The Interest desk is not split this way: a story told is judged when it comes.
 
@@ -313,6 +315,7 @@ five, which carry no prefix: every service of an install traces to one project.
 | `STORY_DESK_OLDEST_TICK_SECONDS` | `300` | a tick older than this places nothing (the Digest desk has its own, `DIGEST_DESK_OLDEST_TICK_SECONDS`) |
 | `STORY_DESK_CANDIDATE_LIMIT` | `5` | stories offered to the judge by meaning, and as many more that share a subject with the item |
 | `STORY_DESK_MAX_DISTANCE` | `0.35` | a story farther than this (cosine distance) is not offered by meaning |
+| `STORY_DESK_JOIN_DISTANCE` | not set | an item offered one story only, no farther away than this, joins it without the judge being asked: fewer model calls, for an occasional wrong join. Not set: the judge is always asked. Choose it with `placing-report`, below |
 | `STORY_DESK_EXAMPLE_LIMIT` | `4` | graded example pairs shown to the judge, the nearest first |
 | `STORY_DESK_JUDGE_BUNDLE`, `STORY_DESK_JUDGE_VERSION` | neither | a judge version bundle's directory, and the fingerprint it has to have (`judge-version`, below); both or neither. Neither: the bundle the project ships |
 | `STORY_DESK_WAITING_MAX_ATTEMPTS` | `5` | how often an item is tried before it is given up |
@@ -353,6 +356,24 @@ uv run wirehound store-eval
 It brings the scratch database to the current tables itself (create the `vector` extension there first, as for Story
 desk). It refuses a database that already holds placements, and stops when the models do not answer. Each case costs a few
 model calls, and its answer moves with the model: CI does not run it.
+
+**Fewer judge calls.** `placing-report` reads the placements Story desk has recorded, asks no model and changes nothing.
+It prints how many stories each was offered and, for those offered one, how many lie within each distance and how many
+of these the judge made a story of their own. Those are the wrong joins that `STORY_DESK_JOIN_DISTANCE` would have
+made, by the judge's own word, so choose no more than the row before the first of them:
+
+```bash
+export STORY_DESK_DATABASE_URL=... STORY_DESK_EMBED_MODEL=...
+uv run wirehound placing-report
+```
+
+It measures from each story as it stands now, and cannot measure an item that has changed since or that gives the story
+its words: the line above the table says how many it could. Two releases of one product can lie nearer each other than two reports of one event, so run `store-eval` with the
+distance set before using it. An item joined this way teaches the desk no new name of a subject.
+
+**When the models answer nobody** (an outage, a spending limit reached: 401, 404, 429 or 503), items wait and no attempt is
+counted. Each waits behind the others, so an item that needs no judge is still placed; when the models answer again,
+the newest come first.
 
 ## Checking the prompts' quality
 

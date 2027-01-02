@@ -91,3 +91,6 @@ class PlacementRecord:
     offered: OfferedRef
     subjects: tuple[SubjectChoice, ...]
     """What the judge named: known subjects, aliases, new ones."""
+    joined_within: float | None
+    """The distance under which the report joined its one near story without the judge being asked; ``None``: the judge
+    was asked. ``judge``, ``version`` and ``finder`` are those in force either way."""

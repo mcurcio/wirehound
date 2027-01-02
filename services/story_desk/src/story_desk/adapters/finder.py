@@ -118,14 +118,16 @@ class TablesFinder:
                     )
                 ).scalar_subquery(),
                 select(func.array_agg(aggregate_order_by(named.c.subject_id, named.c.subject_id))).scalar_subquery(),
+                select(func.min(meaning.c.distance)).scalar_subquery(),
             )
         )
-        mark, by_meaning, by_subject, subjects = found.one()
+        mark, by_meaning, by_subject, subjects, nearest = found.one()
         return Candidates(
             stories=tuple(StoryId(each) for each in (*(by_meaning or ()), *(by_subject or ()))),
             subjects=tuple(SubjectId(each) for each in subjects or ()),
             mark=IndexMark(mark),
             finder=self._fingerprint,
+            nearest=nearest,
         )
 
     async def still_holds(self, report: ReportReading, vector: Vector | None, answer: Candidates) -> bool:
