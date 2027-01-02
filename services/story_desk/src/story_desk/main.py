@@ -44,12 +44,14 @@ from sameness.judge import SamenessJudge
 from sameness.version import JudgeVersion, VersionFingerprint
 from story_desk.adapters.finder import FinderSettings
 from story_desk.adapters.metrics import StoryDeskMetrics
+from story_desk.adapters.placed import placed
 from story_desk.adapters.repositories import SqlStoryDeskScope
 from story_desk.adapters.tables import SHARED
 from story_desk.adapters.vectors import CachedReadingVectors
 from story_desk.app.eval_sets import asked_with, headline_set, place_set, recorded_items, seed_items, stocked
 from story_desk.app.handlers import ItemEvidenceHandler, ItemSeenHandler, TickHandler
 from story_desk.app.placing import Placing
+from story_desk.app.placing_report import report as placing_report_of
 from story_desk.app.store_eval import CountedModels, StoreNotEmpty, measure
 from story_desk.app.store_report import report
 from story_desk.app.versions import take_up
@@ -78,6 +80,9 @@ class JudgementSettings(BaseSettings):
     """At most this many stories by meaning, and as many more sharing a subject (``FinderSettings.limit``)."""
     max_distance: PositiveFloat = 0.35
     """Cosine distance: a story farther away than this is not offered by meaning."""
+    join_distance: PositiveFloat | None = None
+    """Cosine distance: an item offered one story only, no farther away than this, joins it without the judge being
+    asked. Not set: the judge is always asked. ``placing-report`` shows what each distance would have joined."""
     example_limit: int = Field(default=4, ge=0)
     """At most this many graded pairs shown to the judge, the nearest first."""
     judge_bundle: Path | None = None
@@ -146,6 +151,15 @@ class StoreEvalSettings(JudgementSettings):
     """Its own name, not Story desk's: no setting meant for a desk can point the store eval at that desk's records."""
 
 
+class PlacingReportSettings(BaseSettings):
+    """``placing-report``'s: Story desk's own database, read only, and the model its vectors are from."""
+
+    model_config = SettingsConfigDict(env_prefix="STORY_DESK_", frozen=True, env_ignore_empty=True)
+
+    database_url: SecretStr
+    embed_model: str
+
+
 class OtherEmbeddingModel(Exception):
     """The held vectors are from another model than the configured one, and vectors of two cannot be compared."""
 
@@ -204,6 +218,7 @@ def _placing(
         clock=clock,
         example_limit=settings.example_limit,
         seconds=settings.placing_timeout_seconds,
+        join_distance=settings.join_distance,
     )
 
 
@@ -284,6 +299,20 @@ def store_eval(settings: StoreEvalSettings) -> str:
             finder=finder.fingerprint,
             version=version.fingerprint,
         )
+
+    return asyncio.run(run())
+
+
+def placing_report(settings: PlacingReportSettings) -> str:
+    """``app.placing_report.report`` of the desk's whole placement log. Raises ``primitives.errors.Unavailable`` when
+    the database cannot be reached."""
+
+    async def run() -> str:
+        database = connect(settings.database_url)
+        try:
+            return placing_report_of(await placed(database, settings.embed_model))
+        finally:
+            await database.dispose()
 
     return asyncio.run(run())
 

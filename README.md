@@ -313,6 +313,7 @@ five, which carry no prefix: every service of an install traces to one project.
 | `STORY_DESK_OLDEST_TICK_SECONDS` | `300` | a tick older than this places nothing (the Digest desk has its own, `DIGEST_DESK_OLDEST_TICK_SECONDS`) |
 | `STORY_DESK_CANDIDATE_LIMIT` | `5` | stories offered to the judge by meaning, and as many more that share a subject with the item |
 | `STORY_DESK_MAX_DISTANCE` | `0.35` | a story farther than this (cosine distance) is not offered by meaning |
+| `STORY_DESK_JOIN_DISTANCE` | not set | an item offered one story only, no farther away than this, joins it without the judge being asked: fewer model calls, for an occasional wrong join. Not set: the judge is always asked. Choose it with `placing-report`, below |
 | `STORY_DESK_EXAMPLE_LIMIT` | `4` | graded example pairs shown to the judge, the nearest first |
 | `STORY_DESK_JUDGE_BUNDLE`, `STORY_DESK_JUDGE_VERSION` | neither | a judge version bundle's directory, and the fingerprint it has to have (`judge-version`, below); both or neither. Neither: the bundle the project ships |
 | `STORY_DESK_WAITING_MAX_ATTEMPTS` | `5` | how often an item is tried before it is given up |
@@ -353,6 +354,22 @@ uv run wirehound store-eval
 It brings the scratch database to the current tables itself (create the `vector` extension there first, as for Story
 desk). It refuses a database that already holds placements, and stops when the models do not answer. Each case costs a few
 model calls, and its answer moves with the model: CI does not run it.
+
+**Fewer judge calls.** `placing-report` reads the placements Story desk has recorded, asks no model and changes nothing.
+It prints how many stories each was offered and, for those offered one, how many lie within each distance and how many
+of these the judge made a story of their own. Those are the wrong joins that `STORY_DESK_JOIN_DISTANCE` would have
+made, by the judge's own word, so choose a distance below the first of them:
+
+```bash
+export STORY_DESK_DATABASE_URL=... STORY_DESK_EMBED_MODEL=...
+uv run wirehound placing-report
+```
+
+Two releases of one product can lie nearer each other than two reports of one event, so run `store-eval` with the
+distance set before using it. An item joined this way teaches the desk no new name of a subject.
+
+**When the models answer nobody** (an outage, a spending limit reached: 401, 404, 429 or 503), items wait, no attempt is
+counted, and their order stays: the newest never tried is the first one placed when the models answer again.
 
 ## Checking the prompts' quality
 

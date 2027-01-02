@@ -140,12 +140,7 @@ class SqlHeldItems:
     async def ready(self, item_id: ItemId) -> ReadyItem | None:
         """``story_desk.ports.HeldItemRepository.ready``; the lost check joins the shared ``waiting_work`` table on
         ``ItemRevisionRef.subject``."""
-        rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
-        read = [rechecked(f"sighting {row.read_id} of item {item_id}", partial(_sighting, row)) for row in rows]
-        sightings = [sighting for sighting in read if sighting is not None]
-        held = await self._session.scalar(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
-        evidence = None if held is None else rechecked(f"evidence of item {item_id}", partial(_evidence, held))
-        item = ReadyItem.of(sightings, () if evidence is None else (evidence,))
+        item = await self.both_halves(item_id)
         if item is None:
             return None
         waiting = SHARED.waiting_work.c
@@ -155,6 +150,15 @@ class SqlHeldItems:
         if given_up or (in_a_story is not None and in_a_story >= item.evidence.revision):
             return None
         return item
+
+    async def both_halves(self, item_id: ItemId) -> ReadyItem | None:
+        """The item as it is held now, placed or not; ``None`` while a half is missing or no longer passes its check."""
+        rows = await self._session.scalars(select(HeldSightingRow).where(HeldSightingRow.item_id == item_id))
+        read = [rechecked(f"sighting {row.read_id} of item {item_id}", partial(_sighting, row)) for row in rows]
+        sightings = [sighting for sighting in read if sighting is not None]
+        held = await self._session.scalar(select(HeldEvidenceRow).where(HeldEvidenceRow.item_id == item_id))
+        evidence = None if held is None else rechecked(f"evidence of item {item_id}", partial(_evidence, held))
+        return ReadyItem.of(sightings, () if evidence is None else (evidence,))
 
     async def next_untried(self) -> ReadyItem | None:
         for start in count(0, _PAGE):
@@ -497,6 +501,7 @@ class SqlPlacementLog:
                 offered_subjects=[str(subject) for subject in record.offered.subjects],
                 offered_descriptions=list(record.offered.descriptions),
                 subjects=[choice.model_dump(mode="json") for choice in record.subjects],
+                joined_within=record.joined_within,
             )
             .on_conflict_do_nothing(index_elements=[PlacementRow.placement_id])
             .returning(PlacementRow.placement_id)

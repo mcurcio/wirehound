@@ -72,7 +72,7 @@ async def test_an_old_item_joins_the_story_it_belongs_to(desk: "Desk", kit: "Kit
 async def test_items_never_tried_come_before_those_that_failed_and_those_in_the_order_they_were_tried(
     desk: "Desk", kit: "Kit"
 ) -> None:
-    desk.models.fails = "unavailable"
+    desk.models.fails = "unanswered"
     first = await _hold(desk, kit, "harbor", read=5)
     await desk.tick()
     second = await _hold(desk, kit, "basalt", read=6)
@@ -81,6 +81,25 @@ async def test_items_never_tried_come_before_those_that_failed_and_those_in_the_
     never_tried = await _hold(desk, kit, "quay")
     placed = [lead for _ in range(3) for lead in _leads(await desk.tick())]
     assert placed == [never_tried, first, second]
+
+
+async def test_while_the_models_answer_nobody_every_item_keeps_its_place_and_the_newest_comes_first_afterwards(
+    desk: "Desk", kit: "Kit", database: Database
+) -> None:
+    """A spent limit lasts for hours: what came last must not wait behind all that was tried in vain."""
+    desk.models.fails = "unanswered"
+    waited = await _hold(desk, kit, "harbor", read=9)
+    await desk.tick()
+    desk.models.fails = "unavailable"
+    older = await _hold(desk, kit, "basalt", read=1)
+    for _ in range(3):
+        assert await desk.tick() == []
+    newer = await _hold(desk, kit, "quay", read=2)
+    for _ in range(3):
+        assert await desk.tick() == []
+    assert await _why(database) == ["judge-model-unanswered"], "nothing new waits, and no attempt is counted"
+    desk.models.fails = None
+    assert [lead for _ in range(3) for lead in _leads(await desk.tick())] == [newer, older, waited]
 
 
 async def test_a_tick_held_up_too_long_places_nothing(desk: "Desk", kit: "Kit") -> None:
@@ -119,7 +138,7 @@ async def test_a_verdict_whose_words_failed_is_not_asked_for_again(
         _without_words(desk, patched)
         item = await _hold(desk, kit, "harbor")
         assert await desk.tick() == []
-        assert await _why(database) == ["words-model-unavailable"]
+        assert await _why(database) == []
     assert await _verdicts(database) == 1
 
     await desk.deliver(kit.seen("harbor", read=1))  # its list page was read again: the item says nothing new
@@ -139,7 +158,7 @@ async def test_a_kept_verdict_is_asked_for_again_once_the_question_is_another(
         _without_words(desk, patched)
         await _hold(desk, kit, "one", title="Basalt shuts its bridge")
         await desk.tick()  # judged new: nothing is near
-    await _hold(desk, kit, "two", title="Basalt shuts its bridge for good")
+    await _hold(desk, kit, "two", read=1, title="Basalt shuts its bridge for good")
     (founded,) = await desk.tick()
     (joined,) = await desk.tick()
     assert joined.story_id == founded.story_id, "the story placed meanwhile is offered, so the old verdict is not used"
@@ -266,7 +285,7 @@ async def test_a_try_overtaken_by_a_newer_revision_counts_as_no_failure(
 
 
 async def test_what_waits_of_an_older_revision_holds_up_no_other(desk: "Desk", kit: "Kit", database: Database) -> None:
-    desk.models.fails = "unavailable"
+    desk.models.fails = "unanswered"
     await _hold(desk, kit, "harbor")
     await desk.tick()
     await desk.deliver(kit.evidence("harbor", "harbor happened again", revision=2))

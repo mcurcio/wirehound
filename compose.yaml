@@ -195,6 +195,7 @@ services:
       STORY_DESK_OLDEST_TICK_SECONDS: ${OLDEST_TICK_SECONDS:-}
       STORY_DESK_CANDIDATE_LIMIT: ${CANDIDATE_LIMIT:-}
       STORY_DESK_MAX_DISTANCE: ${MAX_DISTANCE:-}
+      STORY_DESK_JOIN_DISTANCE: ${JOIN_DISTANCE:-}
       STORY_DESK_EXAMPLE_LIMIT: ${EXAMPLE_LIMIT:-}
       # `langfuse` sends every call there whole, the sources' texts included, and needs the three below.
       TRACER: ${TRACER:-off}

@@ -6,7 +6,7 @@ import logging
 from typing import Final
 
 from persistence.ports import Parked, ParkResult
-from sameness.tasks import JudgeError
+from sameness.tasks import JudgeError, ModelFailed
 from story_desk.domain.attempts import Stage, is_attempt, reason_of
 from story_desk.domain.headline import NEXT_TICK
 from story_desk.domain.placement import ItemRevisionRef
@@ -15,12 +15,18 @@ from story_desk.ports import ReadyItem, StoryDeskScope
 _LOG: Final = logging.getLogger(__name__)
 
 _UNFINISHED: Final = "unfinished"
+_NOBODY_ANSWERS: Final = ModelFailed("unavailable")
 
 
 async def put_back(scope: StoryDeskScope, item: ReadyItem, error: JudgeError, stage: Stage) -> ParkResult:
-    """``waiting.failed`` when ``attempts.is_attempt`` (with ``answers.since_tried``), else ``waiting.park``, with
+    """``unavailable`` (an outage, a spent limit) says nothing about the item, so nothing is written and its place in
+    the order stays: one never tried is still that, so the newest news comes first once the endpoint answers again.
+
+    Else ``waiting.failed`` when ``attempts.is_attempt`` (with ``answers.since_tried``), else ``waiting.park``, with
     ``attempts.reason_of``. ``lost``: the revision is given up and logged (never its text); ``HeldItemRepository.ready``
     no longer answers it."""
+    if error == _NOBODY_ANSWERS:
+        return "parked"
     revision = item.revision
     reason = reason_of(error, stage)
     attempt = is_attempt(error, others_answered=await scope.answers.since_tried(revision.subject))

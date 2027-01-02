@@ -229,6 +229,9 @@ class Candidates:
     """Known subjects whose name or an alias the report contains."""
     mark: IndexMark
     finder: Fingerprint
+    nearest: float | None
+    """How far the first of ``stories`` is from the report (cosine distance) when meaning found it; ``None`` when none
+    was found by meaning."""
 
 
 class CandidateFinder(Protocol):
